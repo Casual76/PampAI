@@ -96,3 +96,85 @@ Nessuno. `engine/` resta intatto su `d5aacc8d`.
 
 - Coda `gradle-slots` libera (tutti i lotti chiusi con `FINE` e posto rilasciato).
 - Nessun dispositivo o emulatore acquisito o toccato; nessun push effettuato.
+
+---
+
+## Tappa 2 (`:feature-assistant`) — Viste Fluid Engine delle schede intelligenti e integrazione in `AnswerEvidence`
+
+### 1. Commit
+
+| Commit | Contenuto |
+|--------|-----------|
+| `402e62bf` | `feat(F12.7b): viste Fluid Engine per tutte le schede intelligenti e integrazione in AnswerEvidence` |
+| `99b45e02` | `fix(F12.7b): ordine parametro modifier in SmartCardView e SmartCardBody per lint Compose` |
+| *(commit del presente aggiornamento)* | `docs(F12.7b): aggiungi report Tappa 2 in F7b-report.md` |
+
+### 2. File creati e modificati
+
+**Nuovi (produzione, `:feature-assistant`):**
+- `feature-assistant/src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/cards/SmartCardView.kt` — contenitore unico `SmartCardView(selected, modifier, compact)` su `FluidCard(glass = true)` (vetro solo sul contenitore esterno, mai all'interno), intestazione con `AnswerSourceIcon` + etichetta app + indicatore apertura, risoluzione bersaglio verificato `smartCardOpenTarget` tramite `rememberAnswerSourceOpener()` + `openSafely` con guardia anti-doppio tocco (`opening`), avvisi in `LiveRegionMode.Polite` e `CustomAccessibilityAction` per TalkBack; `SmartCardBody(card, modifier, compact, onOpen)` e helper di formattazione/icone/toni riutilizzabili in Tappa 3 (`TodayStrip`).
+- `feature-assistant/src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/cards/WeatherSmartCards.kt` — tutte le 8 viste `weather/*` (`WeatherNow`, `WeatherDay`, `WeatherWeek`, `WeatherHours` con `FluidLineChart` in esteso e fascia oraria in `compact`, `WeatherAlert` con severita' in italiano `Lieve`/`Moderata`/`Grave`/`Estrema` e card evidenziata, `WeatherWindow`, `WeatherTrip`, `WeatherNowcast` con `FluidBarChart` e `bucketNowcast` a conservazione di picco fino a 180 campioni).
+- `feature-assistant/src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/cards/SchoolSmartCards.kt` — tutte le 5 viste `school/*` (`SchoolGrade` con etichette `Scritto`/`Orale`/`Pratico`/`Altro` e `Non fa media`, `SchoolAverage` con `FluidMetricTile` in esteso e riga compatta in `compact`, `SchoolAgenda` con `Compito`/`Verifica`/`Evento`/`Altro`, `SchoolTimetable`, `SchoolNotice` con `Da leggere`/`Letta` e `Allegato`).
+- `feature-assistant/src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/cards/DeviceAndMediaSmartCards.kt` — le 11 viste restanti piu' `PlaceCard` (`BusDepartures` con `FluidStatusBadge(label, color)` WCAG-safe sul `lineColor` esadecimale, `Adesso`/`X min` e `FluidLiveDot` per `source == "live"`, `CalendarEvent`, `CalendarDay` con stato vuoto `"Nessun impegno"`, `ClockAlarm` con giorni `Lun`..`Dom`, `ClockTimer` deterministico senza loop infiniti, `MusicTrack` con `AsyncImage` solo se `artworkUrl != null`, `MusicQueue`, `MusicPlaylist`, `FileConverted` con `FluidFileTile`/`FluidFileChip`, `StoreApp` con `FluidProgressBar` e canale `Stabile`/`Beta`, `GalleryMedia`, `PlaceCard` priva di coordinate grezze in UI e TalkBack).
+
+**Modificati (produzione, `:feature-assistant`):**
+- `feature-assistant/src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/AnswerEvidence.kt` — integrazione `SmartCardSelector.select(receipts, shown, locked = locked, external = false)` nell'ordine fisso `AnswerMapPostcard` → `SmartCardView(compact = compact)` → `ToolResultCards(visibleReceipts, shown.apps)` → `AnswerSourcesRow(shown, covered)` sia per chat (`AssistantMessage`, `compact = false`) sia per pop-up (`SessionCard`, `compact = true`); occultamento della sola ricevuta di lettura gia' coperta dalla scheda (per `operationId`) lasciando sempre visibili le ricevute di scrittura (`isWrite = true`); aggiunta in `covered` di `selectedCard.receipt.toolName` (e delle voci `shown.apps` dello stesso pacchetto ponte con URI assente o uguale a `selectedCard.openUri`) per evitare pillole duplicate senza nascondere altre app o deep link distinti.
+
+**Nuovi (prove, `:feature-assistant`):**
+- `feature-assistant/src/test/kotlin/dev/pampa/pampai/feature/assistant/chat/cards/SmartCardsUiTest.kt` (11 test) — copertura di tutte le 24 viste visibili + `PlaceCard` diretta e deduplicata con `sources.place != null`, risposta multi-app con 1 sola scheda e pillole residue intatte, scrittura vs lettura coperta, fail-closed su schede malformate (`version = 99`/campi rotti), `locked = true`, `compact = true` anche dentro `SessionCard`, tocco verificato su `LocalAnswerSourceOpener` con guardia anti-doppio tocco e avviso errore in `LiveRegionMode.Polite`, scala testo `2.0f` (200%) e `FluidMotionPolicy.Reduced`, accessibilita' TalkBack (`contentDescription` senza coordinate su `PlaceCard`, `CustomAccessibilityAction`).
+- `feature-assistant/src/test/kotlin/dev/pampa/pampai/feature/assistant/chat/cards/SmartCardsScreenshotsTest.kt` (4 test Roborazzi, esclusi dalle run normali tramite filtro `*Screenshots*` senza `-Pscreenshots`) — cattura schede rappresentative con dati estremi nei 4 modi (Liquid/Classic × Chiaro/Scuro).
+
+### 3. Percorso TDD, controllo visivo e verifica finale (commit `99b45e02`)
+
+1. **Baseline rossa TDD (`f12-7b-t2-red-run`, exit 1, 62 s):** eseguito `:feature-assistant:testDebugUnitTest --tests '*SmartCardsUiTest'` sullo stub iniziale di `SmartCardView` → **10/10 test falliti** (0 superati).
+2. **Primo verde (`f12-7b-t2-green2`, exit 0, 52 s):** `SmartCardsUiTest` **10/10 PASS** dopo l'implementazione completa.
+3. **Verifica screenshot Roborazzi e rifinitura visiva (`f12-7b-t2-cards-shots2` → `f12-7b-t2-shots-polish`, exit 0, 90 s, `-Pscreenshots` con `SCREENSHOT_DIR=D:/pampai-build/f12-7b/feature-assistant/screenshots` fuori dal repo git):** **4/4 PASS** (`smart-cards-{liquid,classic}-{light,dark}.png`) + `SmartCardsUiTest` **11/11 PASS**. L'ispezione visiva dei 4 PNG ha permesso di correggere prima del commit `402e62bf`: (a) colori monocromatici sui grafici `WeatherHours`/`WeatherNowcast` dovuti a `fluidToneColors().primary.color`/`info.color` (sostituiti con `MaterialTheme.colorScheme.primary` per la linea e `Color.Unspecified` / Identity Blue per le barre pioggia), (b) tick asse Y troppo lunghi sul nowcast (`"%.1f"`), (c) colore barra di `StoreApp` in stato `Info`, e (d) altezza screenshot `h2050dp` per non tagliare l'ultima scheda nel collage.
+4. **Verifica finale completa dopo l'ultimo commit di codice (`99b45e02`, XML/lint freschi):**
+
+| Verifica | Lotto `gradle-slots` | Esito XML / Lint |
+|---|---|---|
+| `:feature-assistant:lintDebug` | `f12-7b-t2-lint2` | **PASS** (98 s) — **0 errori**, **0 avvisi nei file toccati** (39 avvisi preesistenti + 2 info nel modulo) |
+| `:feature-assistant:testDebugUnitTest --rerun` | `f12-7b-t2-final-tests2` | **PASS** (287 s) — **123 suite XML fresche, 1.007 test, 0 fallimenti, 0 errori, 0 saltati** |
+| — di cui `SmartCardsUiTest` | `f12-7b-t2-final-tests2` | **11/11** (0 fallimenti, 0 errori, 0 saltati) |
+| — di cui `AnswerOrderTest` | `f12-7b-t2-final-tests2` | **6/6** (0 fallimenti, 0 errori, 0 saltati) |
+| — di cui `AnswerSourcesUiTest` | `f12-7b-t2-final-tests2` | **12/12** (0 fallimenti, 0 errori, 0 saltati) |
+| — di cui `AnswerMapPostcardTest` | `f12-7b-t2-final-tests2` | **4/4** (0 fallimenti, 0 errori, 0 saltati) |
+| — di cui `SessionCardStepsTest` | `f12-7b-t2-final-tests2` | **4/4** (0 fallimenti, 0 errori, 0 saltati) |
+| `:app:testDebugUnitTest --tests '*DataStartupWiringTest' --rerun` | `f12-7b-t2-wiring` | **PASS** (23 s) — **9/9** (0 fallimenti, 0 errori, 0 saltati) |
+| `git diff --check 8e46ab27..HEAD` | locale | **PASS** — 0 problemi di spaziatura/fine riga |
+
+### 4. Fallimenti incontrati e correzioni
+
+- **`f12-7b-t2-red` (compilazione test, exit 1):** `exclude "**/*Screenshots*"` in un KDoc di `SmartCardsScreenshotsTest.kt` chiudeva prematuramente il commento `*/`, e `SemanticsProperties.CustomActions` in `SmartCardsUiTest.kt` andava importato come `SemanticsActions.CustomActions`. Entrambi corretti prima del run rosso `f12-7b-t2-red-run`.
+- **`f12-7b-t2-green` (compilazione produzione, exit 1):** smart-cast Kotlin cross-modulo su proprieta' nullable di `SmartCard` proveniente da `:core-assistant` (`delayMinutes`, `endDate`, `from`, `to`, `time`, `endTime`); risolto con `val` locali in `WeatherSmartCards.kt` e `DeviceAndMediaSmartCards.kt`.
+- **`f12-7b-t2-cards-shots` (compilazione test, exit 1):** import duplicato `CompletableDeferred` in `SmartCardsUiTest.kt`; rimosso.
+- **`f12-7b-t2-lint` (avvisi lint, exit 0 con 2 warning nei file toccati):** `ModifierParameter` in `SmartCardView` e `SmartCardBody` (`modifier: Modifier = Modifier` dopo `compact: Boolean = false`). Corretto in `99b45e02` e riverificato con `f12-7b-t2-lint2` (0 avvisi nei file toccati).
+- **`f12-7b-t2-final-tests` (crash transitorio JVM, exit 1):** `EXCEPTION_ACCESS_VIOLATION` in `jvm.dll` (OpenJDK 17 C2 JIT) su `Gradle Test Executor 3`; rimossi i file di dump `hs_err_pid111200.log`/`replay_pid111200.log` dal worktree e rilanciata con successo la suite completa in `f12-7b-t2-final-tests2` (123/123 suite, 1.007/1.007 PASS).
+
+### 5. Scostamenti motivati
+
+- **Ordine parametro `modifier` in `SmartCardView` e `SmartCardBody`:** `modifier: Modifier = Modifier` e' stato posto come primo parametro opzionale prima di `compact: Boolean = false` per rispettare la regola Compose Lint `ModifierParameter` (0 avvisi nuovi nei file toccati); tutti i chiamanti usano parametri nominali (`compact = ...`).
+- **Icone `FluidIcons` realmente disponibili in R39:** `engine-ui` R39 non espone `DirectionsBus`, `Alarm` o `Timer`; si sono usati solo glifi reali verificati in `engine/engine-ui/.../icons/` (`Schedule`, `NotificationsActive`, `LocationOn`, `WbSunny`, `Cloud`, `Bolt`, `Warning`, `Map`, `School`, `Checklist`, `Campaign`, `CalendarMonth`, `Event`, `MusicNote`, `FormatListBulleted`, `Convert`, `Apps`, `Download`, `SystemUpdateAlt`, `CheckCircle`, `Error`, `VideoFile`, `Image`, `PhotoLibrary`, `Filled.Favorite`, `ChevronRight`).
+- **Badge voto `SchoolGrade`:** `FluidToneTile` vincola il contenuto interno a `19.dp * scale`, tagliando etichette larghe come `"8½"` o `"10 e lode"`; per `SchoolGrade` si usa un `Box` con `ContinuousCornerShape(FluidRadius.Control)` e colori semantici `fluidToneColor(gradeTone)` (`container` / `onContainer`) senza vetro.
+- **Nessun PNG committato in git:** i 4 screenshot generati con `-Pscreenshots` sono stati salvati in `D:/pampai-build/f12-7b/feature-assistant/screenshots` tramite `SCREENSHOT_DIR` così il repository rimane pulito.
+
+### 6. Difetti dell'engine trovati
+
+Nessuno. `engine/` resta intatto su `d5aacc8d`.
+
+### 7. Dove attaccare per primi in revisione
+
+1. **`smartCardOpenTarget` e gestione del tocco (`SmartCardView.kt:91-262`):** verificare l'allineamento con `ReceiptActions.openSource`/`openPlace`/`open`, la ri-validazione `SafeSourceUri.deepLink` sui pacchetti ponte, il comportamento non cliccabile di `CalendarDay` senza singolo evento, e la guardia anti-doppio tocco (`opening`).
+2. **Interazione `FluidFileTile` / `FluidFileChip` dentro `FluidCard` cliccabile (`DeviceAndMediaSmartCards.kt:640-672`):** verificare che il doppio `onClick` (card esterna + tile/chip interno legati allo stesso `openAction` con guardia `opening`) si comporti in modo coerente anche con TalkBack.
+3. **Deduplica ricevute e pillole in `AnswerEvidence.kt:29-58`:** verificare che le scritture (`isWrite = true`) non vengano mai nascoste da `ToolResultCards`, che le letture coperte scompaiano solo per `operationId`, e che `covered` non nasconda mai deep link diversi o altre app in risposte multi-app.
+4. **Resa a 200% e grafici (`WeatherSmartCards.kt`, `SchoolSmartCards.kt`, `DeviceAndMediaSmartCards.kt`):** verificare `bucketNowcast` fino a 180 campioni (conservazione del picco e `emptyText` con serie tutta a 0), leggibilita' dei colori in Liquid/Classic × Chiaro/Scuro e impilamento con `isLargeFontScale()`.
+5. **`ClockTimer` (`DeviceAndMediaSmartCards.kt:417-460`):** verificare l'assenza di coroutine/ticker continui che possano bloccare `waitForIdle()` nei test Compose.
+
+### 8. Cosa non e' stato verificato (fuori ambito Tappa 2)
+
+- `TodayStrip`, collegamento a `ChatViewModel` / `ChatEmptyPage`, interruttori Impostazioni «Oggi», `assembleDebug` / `assembleProva`, `verificaMetodiDex*` e `:app:lintDebug` (Tappa 3).
+
+### 9. Risorse restituite
+
+- Coda `gradle-slots` libera (Posto 1 e Posto 2 liberi, coda vuota).
+- Nessun dispositivo o emulatore acquisito; nessun PNG/dump temporaneo nel repository; nessun push effettuato.
