@@ -95,7 +95,9 @@ class CercaWebTool internal constructor(private val fetch: suspend (String) -> D
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     val query = args.str("domanda") ?: return ToolOutput.error("manca la domanda")
     // Il flag remoto `web_search` puo' spegnere la ricerca attraverso il provider: resta il motore pubblico.
-    val ready = ctx.provider?.takeIf { ctx.webSearchViaProvider }
+    // Se il turno ha già letto altro e la ricerca contiene un indirizzo nuovo, basta il motore pubblico.
+    val afterReading = hasReadContent(ctx)
+    val ready = ctx.provider?.takeIf { ctx.webSearchViaProvider && !(afterReading && ctx.addresses.hasNew(query)) }
     if (ready != null) {
       try {
         val turn = ready.provider.complete(
@@ -117,6 +119,8 @@ class CercaWebTool internal constructor(private val fetch: suspend (String) -> D
           // OpenRouter web) sotto la risposta: validate, senza doppioni, con il tetto. Il testo per il modello non cambia.
           val provider = runCatching { ready.provider.id.id }.getOrDefault("web")
           ctx.sources.addWeb(AnswerSources.fromCitations(turn.citations, provider))
+          turn.citations.forEach { ctx.addresses.add(it.url) }
+          if (!afterReading) ctx.addresses.addText(text)
           return ToolText.output(5_000) {
             line("ricerca", query)
             line("risposta", text)
@@ -157,6 +161,7 @@ class CercaWebTool internal constructor(private val fetch: suspend (String) -> D
     }
     if (results.isEmpty()) return ToolOutput.error("nessun risultato per \"$query\"; prova con parole diverse")
     ctx.sources.addWeb(AnswerSources.fromSearchResults(results))
+    results.forEach { (_, url, _) -> ctx.addresses.add(url) }
     return ToolText.output(4_000) {
       line("ricerca", query)
       line("nota", "risultati dal motore, non letti: per il contenuto usa leggi_pagina sull'URL")
@@ -174,10 +179,15 @@ class LeggiPaginaTool internal constructor(private val fetch: suspend (String) -
   override val parameters = Schema.obj(mapOf("url" to Schema.str("l'indirizzo completo, con https://"), "pagina" to Schema.int("quale pezzo del testo", 1, 50)), required = listOf("url"))
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
-    val url = args.str("url")?.trim()?.let { if (it.startsWith("http://", true) || it.startsWith("https://", true)) it else "https://$it" } ?: return ToolOutput.error("manca l'url")
+    val asked = args.str("url")?.trim()?.let { if (it.startsWith("http://", true) || it.startsWith("https://", true)) it else "https://$it" } ?: return ToolOutput.error("manca l'url")
     val page = (args.int("pagina") ?: 1).coerceAtLeast(1)
+    val url = when (val check = checkAddress(ctx, name, asked, "Leggere")) {
+      is AddressCheck.Open -> check.address
+      is AddressCheck.Stop -> return check.output
+    }
     val doc = catchingNetwork { fetch(url) }
       .getOrElse { return ToolOutput.error(if (it is SafeFetch.Refused) it.message ?: "indirizzo non consentito" else "pagina non raggiungibile: ${it.message ?: "rete"}") }
+    val links = doc.select("a[href]").map { it.absUrl("href") }
     doc.select("script, style, nav, footer, header, aside, noscript, iframe, form, svg, [role=navigation], [aria-hidden=true]").remove()
     val main = doc.selectFirst("article") ?: doc.selectFirst("main") ?: doc.body()
     val text = main?.text()?.replace(Regex("\\s{2,}"), " ")?.trim().orEmpty()
@@ -187,6 +197,9 @@ class LeggiPaginaTool internal constructor(private val fetch: suspend (String) -
     // F12.pampai.7a · La pagina letta davvero (dopo gli eventuali rinvii) e' una fonte della risposta.
     val readAt = doc.location().takeIf { it.isNotBlank() } ?: url
     ctx.sources.addWeb(listOfNotNull(AnswerSources.web(readAt, doc.title(), null, AnswerSources.PROVIDER_PAGE)))
+    ctx.addresses.add(readAt)
+    ctx.addresses.addText(chunk)
+    links.forEach(ctx.addresses::add)
     return ToolText.output(PAGE_CHARS + 600) {
       line("titolo", doc.title().ifBlank { url })
       line("url", url)
@@ -219,6 +232,7 @@ class WikipediaTool : AiTool<PampaiToolContext> {
     val voice = summary["title"].string() ?: title
     // F12.pampai.7a · La voce letta e' una fonte della risposta (titolo e descrizione come estratto).
     ctx.sources.addWeb(listOfNotNull(AnswerSources.web(pageUrl, voice, summary["description"].string(), AnswerSources.PROVIDER_WIKIPEDIA)))
+    ctx.addresses.add(pageUrl)
     return ToolText.output(3_500) {
       line("voce", voice)
       summary["description"].string()?.let { line("descrizione", it) }
@@ -342,7 +356,7 @@ internal object SafeFetch {
     throw Refused("troppi redirect")
   }
 
-  private fun sanitizeUrl(raw: String): String =
+  fun sanitizeUrl(raw: String): String =
     raw.trim().replace(" ", "%20").replace("|", "%7C").replace("\"", "%22")
 
   /** Un salto: lo stato, la destinazione di un redirect, il corpo (solo per un 2xx) e la sua codifica. */

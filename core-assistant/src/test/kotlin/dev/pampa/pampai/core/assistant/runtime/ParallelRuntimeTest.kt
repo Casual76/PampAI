@@ -1352,6 +1352,30 @@ class ParallelRuntimeTest {
     assertEquals("CONFIRMED", first.await().name)
   }
 
+  /** Una conferma che vuole il tocco (DC-20): il microfono non si apre, e un sì a voce non la risolve. Il tocco sì. */
+  @Test fun touchOnlyConfirmationIgnoresVoice() = runBlocking {
+    coEvery { stt.listen(any(), any(), any(), any()) } returns SttResult("sì", SttSource.SYSTEM, 1.0)
+    send(1, mode = AskMode.VOICE)
+    val turn = next(1)
+    val spoken = async { runtime.withTurn(turn.first) { confirmations.ask("chiama", "a voce", null) } }
+    assertEquals("a voce si risponde ancora", "CONFIRMED", withTimeout(10_000) { spoken.await() }.name)
+    io.mockk.clearMocks(stt, answers = false)
+
+    val touch = async { runtime.withTurn(turn.first) { confirmations.askTouch("col tocco", "dettaglio") } }
+    val pending = withTimeout(3_000) { runtime.pendingConfirmation.filterNotNull().first() }
+    delay(2_000)
+    assertFalse("un sì a voce non basta", touch.isCompleted)
+    coVerify(exactly = 0) { stt.listen(any(), any(), any(), any()) }
+    verify { speaker.speakNow(match { "tocca lo schermo" in it }) }
+    // Finita una dettatura, la domanda a voce riprende: neanche allora la conferma passa al microfono.
+    runtime.startDictation(onResult = {})
+    runtime.cancelListening()
+    delay(1_000)
+    assertFalse(touch.isCompleted)
+    runtime.resolveConfirmation(pending.id, true)
+    assertEquals("CONFIRMED", touch.await().name)
+  }
+
   @Test fun popupWaitsForMicCleanupOnly() = runBlocking {
     val listening = CompletableDeferred<Unit>()
     val closing = CompletableDeferred<Unit>()

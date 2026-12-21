@@ -307,7 +307,7 @@ class AssistantRuntime @Inject constructor(
     voiceToken = -1L
     val previous = turns.visible(spokenKey)?.takeIf { it.token == spokenToken && !it.stopped }
     spokenState.value = previous?.state ?: AssistantState.Idle
-    spokenConfirmation.value = previous?.confirmation
+    spokenConfirmation.value = previous?.spokenConfirmation
   }
 
   private fun finishDictation(token: Long) = synchronized(lock) {
@@ -766,7 +766,13 @@ class AssistantRuntime @Inject constructor(
                 answers[id] = { yes -> local.gate.resolve(it.id, yes) }
                 it.copy(id = id)
               }
-              if (turn.token == spokenToken && !voiceState.isVoice()) spokenConfirmation.value = owner.confirmation
+              owner.touchOnly = pending != null && local.touchOnly(pending)
+              if (turn.token == spokenToken && !voiceState.isVoice()) {
+                spokenConfirmation.value = owner.spokenConfirmation
+                if (pending != null && owner.touchOnly) scope.launch {
+                  speaker.speakNow("${pending.title.trimEnd('?', '.')}? Per dire di sì tocca lo schermo.")
+                }
+              }
               refresh()
             }
           }

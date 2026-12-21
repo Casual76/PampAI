@@ -1,0 +1,374 @@
+package dev.pampa.pampai.core.assistant.tools.web
+
+import android.content.ComponentName
+import android.content.Intent
+import android.content.IntentFilter
+import androidx.room.Room
+import dev.antigravity.fluidengine.ai.net.RateLimitInfo
+import dev.antigravity.fluidengine.ai.orchestrator.AiConfirmationGate
+import dev.antigravity.fluidengine.ai.orchestrator.ConfirmationOutcome
+import dev.antigravity.fluidengine.ai.provider.ChatProvider
+import dev.antigravity.fluidengine.ai.provider.ChatTurn
+import dev.antigravity.fluidengine.ai.provider.Citation
+import dev.antigravity.fluidengine.ai.provider.FinishReason
+import dev.antigravity.fluidengine.ai.provider.Message
+import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.ai.provider.ReadyProvider
+import dev.antigravity.fluidengine.ai.tools.AiTool
+import dev.antigravity.fluidengine.ai.tools.ToolOutcome
+import dev.antigravity.fluidengine.ai.tools.ToolOutput
+import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
+import dev.pampa.pampai.core.assistant.db.AttachmentKind
+import dev.pampa.pampai.core.assistant.db.PampaiDatabase
+import dev.pampa.pampai.core.assistant.runtime.HistoryHarness
+import dev.pampa.pampai.core.assistant.runtime.PampaiConfirmationGate
+import dev.pampa.pampai.core.assistant.settings.SettingWorld
+import dev.pampa.pampai.core.assistant.settings.notConfirmed
+import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
+import dev.pampa.pampai.core.assistant.tools.Surface
+import dev.pampa.pampai.core.assistant.tools.TracedTool
+import dev.pampa.pampai.core.assistant.tools.device.ApriUrlTool
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
+import java.net.URLEncoder
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import org.jsoup.Jsoup
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+/**
+ * Revisione del 21/12, punto 4 · Quali indirizzi `leggi_pagina` e `apri_url` usano da soli dopo una lettura, e quali
+ * chiedono un tocco con l'indirizzo intero in vista. Tutti gli indirizzi sono inventati.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class AddressCheckTest {
+
+  private val w = SettingWorld()
+  private val no = SettingWorld(ConfirmationOutcome.REJECTED)
+
+  /** Le pagine finte: indirizzo → HTML. Un indirizzo che manca non risponde. */
+  private val pages = mutableMapOf<String, String>()
+  private var failure = "il sito ha risposto 404"
+  private val redirects = mutableMapOf<String, String>()
+  private val fetched = mutableListOf<String>()
+  private val read = TracedTool(LeggiPaginaTool { url ->
+    fetched += url
+    Jsoup.parse(pages[url] ?: error(failure), redirects[url] ?: url)
+  })
+  private val open = TracedTool(ApriUrlTool())
+
+  @After fun close() {
+    w.close()
+    no.close()
+  }
+
+  private val ToolOutput.isError: Boolean get() = result?.outcome == ToolOutcome.ERROR
+  private fun args(vararg pairs: Pair<String, String>) = JsonObject(pairs.associate { (k, v) -> k to JsonPrimitive(v) })
+  private suspend fun AiTool<PampaiToolContext>.go(ctx: PampaiToolContext, url: String): ToolOutput = run(args("url" to url), ctx)
+  private fun page(url: String, body: String = "Testo di prova.") {
+    pages[url] = "<html><head><title>Prova</title></head><body><article>$body</article></body></html>"
+  }
+
+  /** Un contesto che ha già letto le notifiche. */
+  private fun SettingWorld.afterNotices(question: String = "Leggimi le notifiche") = ctx(question = question).also { it.trace(read("notifiche_recenti")) }
+
+  private fun browser() {
+    val component = ComponentName("com.example.browser", "Pagina")
+    val pm = shadowOf(w.app.packageManager)
+    pm.addActivityIfNotPresent(component)
+    listOf("https", "http", "geo", "mailto").forEach { scheme ->
+      pm.addIntentFilterForActivity(component, IntentFilter(Intent.ACTION_VIEW).apply {
+        addCategory(Intent.CATEGORY_DEFAULT)
+        addDataScheme(scheme)
+      })
+    }
+  }
+
+  private fun started(): String? = shadowOf(w.app as android.app.Application).nextStartedActivity?.dataString
+
+  // ── Il confronto ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  @Test fun onlyTheSameAddressIsKnown() {
+    val seen = TurnAddresses()
+    seen.add("https://Esempio.invalid/Orari/linea6?giorno=lun")
+    seen.add("https://altro.invalid/")
+    assertEquals("si usa com'era scritto", "https://Esempio.invalid/Orari/linea6?giorno=lun",
+      seen.find("HTTPS://esempio.INVALID:443/Orari/linea6?giorno=lun"))
+    assertEquals("https://altro.invalid/", seen.find("https://altro.invalid"))
+    listOf(
+      "https://esempio.invalid/Orari/linea6?giorno=lun&x=dato",
+      "https://esempio.invalid/Orari/linea6?giorno=lun#dato",
+      "https://esempio.invalid/orari/linea6?giorno=lun",
+      "https://esempio.invalid/Orari/linea%36?giorno=lun",
+      "https://esempio.invalid/Orari/linea6",
+      "https://esempio.invalid/",
+      "http://esempio.invalid/Orari/linea6?giorno=lun",
+      "https://esempio.invalid:8443/Orari/linea6?giorno=lun",
+      "https://dato.esempio.invalid/Orari/linea6?giorno=lun",
+      "https://dato@altro.invalid/",
+      "https://altro.invalid\\@terzo.invalid/",
+      "https://altro.invalid/ dato",
+      "https://altro.invalid/\u200bdato",
+      "https://altro.invalid?dato",
+      "https://altro.invalid.terzo.invalid/",
+    ).forEach { assertNull(it, seen.find(it)) }
+  }
+
+  @Test fun addressesAreReadFromSentences() {
+    val seen = TurnAddresses("Apri esempio.it/orari, poi (https://prova.invalid/a_(b)). E [qui](https://terzo.invalid/x)! Scrivi a mario@posta.invalid")
+    listOf("https://esempio.it/orari", "http://esempio.it/orari", "https://prova.invalid/a_(b)", "https://terzo.invalid/x")
+      .forEach { assertEquals(it, seen.find(it)) }
+    assertNull(seen.find("https://posta.invalid"))
+    assertTrue(seen.hasNew("notizie da quarto.invalid/pagina"))
+    assertFalse(seen.hasNew("gli orari di esempio.it/orari alle 12.30, versione 2.0"))
+  }
+
+  /** Un testo lungo e senza spazi non blocca la lettura. */
+  @Test(timeout = 20_000) fun longTextIsCheap() {
+    val seen = TurnAddresses()
+    listOf("a", "a.", "a-", "1.", "a/", "https://").forEach { seen.addText(it.repeat(200_000)) }
+  }
+
+  // ── Leggere ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  @Test fun withoutReadingNothingChanges() = runBlocking {
+    page("https://esempio.invalid/a")
+    assertFalse(read.go(w.ctx(question = "Che dice il sito di prova?"), "https://esempio.invalid/a").isError)
+    assertTrue(w.asked.isEmpty())
+  }
+
+  @Test fun newAddressAfterReadingNeedsTap() = runBlocking {
+    val address = "https://nuovo.invalid/pagina?nota=" + "abc".repeat(60)
+    page(address)
+    val refused = no.afterNotices()
+    assertTrue(read.go(refused, address).notConfirmed())
+    assertTrue("niente parte prima del tocco", fetched.isEmpty())
+    val (title, detail) = no.asked.single()
+    assertTrue(title, title.contains("nuovo.invalid"))
+    assertTrue("l'indirizzo intero", detail!!.contains(address))
+
+    val ctx = w.afterNotices()
+    assertFalse(read.go(ctx, address).isError)
+    assertFalse("la pagina 1 di nuovo: gia' confermata", read.go(ctx, address).isError)
+    assertEquals(1, w.asked.size)
+  }
+
+  @Test fun everyKindOfReadingCounts() = runBlocking {
+    page("https://nuovo.invalid/a")
+    val contexts = listOf(
+      "allegato" to no.ctx(attached = true),
+      "testo condiviso" to no.ctx(untrusted = true),
+      "scambio di prima" to no.ctx(priorOthersSource = "una mail"),
+      "app collegata" to no.ctx().also { it.trace(no.read("app_query", app = "com.example.posta")) },
+      "pagina" to no.ctx().also { it.trace(no.read("leggi_pagina")) },
+      "ricordi" to no.ctx().also { it.trace(no.read("memoria_elenco")) },
+      "contatti" to no.ctx().also { it.trace(no.read("contatto_cerca")) },
+    )
+    contexts.forEach { (name, ctx) -> assertTrue(name, read.go(ctx, "https://nuovo.invalid/a").notConfirmed()) }
+    assertTrue(fetched.isEmpty())
+  }
+
+  /** Il motore dice agli strumenti che c'è un allegato, anche quando è della domanda prima ed è ancora in vista. */
+  @Test fun engineReportsAttachments() = runBlocking {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    w.app.deleteDatabase("indirizzi-allegato.db")
+    val db = Room.databaseBuilder(w.app, PampaiDatabase::class.java, "indirizzi-allegato.db").build()
+    try {
+      val h = HistoryHarness(w.app, db, scope)
+      val chat = h.newChat()
+      val doc = PendingAttachment(AttachmentKind.DOCUMENT, "application/pdf", "nota-finta.pdf", "%PDF-1.4\n1 0 obj\nendobj".toByteArray())
+      h.ask(chat, "Una domanda semplice")
+      assertFalse(h.askInputs.last().toolContext.attachedContent)
+      h.ask(chat, "Leggi l'allegato") { it.copy(attachments = listOf(doc)) }
+      assertTrue(h.askInputs.last().toolContext.attachedContent)
+      h.ask(chat, "E la seconda riga?")
+      assertTrue("l'allegato è ancora in vista", h.askInputs.last().toolContext.attachedContent)
+      h.ask(chat, "Un'altra domanda")
+      assertFalse("non più", h.askInputs.last().toolContext.attachedContent)
+    } finally {
+      scope.cancel()
+      db.close()
+    }
+  }
+
+  @Test fun addressInTheQuestionIsFree() = runBlocking {
+    page("https://esempio.invalid/Orari")
+    val ctx = w.afterNotices("Leggi le notifiche e poi https://esempio.invalid/Orari.")
+    assertFalse(read.go(ctx, "https://ESEMPIO.invalid/Orari").isError)
+    assertEquals("si apre com'era nella domanda", listOf("https://esempio.invalid/Orari"), fetched)
+    page("https://esempio.invalid/a%20b")
+    assertFalse(read.go(w.afterNotices("Notifiche e https://esempio.invalid/a%20b"), "https://esempio.invalid/a b").isError)
+    val shared = w.ctx(question = "Riassumi https://esempio.invalid/Orari", untrusted = true)
+    assertFalse(read.go(shared, "https://esempio.invalid/Orari").isError)
+    assertTrue(w.asked.isEmpty())
+  }
+
+  @Test fun linksOfAPageAndItsRealAddressAreFree() = runBlocking {
+    page("https://uno.invalid/", """Vai alla <a href="/due">seconda</a> o su https://tre.invalid/x.""")
+    redirects["https://uno.invalid/"] = "https://www.uno.invalid/casa"
+    listOf("https://www.uno.invalid/casa", "https://www.uno.invalid/due", "https://tre.invalid/x").forEach(::page)
+    val ctx = w.ctx(question = "Leggi il sito di prova")
+    listOf("https://uno.invalid/", "https://www.uno.invalid/casa", "https://www.uno.invalid/due", "https://tre.invalid/x")
+      .forEach { assertFalse(it, read.go(ctx, it).isError) }
+    assertTrue(w.asked.isEmpty())
+    read.go(ctx, "https://www.uno.invalid/due?x=1")
+    assertEquals(1, w.asked.size)
+  }
+
+  /** Una pagina che non arriva non ha portato testo: il modello prova un altro indirizzo senza chiedere. */
+  @Test fun failedPageIsNotAReading() = runBlocking {
+    page("https://www.esempio.invalid/")
+    val ctx = w.ctx(question = "Leggi il sito di esempio")
+    assertTrue(read.go(ctx, "https://esempio.invalid/").isError)
+    failure = "host sconosciuto: esempio.invalid"
+    assertTrue(read.go(ctx, "https://esempio.invalid/a").isError)
+    assertFalse(read.go(ctx, "https://www.esempio.invalid/").isError)
+    assertTrue(w.asked.isEmpty())
+
+    // Un errore che riporta parole del sito invece conta.
+    val other = no.ctx(question = "Leggi il sito di esempio")
+    failure = "non e' una pagina da leggere: parole del sito"
+    assertTrue(read.go(other, "https://esempio.invalid/").isError)
+    assertTrue(read.go(other, "https://www.esempio.invalid/").notConfirmed())
+  }
+
+  @Test fun unclearOrUntappableIsRefused() = runBlocking {
+    val ctx = w.afterNotices()
+    listOf(
+      "https://esempio.invalid@nuovo.invalid/a",
+      "https://nuovo.invalid/\u202Ea",
+      "https://nuovo.invalid/" + "a".repeat(600),
+      "https://nuovo.invalid\\a",
+    ).forEach { address ->
+      val out = read.go(ctx, address)
+      assertTrue(address, out.isError && out.text.contains(UNCLEAR_ADDRESS))
+    }
+    val untappable = listOf(w.ctx(locked = true), w.ctx(surface = Surface.ASSIST, external = true))
+    untappable.forEach { blocked ->
+      blocked.trace(w.read("cerca_web"))
+      val out = read.go(blocked, "https://nuovo.invalid/a")
+      assertTrue(out.isError && out.text.contains(NO_TAP_HERE))
+    }
+    assertTrue(fetched.isEmpty())
+    assertTrue("non si chiede a chi non puo' toccare", w.asked.isEmpty())
+  }
+
+  // ── Cercare ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  private fun results(vararg urls: String) = Jsoup.parse(urls.joinToString("") { url ->
+    """<div class="result"><a class="result__a" href="//duckduckgo.com/l/?uddg=${URLEncoder.encode(url, "UTF-8")}&rut=x">Titolo</a>
+      <a class="result__snippet">Estratto</a></div>"""
+  })
+
+  @Test fun searchThenReadNeverAsks() = runBlocking {
+    page("https://primo.invalid/articolo?id=7")
+    page("https://secondo.invalid/")
+    val search = TracedTool(CercaWebTool { results("https://primo.invalid/articolo?id=7", "https://secondo.invalid/") })
+    val ctx = w.afterNotices("Leggi le notifiche, cerca una ricetta e leggi il primo risultato")
+    assertFalse(search.run(args("domanda" to "ricetta di prova"), ctx).isError)
+    assertFalse(read.go(ctx, "https://primo.invalid/articolo?id=7").isError)
+    assertFalse(read.go(ctx, "https://secondo.invalid").isError)
+    assertTrue(w.asked.isEmpty())
+  }
+
+  private class Service(val answer: String, vararg val urls: String) {
+    val calls = AtomicInteger()
+    val ready = ReadyProvider(mockk<ChatProvider>().also { p ->
+      every { p.id } returns ProviderId.GEMINI
+      coEvery { p.complete(any()) } answers {
+        calls.incrementAndGet()
+        ChatTurn(Message.Assistant(answer), FinishReason.STOP, null, RateLimitInfo(), urls.map { Citation(it, "Fonte") })
+      }
+    }, "modello-di-prova", null, null)
+  }
+
+  @Test fun serviceSourcesAreFree() = runBlocking {
+    listOf("https://fonte.invalid/a", "https://nel-testo.invalid/b").forEach(::page)
+    val service = Service("Lo dice https://nel-testo.invalid/b", "https://fonte.invalid/a")
+    val public = AtomicInteger()
+    val search = TracedTool(CercaWebTool { public.incrementAndGet(); results("https://pubblico.invalid/") })
+    val first = w.ctx(question = "Cerca e leggi il primo", provider = service.ready)
+    search.run(args("domanda" to "notizie di prova"), first)
+    listOf("https://fonte.invalid/a", "https://nel-testo.invalid/b").forEach { assertFalse(read.go(first, it).isError) }
+    assertTrue(w.asked.isEmpty())
+
+    // Dopo una lettura: le fonti sì, gli indirizzi scritti nel riassunto no.
+    val later = no.ctx(question = "Leggi le notifiche e cerca", provider = service.ready).also { it.trace(no.read("notifiche_recenti")) }
+    search.run(args("domanda" to "notizie di prova"), later)
+    assertFalse(read.go(later, "https://fonte.invalid/a").isError)
+    assertTrue(read.go(later, "https://nel-testo.invalid/b").notConfirmed())
+    assertEquals(2, service.calls.get())
+    assertEquals(0, public.get())
+
+    // Una ricerca con dentro un indirizzo mai visto resta al motore pubblico.
+    search.run(args("domanda" to "guarda https://nuovo.invalid/x?y=1"), later)
+    assertEquals(2, service.calls.get())
+    assertEquals(1, public.get())
+  }
+
+  // ── Aprire ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  @Test fun openFollowsTheSameRule() = runBlocking {
+    browser()
+    assertFalse(open.go(w.ctx(question = "Apri il sito di prova"), "libero.invalid").isError)
+    assertEquals("https://libero.invalid", started())
+    assertFalse(open.go(w.ctx(question = "Fammi vedere il centro"), "geo:0,0?q=centro").isError)
+    assertEquals("geo:0,0?q=centro", started())
+
+    val ctx = w.afterNotices("Leggi le notifiche e apri esempio.it/orari")
+    assertFalse(open.go(ctx, "https://esempio.it/orari").isError)
+    assertEquals("https://esempio.it/orari", started())
+    assertTrue(w.asked.isEmpty())
+
+    val refused = no.afterNotices("Leggi le notifiche e apri esempio.it/orari")
+    listOf("https://esempio.it/orari?x=1", "https://nuovo.invalid/", "tel:000", "mailto:prova@nuovo.invalid?body=x").forEach { address ->
+      assertTrue(address, open.go(refused, address).isError)
+      assertNull(address, started())
+      assertTrue(address, no.asked.last().second!!.contains(address))
+    }
+  }
+
+  @Test fun onlyATapOnTheRealGateOpens() = runBlocking {
+    browser()
+    val before = w.pampai.current().trustedActions
+    try {
+      w.pampai.setTrustedActions(setOf("apri_url", "leggi_pagina"))
+      val gate = PampaiConfirmationGate(AiConfirmationGate(), w.pampai)
+      for (yes in listOf(false, true)) {
+        val turn = gate.forTurn()
+        val ctx = w.ctx(gate = gate).also { it.trace(w.read("notifiche_recenti")) }
+        val out = async { withContext(turn) { open.go(ctx, "https://nuovo.invalid/a") } }
+        val pending = withTimeout(5_000) { turn.gate.current.filterNotNull().first() }
+        assertTrue("solo con un tocco", turn.touchOnly(pending))
+        assertNull("prima del tocco non si apre", started())
+        turn.gate.resolve(pending.id, yes)
+        assertEquals(!yes, out.await().isError)
+        assertEquals("https://nuovo.invalid/a".takeIf { yes }, started())
+      }
+    } finally {
+      w.pampai.setTrustedActions(before)
+    }
+  }
+}

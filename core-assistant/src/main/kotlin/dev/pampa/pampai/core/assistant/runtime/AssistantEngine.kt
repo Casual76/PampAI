@@ -867,6 +867,7 @@ class AssistantEngine @Inject constructor(
       rewrite = request.rewrite != null,
       priorOthersSource = priorOthersSource,
       settingChanges = settingChanges.takeUnless { request.fromExternalApp },
+      attachedContent = history.parts.isNotEmpty() || history.conversation.exchanges.any { it.attachments.isNotEmpty() },
     )
     run.traced = toolContext
 
@@ -1427,8 +1428,8 @@ class AssistantEngine @Inject constructor(
     detail: FailureDetail? = null,
     switches: List<ProviderSwitch> = emptyList(),
     imageInterpretations: List<RunImageInterpretation> = emptyList(),
-  ) {
     interrupted: InterruptedTurn? = null,
+  ) {
     runCatching {
       conversations.fail(turn.assistantId, kind, partial)
       conversations.addFailedRun(turn.conversationId, turn.assistantId, startedAt, System.currentTimeMillis(), "failed", error, traced?.traces.orEmpty().filter { SourceBridgePolicy.actionFor(it.name, registryHolder.catalog.value.registry.find(it.name)?.isAction == true) }, detail, switches, imageInterpretations, interrupted = interrupted)

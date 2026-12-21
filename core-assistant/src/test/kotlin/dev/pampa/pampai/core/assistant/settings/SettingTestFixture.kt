@@ -201,20 +201,24 @@ internal class SettingWorld(val confirm: ConfirmationOutcome = ConfirmationOutco
     actionsEnabled: Boolean = true,
     question: String = "Cambia un'impostazione",
     executor: SettingChangeExecutor? = this.executor,
+    attached: Boolean = false,
+    /** Il cancello vero della chat al posto del foglio finto. */
+    gate: PampaiConfirmationGate? = null,
+    provider: dev.antigravity.fluidengine.ai.provider.ReadyProvider? = null,
   ) = PampaiToolContext(
     app, rome, Locale.ITALIAN, { now }, surface, mode, actionsEnabled,
-    PampaiConfirmationGate(AiConfirmationGate(timeoutMillis = 1_000), pampai), MemoryRepository(db.memories()), conversations,
-    pampai, AiHttp("test"), null, ModelCapabilities(false, false), conversationId,
+    gate ?: PampaiConfirmationGate(AiConfirmationGate(timeoutMillis = 1_000), pampai), MemoryRepository(db.memories()), conversations,
+    pampai, AiHttp("test"), provider, ModelCapabilities(false, false), conversationId,
     permissions = PermissionGate(app), reminders = ReminderRepository(app, db.reminders()), fluidify = FluidifyClient(app),
     usage = UsageRepository(db.usageEvents()), aiSettings = ai,
     temporary = temporary, userQuestion = question, locked = locked, fromExternalApp = external, untrustedInput = untrusted,
-    confirmOverride = { _, title, detail -> asked += title to detail; confirm },
+    confirmOverride = if (gate != null) null else { _, title, detail -> asked += title to detail; confirm },
     personality = personality, messageId = messageId, rewrite = rewrite, priorOthersSource = priorOthersSource,
-    settingChanges = executor,
+    settingChanges = executor, attachedContent = attached,
   )
 
   /** Una lettura fatta nel turno ([name] e, per le app collegate, il pacchetto). */
-  fun read(name: String, app: String? = null) = PampaiToolTrace(name, "{}", 5L, true, 100, "testo letto", app, ToolOutcome.COMPLETED)
+  fun read(name: String, app: String? = null, ok: Boolean = true) = PampaiToolTrace(name, "{}", 5L, ok, 100, "testo letto", app, ToolOutcome.COMPLETED)
 
   suspend fun impose(
     ctx: PampaiToolContext,

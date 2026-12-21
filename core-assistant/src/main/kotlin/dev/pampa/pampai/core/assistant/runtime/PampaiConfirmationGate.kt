@@ -13,6 +13,15 @@ import kotlin.coroutines.CoroutineContext
 
 /** Anche i turni vocali possono sovrapporsi. Ciascuno mostra solo le proprie conferme. */
 internal class TurnGate(val gate: AiConfirmationGate) : AbstractCoroutineContextElement(Key) {
+  private val touch = java.util.concurrent.ConcurrentHashMap.newKeySet<Pair<String, String?>>()
+
+  fun requireTouch(title: String, detail: String?) {
+    touch += title to detail
+  }
+
+  /** Vero se a [pending] si risponde solo toccando lo schermo. */
+  fun touchOnly(pending: PendingConfirmation): Boolean = (pending.title to pending.detail) in touch
+
   companion object Key : CoroutineContext.Key<TurnGate>
 }
 
@@ -36,6 +45,13 @@ class PampaiConfirmationGate @Inject constructor(
   suspend fun ask(tool: String, title: String, detail: String?): ConfirmationOutcome {
     if (canTrust(tool) && settings.current().trustedActions.contains(tool)) return ConfirmationOutcome.CONFIRMED
     return (currentCoroutineContext()[TurnGate]?.gate ?: gate).ask(title, detail)
+  }
+
+  /** Chiede sempre, e solo con un tocco: le azioni fidate non contano e a voce non si risponde ([TurnGate.touchOnly]). */
+  suspend fun askTouch(title: String, detail: String?): ConfirmationOutcome {
+    val turn = currentCoroutineContext()[TurnGate]
+    turn?.requireTouch(title, detail)
+    return (turn?.gate ?: gate).ask(title, detail)
   }
 
   internal fun forTurn() = TurnGate(AiConfirmationGate(gate.timeoutMillis))
