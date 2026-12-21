@@ -27,6 +27,7 @@ import dev.pampa.pampai.core.assistant.runtime.ModelPickerState
 import dev.pampa.pampai.core.assistant.runtime.ModelSelection
 import dev.pampa.pampai.core.assistant.settings.PampaiSettings
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
+import dev.pampa.pampai.core.assistant.today.TodayBriefing
 import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.core.assistant.tools.Surface
 import io.mockk.coEvery
@@ -58,6 +59,12 @@ internal class ChatVmFixture(
   queueRepository: ConversationsRepository? = null,
   /** Quello che Android ha salvato di un ViewModel di prima, se ricrea l'Activity. */
   val savedState: androidx.lifecycle.SavedStateHandle = androidx.lifecycle.SavedStateHandle(),
+  /** F12.pampai.7b · Motore «Oggi» opzionale per le prove della pagina vuota. */
+  todayBriefing: TodayBriefing? = null,
+  /** Registro strumenti condiviso (es. per `TodayStripTest`). */
+  val registryHolder: RegistryHolder = RegistryHolder(),
+  /** Store PampAI opzionale (se null usa il mock in memoria). */
+  pampaiStoreOverride: PampaiSettingsStore? = null,
   /** Ritocchi all'archivio finto prima che il ViewModel nasca. */
   repoSetup: (ConversationsRepository) -> Unit = {},
 ) {
@@ -168,8 +175,9 @@ internal class ChatVmFixture(
     every { k.states } returns MutableStateFlow(keys + verifiedProviders.associateWith { dev.antigravity.fluidengine.ai.keys.KeyState(true, 1L) })
   }
   private val catalogs = mockk<ModelCatalogStore>(relaxed = true).also { c -> every { c.catalogues } returns MutableStateFlow(emptyMap()) }
-  val pampaiStore = mockk<PampaiSettingsStore>(relaxed = true).also { p ->
+  val pampaiStore = pampaiStoreOverride ?: mockk<PampaiSettingsStore>(relaxed = true).also { p ->
     every { p.settings } returns pampaiSettings
+    coEvery { p.current() } answers { pampaiSettings.value }
     coEvery { p.setAlertsAnswer(any()) } answers { pampaiSettings.value = pampaiSettings.value.copy(alertsAnswer = firstArg()) }
     coEvery { p.countAlertsOffer() } answers { pampaiSettings.value = pampaiSettings.value.let { it.copy(alertsOffers = it.alertsOffers + 1) } }
   }
@@ -194,10 +202,11 @@ internal class ChatVmFixture(
     keyStore = keyStore,
     catalogs = catalogs,
     pampaiSettings = pampaiStore,
-    registryHolder = RegistryHolder(),
+    registryHolder = registryHolder,
     remote = remote,
     savedStateHandle = savedState,
     alerts = alerts,
+    todayBriefing = todayBriefing?.let { b -> dagger.Lazy { b } },
   )
 
   companion object {

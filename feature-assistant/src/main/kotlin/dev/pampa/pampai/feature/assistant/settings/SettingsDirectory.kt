@@ -135,8 +135,8 @@ internal fun settingsLinks(
     if (hasReminders) link("promemoria", AriaGlyph.Reminder, "Avvisi programmati", "notifiche ricordamelo", "Promemoria")
     link("fonti", AriaGlyph.Profile, "Fonti collegate, aggiornamenti ed esclusioni",
       "fonti impara apprendimento profilo aggiornamenti esclusioni escluse account", SOURCES_TITLE)
-    link("azioni", AriaGlyph.Actions, "Comandi rapidi, permessi e conferme",
-      "telefono azioni esegui offline" + if (followUpsAvailable) " $FOLLOW_UPS_WORDS" else "")
+    link("azioni", AriaGlyph.Actions, "Comandi rapidi, Oggi, permessi e conferme",
+      "telefono azioni esegui offline $TODAY_SETTINGS_WORDS" + if (followUpsAvailable) " $FOLLOW_UPS_WORDS" else "")
     if (hasAssistApps) link("consensi", AriaGlyph.Apps, "Consensi e cronologia per ogni app",
       "accessi blocca revoca assistenza dalle app richieste", "App che usano PampAI")
     link("aspetto", AriaGlyph.Appearance, "Tema, colori e vetro", "scuro chiaro nero sfondo accento animazioni movimento interfaccia")
@@ -223,3 +223,6 @@ internal const val SOURCES_TITLE = "Fonti e apprendimento"
 
 /** F12.pampai.6b3 (§ 3.7) · Le parole che trovano «Suggerimenti dopo la risposta» nella ricerca delle impostazioni. */
 internal const val FOLLOW_UPS_WORDS = "suggerimenti seguito proposte domande"
+
+/** F12.pampai.7b · Le parole che trovano «Schermata iniziale · Oggi» nella ricerca delle impostazioni. */
+internal const val TODAY_SETTINGS_WORDS = "oggi schermata iniziale meteo trasporti calendario scuola home riepilogo"

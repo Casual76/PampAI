@@ -888,17 +888,36 @@ internal fun androidx.compose.foundation.lazy.LazyItemScope.ChatEmptyPage(
   val lastChat by viewModel.lastChatId.collectAsStateWithLifecycle()
   val domains by viewModel.connectedDomains.collectAsStateWithLifecycle()
   val locked = rememberLocked()
+  val activeChatId by viewModel.activeChatId.collectAsStateWithLifecycle()
+  val today by viewModel.today.collectAsStateWithLifecycle()
+  val todaySections by viewModel.todaySections.collectAsStateWithLifecycle()
+  var resumedOnce by remember { mutableStateOf(false) }
+  var resumeTick by remember { mutableIntStateOf(0) }
+  LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+    if (resumedOnce) resumeTick++ else resumedOnce = true
+  }
+  LaunchedEffect(locked, state.temporary, todaySections, domains, activeChatId, state.conversation?.id, resumeTick) {
+    if (locked || state.temporary || activeChatId != null || state.conversation != null) {
+      viewModel.refreshToday(locked = locked, temporary = state.temporary)
+    } else if (todaySections != null) {
+      viewModel.refreshToday(locked = false, temporary = false)
+    }
+  }
   val history by viewModel.recent.collectAsStateWithLifecycle()
   val showRecent = state.conversation == null && !state.temporary && !locked &&
     (history.saved.isNotEmpty() || history.pending.isNotEmpty())
+  val showToday = activeChatId == null && state.conversation == null && !state.temporary && !locked && today.tiles.isNotEmpty()
   val resume = resumeTarget(lastChat, state.conversation?.id, state.temporary).takeUnless { locked }
   EmptyGreeting(
     domains = domains,
     hasLastChat = resume != null,
-    hasRecent = showRecent,
+    hasRecent = showRecent || showToday,
     onResumeLast = { resume?.let(viewModel::open) },
     onSuggestion = onSuggestion,
   )
+  if (showToday) {
+    TodayStrip(snapshot = today, onTileClick = { onSuggestion(it.openPrompt) })
+  }
   notice?.let { Box(Modifier.padding(bottom = 16.dp)) { it() } }
   if (showRecent) {
     val unread by viewModel.unread.collectAsStateWithLifecycle()

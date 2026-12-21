@@ -33,6 +33,7 @@ import dev.pampa.pampai.core.assistant.settings.PampaiSettings
 import dev.pampa.pampai.core.assistant.settings.ModelStyleEdits
 import dev.pampa.pampai.core.assistant.settings.AlertsAnswer
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
+import dev.pampa.pampai.core.assistant.settings.TODAY_SECTIONS
 import dev.pampa.pampai.core.assistant.bridge.RemoteCatalogs
 import dev.pampa.pampai.core.assistant.runtime.KeyStoreWriteLock
 import dev.pampa.pampai.core.assistant.runtime.PampaiConfirmationGate
@@ -314,6 +315,19 @@ class AssistantSettingsViewModel @Inject constructor(
 
   /** F12.pampai.6b3 (§ 3.7) · «Suggerimenti dopo la risposta». */
   fun setFollowUps(enabled: Boolean) = viewModelScope.launch { pampaiStore.setFollowUps(enabled) }
+
+  /** F12.pampai.7b · Serializza le scritture degli interruttori di «Oggi». */
+  private val todayLock = Mutex()
+
+  /** F12.pampai.7b · Accende o spegne una sezione di «Oggi» (solo fra [TODAY_SECTIONS]). */
+  fun setTodaySection(section: String, enabled: Boolean): Job = viewModelScope.launch {
+    if (section !in TODAY_SECTIONS) return@launch
+    todayLock.withLock {
+      val current = pampaiStore.current().todaySections
+      val next = if (enabled) current + section else current - section
+      if (next != current) pampaiStore.setTodaySections(next)
+    }
+  }
   fun setTtsEngine(engine: TtsEngine) = viewModelScope.launch { pampaiStore.setTtsEngine(engine) }
   fun setOnboardingDone() = viewModelScope.launch { pampaiStore.setOnboardingDone(true) }
 

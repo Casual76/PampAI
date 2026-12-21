@@ -42,7 +42,7 @@ const val ACTIONS_OFF = "Le azioni sono disattivate. Puoi abilitarle nelle impos
  * ricerca web). Costruito per ogni domanda dall'engine di PampAI. Le parti che arrivano con le
  * fasi dopo (schermo, musica, app collegate) si aggiungono qui, con un default nullo.
  */
-class PampaiToolContext(
+class PampaiToolContext private constructor(
   val app: Context,
   val zone: ZoneId,
   val locale: Locale,
@@ -50,73 +50,160 @@ class PampaiToolContext(
   val surface: Surface,
   val mode: AskMode,
   val actionsEnabled: Boolean,
-  val gate: PampaiConfirmationGate,
-  val memory: MemoryRepository,
-  val conversations: ConversationsRepository,
+  private val gateProvider: () -> PampaiConfirmationGate,
+  private val memoryProvider: () -> MemoryRepository,
+  private val conversationsProvider: () -> ConversationsRepository,
   val settings: PampaiSettingsStore,
-  val http: AiHttp,
+  private val httpProvider: () -> AiHttp,
   /** Il provider che sta rispondendo: i tool che fanno una chiamata a parte (ricerca web) usano lui. */
   val provider: ReadyProvider?,
   /** Cosa il modello profondo del provider in uso sa prendere: decide la forma di un allegato. */
   val deepCapabilities: ModelCapabilities,
   val conversationId: Long,
-  val language: String = "it",
+  val language: String,
   /** Le righe su cosa sa fare Aria, per il tool `aiuto`: le scrive chi costruisce il registry. */
-  val capabilitiesSummary: () -> String = { "" },
+  val capabilitiesSummary: () -> String,
   /** Lo schermo sotto la sessione di sistema (screenshot, testo, app in primo piano); null nella chat dell'app. */
-  val screen: ScreenContextStore? = null,
+  val screen: ScreenContextStore?,
   /** I permessi Android chiesti al volo dai tool del telefono. */
-  val permissions: PermissionGate,
-  val reminders: ReminderRepository,
-  val fluidify: FluidifyClient,
-  val usage: UsageRepository,
+  private val permissionsProvider: () -> PermissionGate,
+  private val remindersProvider: () -> ReminderRepository,
+  private val fluidifyProvider: () -> FluidifyClient,
+  private val usageProvider: () -> UsageRepository,
   /** Le impostazioni dell'assistente dell'engine (servizi, modelli, azioni), per `impostazioni_pampai`. */
-  val aiSettings: AiSettingsStore,
+  private val aiSettingsProvider: () -> AiSettingsStore,
   /** I pacchetti collegati via bridge (Fase B): vuoto finche' non c'e' il bridge. */
-  val connectedPackages: () -> Set<String> = { emptySet() },
+  val connectedPackages: () -> Set<String>,
   /**
    * La conversazione di adesso e' una chat temporanea: sparisce quando la si lascia, quindi non
    * puo' lasciare tracce altrove. Chi scrive fuori dalla conversazione (`ricorda`) si ferma qui.
    */
-  val temporary: Boolean = false,
+  val temporary: Boolean,
   /** La ricerca web passa dal provider (flag remoto `web_search`); spento, si va dritti al motore pubblico. */
-  val webSearchViaProvider: Boolean = true,
+  val webSearchViaProvider: Boolean,
   /** Che build e' questa: nella PampAI di prova le scritture locali verso app vere sono spente (PA-24). */
-  val variant: PampaiVariant = PampaiVariant.Release,
+  val variant: PampaiVariant,
   /** Testo della domanda dell'utente in questo turno, per le regole esplicite della memoria (`AiMemoryTurn`). */
-  val userQuestion: String = "",
+  val userQuestion: String,
   /** Telefono bloccato: nessuna lettura o scrittura di memoria. */
-  val locked: Boolean = false,
+  val locked: Boolean,
   /** PA-21 / D9 = A: domanda arrivata da un'altra app. */
-  val fromExternalApp: Boolean = false,
+  val fromExternalApp: Boolean,
   /** Vero se l'input del turno viene da una condivisione non confermata o contenuto esterno non fidato. */
-  val untrustedInput: Boolean = false,
+  val untrustedInput: Boolean,
   /**
    * F12.pampai.4d · Chi chiede il sì al posto del cancello della chat ([gate]): le domande delle altre app
    * ([Surface.ASSIST]) passano dal loro broker, isolato dalla chat di PampAI e **senza** le azioni fidate. Null (di serie)
    * nella chat e nella sessione di sistema: niente cambia.
    */
-  val confirmOverride: (suspend (tool: String, title: String, detail: String?) -> ConfirmationOutcome)? = null,
+  val confirmOverride: (suspend (tool: String, title: String, detail: String?) -> ConfirmationOutcome)?,
   /**
    * F12.pampai.20a · La cassaforte della personalita' di Aria (`aggiorna_personalita`). Null dove non serve: le domande delle
    * altre app (PA-21), i comandi rapidi, le prove che non la toccano. Senza, lo strumento rifiuta.
    */
-  val personality: dev.pampa.pampai.core.assistant.personality.PersonalityStore? = null,
+  val personality: dev.pampa.pampai.core.assistant.personality.PersonalityStore?,
   /** F12.pampai.20a · Il messaggio della risposta in corso: la card «Ho cambiato la mia personalità» va li', subito. */
-  val messageId: Long? = null,
+  val messageId: Long?,
   /** F12.pampai.20a · Vero in un turno di «Rigenera ▾» (una riscrittura): niente scritture, come per le azioni. */
-  val rewrite: Boolean = false,
+  val rewrite: Boolean,
   /**
    * F12.pampai.20a (N1) · Se uno scambio precedente ancora nella finestra di storia (`longHistory = true`) ha letto mail o
    * messaggi di altri, porta qui la sua etichetta («una mail», «le notifiche»…) per mantenere attivo DC-18 anche al turno dopo.
    */
-  val priorOthersSource: String? = null,
+  val priorOthersSource: String?,
   /**
    * F12.pampai.20b · Chi applica e annulla i cambi di `imposta` (e legge i valori per `impostazioni_pampai`). Null dove non
    * serve: le domande delle altre app (PA-21), i comandi rapidi, le prove che non lo toccano. Senza, `imposta` rifiuta.
    */
-  val settingChanges: dev.pampa.pampai.core.assistant.settings.SettingChangeExecutor? = null,
+  val settingChanges: dev.pampa.pampai.core.assistant.settings.SettingChangeExecutor?,
 ) {
+  constructor(
+    app: Context,
+    zone: ZoneId,
+    locale: Locale,
+    now: () -> Long,
+    surface: Surface,
+    mode: AskMode,
+    actionsEnabled: Boolean,
+    gate: PampaiConfirmationGate,
+    memory: MemoryRepository,
+    conversations: ConversationsRepository,
+    settings: PampaiSettingsStore,
+    http: AiHttp,
+    provider: ReadyProvider?,
+    deepCapabilities: ModelCapabilities,
+    conversationId: Long,
+    language: String = "it",
+    capabilitiesSummary: () -> String = { "" },
+    screen: ScreenContextStore? = null,
+    permissions: PermissionGate,
+    reminders: ReminderRepository,
+    fluidify: FluidifyClient,
+    usage: UsageRepository,
+    aiSettings: AiSettingsStore,
+    connectedPackages: () -> Set<String> = { emptySet() },
+    temporary: Boolean = false,
+    webSearchViaProvider: Boolean = true,
+    variant: PampaiVariant = PampaiVariant.Release,
+    userQuestion: String = "",
+    locked: Boolean = false,
+    fromExternalApp: Boolean = false,
+    untrustedInput: Boolean = false,
+    confirmOverride: (suspend (tool: String, title: String, detail: String?) -> ConfirmationOutcome)? = null,
+    personality: dev.pampa.pampai.core.assistant.personality.PersonalityStore? = null,
+    messageId: Long? = null,
+    rewrite: Boolean = false,
+    priorOthersSource: String? = null,
+    settingChanges: dev.pampa.pampai.core.assistant.settings.SettingChangeExecutor? = null,
+  ) : this(
+    app = app,
+    zone = zone,
+    locale = locale,
+    now = now,
+    surface = surface,
+    mode = mode,
+    actionsEnabled = actionsEnabled,
+    gateProvider = { gate },
+    memoryProvider = { memory },
+    conversationsProvider = { conversations },
+    settings = settings,
+    httpProvider = { http },
+    provider = provider,
+    deepCapabilities = deepCapabilities,
+    conversationId = conversationId,
+    language = language,
+    capabilitiesSummary = capabilitiesSummary,
+    screen = screen,
+    permissionsProvider = { permissions },
+    remindersProvider = { reminders },
+    fluidifyProvider = { fluidify },
+    usageProvider = { usage },
+    aiSettingsProvider = { aiSettings },
+    connectedPackages = connectedPackages,
+    temporary = temporary,
+    webSearchViaProvider = webSearchViaProvider,
+    variant = variant,
+    userQuestion = userQuestion,
+    locked = locked,
+    fromExternalApp = fromExternalApp,
+    untrustedInput = untrustedInput,
+    confirmOverride = confirmOverride,
+    personality = personality,
+    messageId = messageId,
+    rewrite = rewrite,
+    priorOthersSource = priorOthersSource,
+    settingChanges = settingChanges,
+  )
+
+  val gate: PampaiConfirmationGate get() = gateProvider()
+  val memory: MemoryRepository get() = memoryProvider()
+  val conversations: ConversationsRepository get() = conversationsProvider()
+  val http: AiHttp get() = httpProvider()
+  val permissions: PermissionGate get() = permissionsProvider()
+  val reminders: ReminderRepository get() = remindersProvider()
+  val fluidify: FluidifyClient get() = fluidifyProvider()
+  val usage: UsageRepository get() = usageProvider()
+  val aiSettings: AiSettingsStore get() = aiSettingsProvider()
   private val traceList = java.util.Collections.synchronizedList(mutableListOf<PampaiToolTrace>())
   private val memoryNoticeList = java.util.Collections.synchronizedList(mutableListOf<AiMemoryNotice>())
   private val personalityNoticeList =
@@ -268,4 +355,58 @@ class PampaiToolContext(
   fun requireActions(): ToolOutput? = if (!actionsEnabled) ToolOutput(ACTIONS_OFF,
     result = dev.antigravity.fluidengine.ai.tools.ToolResultDetails(dev.antigravity.fluidengine.ai.tools.ToolOutcome.ERROR,
       error = dev.antigravity.fluidengine.ai.tools.ToolError("actions_disabled", "Operazione non eseguita: azioni disattivate"))) else null
+
+  companion object {
+    /**
+     * F12.pampai.7b · Contesto di sola lettura per «Oggi» (`TodayBriefing`): azioni spente, conferme sempre rifiutate,
+     * nessuna dipendenza da Room, provider o memoria.
+     */
+    internal fun readOnlyForToday(
+      app: Context,
+      settings: PampaiSettingsStore,
+      zone: ZoneId = ZoneId.systemDefault(),
+      locale: Locale = Locale.getDefault(),
+      now: () -> Long = System::currentTimeMillis,
+      connectedPackages: () -> Set<String> = { emptySet() },
+      language: String = "it",
+    ): PampaiToolContext = PampaiToolContext(
+      app = app,
+      zone = zone,
+      locale = locale,
+      now = now,
+      surface = Surface.APP,
+      mode = AskMode.TEXT,
+      actionsEnabled = false,
+      gateProvider = { error("sola lettura: gate non disponibile in Oggi") },
+      memoryProvider = { error("sola lettura: memoria non disponibile in Oggi") },
+      conversationsProvider = { error("sola lettura: conversazioni non disponibili in Oggi") },
+      settings = settings,
+      httpProvider = { error("sola lettura: rete non disponibile in Oggi") },
+      provider = null,
+      deepCapabilities = ModelCapabilities.TEXT_ONLY,
+      conversationId = -1L,
+      language = language,
+      capabilitiesSummary = { "" },
+      screen = null,
+      permissionsProvider = { error("sola lettura: permessi a runtime non chiesti in Oggi") },
+      remindersProvider = { error("sola lettura: promemoria non disponibili in Oggi") },
+      fluidifyProvider = { error("sola lettura: Fluidify non disponibile in Oggi") },
+      usageProvider = { error("sola lettura: consumi non disponibili in Oggi") },
+      aiSettingsProvider = { error("sola lettura: impostazioni IA non disponibili in Oggi") },
+      connectedPackages = connectedPackages,
+      temporary = false,
+      webSearchViaProvider = false,
+      variant = PampaiVariant.Release,
+      userQuestion = "",
+      locked = false,
+      fromExternalApp = false,
+      untrustedInput = false,
+      confirmOverride = { _, _, _ -> ConfirmationOutcome.REJECTED },
+      personality = null,
+      messageId = null,
+      rewrite = false,
+      priorOthersSource = null,
+      settingChanges = null,
+    )
+  }
 }
