@@ -650,12 +650,8 @@ internal fun FileConvertedCardBody(
           maxLines = if (compact) 1 else 2,
           overflow = TextOverflow.Ellipsis,
         )
-        val subtitle = listOfNotNull(
-          sizeText,
-          card.operationId?.let { "Operazione $it" },
-        ).joinToString(" · ")
-        if (subtitle.isNotBlank()) {
-          Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        card.operationId?.let { opId ->
+          Text("Operazione $opId", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
       }
     }

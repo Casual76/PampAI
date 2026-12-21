@@ -598,7 +598,27 @@ class SmartCardsUiTest {
     rule.onNodeWithTag(smartCardViewTag(current.value.card), useUnmergedTree = true).assertExists()
     assertHasText("10 min")
     assertHasText("Pasta")
-    assertHasText("Fine alle")
+    assertHasText("Fine")
+
+    // Verifica deterministica di formatTimerEndBadge con orologio/fuso fissi (stesso giorno, mezzanotte, Capodanno, anno precedente)
+    val rome = java.time.ZoneId.of("Europe/Rome")
+    fun millis(year: Int, month: Int, day: Int, hour: Int, min: Int): Long =
+      java.time.LocalDateTime.of(year, month, day, hour, min).atZone(rome).toInstant().toEpochMilli()
+
+    val sameDayFuture = formatTimerEndBadge(millis(2026, 12, 21, 10, 10), includeSeconds = false, nowMillis = millis(2026, 12, 21, 10, 0), zone = rome)
+    assertEquals("Fine alle 10:10" to false, sameDayFuture)
+
+    val sameDayExpired = formatTimerEndBadge(millis(2026, 12, 21, 9, 50), includeSeconds = false, nowMillis = millis(2026, 12, 21, 10, 0), zone = rome)
+    assertEquals("Scaduto alle 09:50" to true, sameDayExpired)
+
+    val acrossMidnight = formatTimerEndBadge(millis(2026, 12, 22, 0, 5), includeSeconds = false, nowMillis = millis(2026, 12, 21, 23, 55), zone = rome)
+    assertEquals("Fine il 22 dic, 00:05" to false, acrossMidnight)
+
+    val acrossNewYear = formatTimerEndBadge(millis(2027, 1, 1, 0, 5), includeSeconds = false, nowMillis = millis(2026, 12, 31, 23, 55), zone = rome)
+    assertEquals("Fine il 1 gen, 00:05" to false, acrossNewYear)
+
+    val over180DaysPrevYear = formatTimerEndBadge(millis(2025, 12, 21, 14, 30), includeSeconds = false, nowMillis = millis(2026, 12, 21, 10, 0), zone = rome)
+    assertEquals("Scaduto il 21 dic 2025, 14:30" to true, over180DaysPrevYear)
 
     // 19. music/track
     rule.runOnUiThread {
@@ -1162,6 +1182,12 @@ class SmartCardsUiTest {
     assertEquals("FileConverted esteso ha una sola fermata cliccabile", 1, rule.onAllNodes(hasClickAction(), useUnmergedTree = false).fetchSemanticsNodes().size)
     val fileText = rule.onNodeWithTag(SMART_CARD_TAG, useUnmergedTree = false).fetchSemanticsNode().config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString(" ") { it.text }
     assertTrue("FileConverted fuso espone nome e formato: $fileText", "contratto.pdf" in fileText && "PDF" in fileText)
+    val expectedSize = formatByteSize(2_097_152L)
+    assertEquals(
+      "FileConverted non deve ripetere la dimensione due volte per TalkBack ($expectedSize): $fileText",
+      1,
+      fileText.split(expectedSize).size - 1,
+    )
 
     rule.runOnUiThread { compactState.value = true }
     rule.waitForIdle()

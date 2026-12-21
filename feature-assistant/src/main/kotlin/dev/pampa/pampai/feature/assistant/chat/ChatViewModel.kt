@@ -63,8 +63,11 @@ import dev.pampa.pampai.core.assistant.runtime.ProviderOverride
 import dev.pampa.pampai.core.assistant.runtime.VoiceEvent
 import dev.pampa.pampai.core.assistant.service.AlertsOffer
 import dev.pampa.pampai.core.assistant.settings.AlertsAnswer
+import dev.pampa.pampai.core.assistant.settings.DEFAULT_TODAY_SECTIONS
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
 import dev.pampa.pampai.core.assistant.settings.SettingUndoResult
+import dev.pampa.pampai.core.assistant.today.TodayBriefing
+import dev.pampa.pampai.core.assistant.today.TodaySnapshot
 import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.core.assistant.tools.appPackage
 import dev.pampa.pampai.core.assistant.tools.toolApp
@@ -246,6 +249,8 @@ class ChatViewModel @Inject constructor(
   private val personality: PersonalityStore = PersonalityStore(InMemoryPersonalityFiles()),
   /** F12.pampai.6d · «Vuoi che ti avvisi quando ho finito?». */
   private val alerts: AlertsOffer = AlertsOffer(context, pampaiSettings),
+  /** F12.pampai.7b · Motore «Oggi» pigro (zero modello, zero impatto su DataStartupWiringTest). */
+  private val todayBriefing: dagger.Lazy<TodayBriefing>? = null,
 ) : ViewModel() {
 
   internal constructor(
@@ -263,10 +268,11 @@ class ChatViewModel @Inject constructor(
     remote: RemoteSwitches,
     personality: PersonalityStore = PersonalityStore(InMemoryPersonalityFiles()),
     alerts: AlertsOffer = AlertsOffer(context, pampaiSettings),
+    todayBriefing: dagger.Lazy<TodayBriefing>? = null,
   ) : this(
     context, conversations, memory, runtime, engine, reader,
     settingsStore, keyStore, catalogs, pampaiSettings, registryHolder, remote,
-    SavedStateHandle(), personality, alerts,
+    SavedStateHandle(), personality, alerts, todayBriefing,
   )
 
   /** Il file di controllo remoto: kill switch e aggiornamenti, per il banner in cima alla chat. */
@@ -365,6 +371,52 @@ class ChatViewModel @Inject constructor(
     .map { it.followUps }
     .distinctUntilChanged()
     .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+  /** F12.pampai.7b · Istantanea delle tessere «Oggi» nella pagina vuota (caricate senza modello). */
+  private val _today = MutableStateFlow(TodaySnapshot.EMPTY)
+  val today: StateFlow<TodaySnapshot> = _today.asStateFlow()
+
+  /** F12.pampai.7b · Sezioni abilitate per «Oggi», osservate reattivamente da [ChatEmptyPage]. */
+  val todaySections: StateFlow<Set<String>> = pampaiSettings.settings
+    .map { it.todaySections }
+    .distinctUntilChanged()
+    .stateIn(viewModelScope, SharingStarted.Eagerly, DEFAULT_TODAY_SECTIONS)
+
+  private val todayGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+  private var todayJob: kotlinx.coroutines.Job? = null
+
+  /**
+   * F12.pampai.7b · Aggiorna la striscia «Oggi» per la pagina vuota:
+   * - incrementa [todayGeneration] e cancella qualunque lettura precedente in volo;
+   * - su `locked || temporary` azzera subito `_today` senza toccare [todayBriefing] (0 chiamate);
+   * - pubblica lo snapshot solo se la generazione coincide ancora (nessuna corsa stale).
+   */
+  fun refreshToday(locked: Boolean, temporary: Boolean, force: Boolean = false) {
+    val gen = todayGeneration.incrementAndGet()
+    todayJob?.cancel()
+    todayJob = null
+    val isTemporary = temporary || temporaryNext.value || state.value.conversation?.temporary == true
+    if (locked || isTemporary) {
+      _today.value = TodaySnapshot.EMPTY
+      return
+    }
+    val briefing = todayBriefing ?: run {
+      _today.value = TodaySnapshot.EMPTY
+      return
+    }
+    todayJob = viewModelScope.launch {
+      val snapshot = try {
+        briefing.get().load(locked = false, temporary = false, force = force)
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      } catch (_: Exception) {
+        TodaySnapshot.EMPTY
+      }
+      if (gen == todayGeneration.get()) {
+        _today.value = snapshot
+      }
+    }
+  }
 
   fun setPlugin(id: String?) {
     plugin.value = id
@@ -1800,6 +1852,7 @@ class ChatViewModel @Inject constructor(
   fun newTemporaryConversation() {
     newConversation()
     temporaryNext.value = true
+    refreshToday(locked = false, temporary = true)
   }
 
   fun open(conversationId: Long) {

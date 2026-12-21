@@ -71,6 +71,7 @@ import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -445,6 +446,7 @@ internal fun formatTemperature(tempC: Double): String =
 
 private val ITALIAN_DAY_MONTH: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE d MMM", Locale.ITALIAN)
 private val ITALIAN_DAY_MONTH_SHORT: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM", Locale.ITALIAN)
+private val ITALIAN_DAY_MONTH_YEAR_SHORT: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ITALIAN)
 private val ITALIAN_TIMESTAMP_SHORT: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM, HH:mm", Locale.ITALIAN)
 private val ITALIAN_TIMESTAMP_FULL: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", Locale.ITALIAN)
 private val TIME_HM: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ITALIAN)
@@ -470,14 +472,17 @@ internal fun formatTimerEndBadge(
   zone: ZoneId = ZoneId.systemDefault(),
 ): Pair<String, Boolean> {
   val endZdt = Instant.ofEpochMilli(endsAtMillis).atZone(zone)
-  val nowDate = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
+  val nowZdt = Instant.ofEpochMilli(nowMillis).atZone(zone)
   val timeStr = endZdt.format(if (includeSeconds) TIME_HMS else TIME_HM)
-  val sameDay = endZdt.toLocalDate() == nowDate
+  val sameDay = endZdt.toLocalDate() == nowZdt.toLocalDate()
   val expired = endsAtMillis <= nowMillis
   val label = if (sameDay) {
     if (expired) "Scaduto alle $timeStr" else "Fine alle $timeStr"
   } else {
-    val dateStr = endZdt.format(ITALIAN_DAY_MONTH_SHORT).replace(".", "")
+    val includeYear = endZdt.year != nowZdt.year &&
+      abs(ChronoUnit.DAYS.between(nowZdt.toLocalDate(), endZdt.toLocalDate())) > 180L
+    val dateFormatter = if (includeYear) ITALIAN_DAY_MONTH_YEAR_SHORT else ITALIAN_DAY_MONTH_SHORT
+    val dateStr = endZdt.format(dateFormatter).replace(".", "")
     if (expired) "Scaduto il $dateStr, $timeStr" else "Fine il $dateStr, $timeStr"
   }
   return label to expired

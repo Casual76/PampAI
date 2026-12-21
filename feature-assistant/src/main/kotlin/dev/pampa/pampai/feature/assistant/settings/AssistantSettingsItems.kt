@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import dev.pampa.pampai.feature.assistant.R
 import androidx.compose.ui.unit.dp
@@ -25,6 +27,7 @@ import dev.antigravity.fluidengine.ui.theme.FluidListDivider
 import dev.antigravity.fluidengine.ui.theme.FluidListGroup
 import dev.antigravity.fluidengine.ui.theme.FluidListRow
 import dev.pampa.pampai.core.assistant.settings.SttMode
+import dev.pampa.pampai.core.assistant.settings.TODAY_SECTIONS
 import dev.pampa.pampai.core.assistant.settings.TtsEngine
 import dev.pampa.pampai.core.assistant.settings.TypingHaptics
 import dev.pampa.pampai.feature.assistant.assist.AssistantRoleCard
@@ -219,6 +222,9 @@ internal fun LazyListScope.assistantSettingsItems(
           "Puoi saltare alcune conferme in «Azioni fidate». Chiamate, installazioni e cancellazioni richiedono sempre conferma.",
         )
       }
+      item(key = "today-settings-header") { FluidSectionHeader("Schermata iniziale · Oggi") }
+      item(key = "today-settings") { TodaySettingsGroup(state.pampai.todaySections, viewModel::setTodaySection) }
+      item(key = "today-settings-note") { FluidSectionFootnote(TODAY_SETTINGS_FOOTNOTE) }
     }
     SettingsPage.PERMISSIONS -> item { PermissionsSection(state.pampai, viewModel::onAlertsDenied) }
     SettingsPage.TRUSTED -> item { TrustedActionsSection(viewModel, state) }
@@ -303,4 +309,40 @@ internal fun FollowUpsToggle(
   if (!available) return
   FluidListDivider()
   FluidToggleRow(title = FOLLOW_UPS_TITLE, subtitle = FOLLOW_UPS_DETAIL, checked = checked, onCheckedChange = onCheckedChange)
+}
+
+/** F12.pampai.7b · Nota esplicativa sotto gli interruttori di «Oggi» nella schermata iniziale. */
+internal const val TODAY_SETTINGS_FOOTNOTE =
+  "«Oggi» legge direttamente dalle app collegate senza usare modelli IA e non compare mai su schermo bloccato o in chat temporanea. Calendario e Scuola sono spenti di serie perché mostrano dati personali all'apertura."
+
+internal fun todayToggleTag(section: String): String = "today-toggle-$section"
+
+/** F12.pampai.7b · Gruppo dei 4 interruttori «Oggi» nell'ordine canonico [TODAY_SECTIONS]. */
+@Composable
+internal fun TodaySettingsGroup(
+  sections: Set<String>,
+  onToggle: (String, Boolean) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  FluidListGroup(modifier = modifier, glass = true) {
+    TODAY_SECTIONS.forEachIndexed { index, section ->
+      if (index > 0) FluidListDivider()
+      val (title, subtitle) = todaySectionCopy(section)
+      FluidToggleRow(
+        title = title,
+        subtitle = subtitle,
+        checked = section in sections,
+        onCheckedChange = { enabled -> onToggle(section, enabled) },
+        modifier = Modifier.testTag(todayToggleTag(section)),
+      )
+    }
+  }
+}
+
+private fun todaySectionCopy(section: String): Pair<String, String> = when (section) {
+  "meteo" -> "Meteo" to "Condizioni attuali da Fluid Weather."
+  "trasporti" -> "Trasporti" to "Prossimi passaggi da Fluid Transit."
+  "calendario" -> "Calendario" to "Impegni di oggi sul telefono (richiede il permesso Calendario)."
+  "scuola" -> "Scuola" to "Compiti e verifiche da ClasseViva (solo se collegata e consentita)."
+  else -> section to ""
 }
