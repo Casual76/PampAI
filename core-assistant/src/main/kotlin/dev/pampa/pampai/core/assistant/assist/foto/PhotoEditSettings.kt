@@ -128,16 +128,15 @@ class PhotoEditSettings private constructor(
   private suspend fun currentGeminiKeySince(db: PampaiDatabase, geminiKey: KeyState?): Long? {
     val store = keyStore ?: return db.aiKeyStates().get(ProviderId.GEMINI.id)?.updatedAtMillis ?: 0L
     if (geminiKey != null && !geminiKey.present) return null
-    val fp = store.fingerprint(ProviderId.GEMINI) ?: return null
-    val row = KeyStoreWriteLock.mutex.withLock {
+    return KeyStoreWriteLock.mutex.withLock {
+      val fp = store.fingerprint(ProviderId.GEMINI) ?: return@withLock null
       val before = db.aiKeyStates().get(ProviderId.GEMINI.id)
       val billing = store.billing(ProviderId.GEMINI)
       // Prima osservazione in assoluto (`before == null`): registriamo l'impronta con 0L per non oscurare un 429
       // preesistente sulla prima chiave, ma rilevare subito ogni sostituzione successiva.
       PampaiKeyStates({ db }, if (before == null) ({ 0L }) else clock).observe(ProviderId.GEMINI, fp, billing)
-      db.aiKeyStates().get(ProviderId.GEMINI.id)
+      db.aiKeyStates().get(ProviderId.GEMINI.id)?.updatedAtMillis ?: 0L
     }
-    return row?.updatedAtMillis ?: 0L
   }
 
   /** Osserva tetti giornalieri (`assist_image_edit_policy`) e sì H4 (`assist_model_approvals` con prefisso `foto/`). */
