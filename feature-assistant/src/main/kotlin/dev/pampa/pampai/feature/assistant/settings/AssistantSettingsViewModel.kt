@@ -51,6 +51,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -224,6 +225,29 @@ class AssistantSettingsViewModel @Inject constructor(
   suspend fun billingFor(id: ProviderId) = billing?.current(id)
 
   suspend fun setBilling(shown: BillingSelection, answer: AiKeyBilling) = billing?.set(shown, answer) == true
+
+  /**
+   * F12.pampai.27a · Salva insieme la fatturazione della chiave e (se salvata e richiesta) la scelta del modello foto
+   * su [viewModelScope] dentro [NonCancellable]: premere Indietro o ruotare subito dopo il tocco non spezza le due
+   * scritture (analogo a [acceptConsentAndEnable]).
+   */
+  suspend fun setBillingAndPhotoEditModel(
+    shown: BillingSelection,
+    answer: AiKeyBilling,
+    modelIfSelected: String? = null,
+  ): Boolean = viewModelScope.async {
+    withContext(NonCancellable) {
+      val ok = try {
+        billing?.set(shown, answer) == true
+      } catch (_: Exception) {
+        false
+      }
+      if (ok && modelIfSelected != null) {
+        pampaiStore.setPhotoEditModel(shown.provider, modelIfSelected)
+      }
+      ok
+    }
+  }.await()
 
   fun setChatOrder(order: List<ProviderId>) = viewModelScope.launch { settingsStore.setChatOrder(order) }
   fun setSttOrder(order: List<ProviderId>) = viewModelScope.launch { settingsStore.setSttOrder(order) }

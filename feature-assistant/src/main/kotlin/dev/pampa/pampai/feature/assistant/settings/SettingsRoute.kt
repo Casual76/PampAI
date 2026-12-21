@@ -115,6 +115,7 @@ fun SettingsRoute(
 ) {
   val state by viewModel.state.collectAsStateWithLifecycle()
   val page = SettingsPage.fromSection(section)
+  val photoNotifications = if (page == SettingsPage.PHOTO_EDIT) rememberPhotoNotificationsState() else null
   val brands = rememberAriaAiBrands()
   val strings = if (page == SettingsPage.KEYS) ariaKeyStrings() else AriaAiStrings
   val hubChat = if (page.showsCurrentModel) chat.state.collectAsStateWithLifecycle().value else null
@@ -130,7 +131,7 @@ fun SettingsRoute(
       if (page == SettingsPage.OVERVIEW) item(key = "models-current") {
         ModelOverview(state, chat, onOpenSection)
       }
-      assistantSettingsItems(viewModel, state, onOpenConsent, page, brands, strings, onOpenSection)
+      assistantSettingsItems(viewModel, state, onOpenConsent, page, brands, strings, onOpenSection, photoNotifications)
       if ((page == SettingsPage.MODELS && state.verified.isEmpty()) ||
         (page == SettingsPage.SERVICES && state.verified.size < 2)) {
         item { FluidListGroup(glass = true) {

@@ -37,7 +37,9 @@ class PampaiKeyStates(
       val next = when {
         row == null -> AiKeyStateEntity(provider.id, print, 1, billing.id, clock())
         row.keyPrint != print -> AiKeyStateEntity(provider.id, print, row.keyRevision + 1, billing.id, clock())
-        row.billing != billing.id -> row.copy(billing = billing.id, updatedAtMillis = clock())
+        // `updatedAtMillis` resta legato all'installazione di questa impronta (serve anche a PhotoEditSettings per
+        // azzerare vecchi avvisi 429 solo quando la chiave cambia davvero, non su un cambio di sola risposta fatturazione).
+        row.billing != billing.id -> row.copy(billing = billing.id)
         else -> row
       }
       if (next !== row) d.aiKeyStates().upsert(next)

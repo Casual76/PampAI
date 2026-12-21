@@ -2,22 +2,36 @@ package dev.pampa.pampai.feature.assistant.settings
 
 import android.Manifest
 import android.app.Application
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.os.Looper
+import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -27,6 +41,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityOptionsCompat
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelStore
@@ -65,6 +82,7 @@ import dev.pampa.pampai.core.assistant.db.OrigineCosto
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.db.UsageEventEntity
 import dev.pampa.pampai.core.assistant.durable.BudgetCap
+import dev.pampa.pampai.core.assistant.durable.ProviderCooldown
 import dev.pampa.pampai.core.assistant.durable.USER_DAILY_CAP_ID
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
 import dev.pampa.pampai.core.assistant.startup.DataStartup
@@ -73,6 +91,7 @@ import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.feature.assistant.R
 import dev.pampa.pampai.feature.assistant.Routes
 import dev.pampa.pampai.feature.assistant.openSettingsSection
+import dev.pampa.pampai.feature.assistant.profileOwnerEntry
 import dev.pampa.pampai.feature.assistant.profile.ProfilePage
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import dev.pampa.pampai.feature.assistant.theme.rememberAriaAiBrands
@@ -80,6 +99,7 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -88,6 +108,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -122,6 +143,7 @@ class PhotoEditSettingsTest {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val vmStore = ViewModelStore()
   private var vmSeq = 0
+  private var now = 10_000L
   private val appContext: Application = ApplicationProvider.getApplicationContext()
   private lateinit var settings: AiSettingsStore
   private lateinit var keys: AiKeyStore
@@ -177,9 +199,12 @@ class PhotoEditSettingsTest {
     db = Room.inMemoryDatabaseBuilder(appContext, PampaiDatabase::class.java)
       .allowMainThreadQueries()
       .build()
-    photoSettings = PhotoEditSettings(
+    now = 10_000L
+    photoSettings = PhotoEditSettings.forTest(
       db = dagger.Lazy { db },
       startup = mockk<DataStartup> { every { state } returns MutableStateFlow(DataStartupState.Ready) },
+      keyStore = keys,
+      clock = { now },
     )
     every { verifier.keyInfo } returns MutableStateFlow(emptyMap())
     settings.setEnabled(true)
@@ -196,19 +221,9 @@ class PhotoEditSettingsTest {
     scope.cancel()
   }
 
-  private fun viewModel(): AssistantSettingsViewModel {
+  private fun viewModel(billingOverride: TranscriptionBilling? = TranscriptionBilling.forTest(keys, dagger.Lazy { db }, clock = { now })): AssistantSettingsViewModel {
     val engine = mockk<EngineSettingsStore>(relaxed = true)
     every { engine.settings } returns MutableStateFlow(EngineSettings())
-    val billing = mockk<TranscriptionBilling>()
-    coEvery { billing.current(any()) } coAnswers {
-      val id = firstArg<ProviderId>()
-      BillingSelection(id, keys.billing(id), 1L)
-    }
-    coEvery { billing.set(any(), any()) } coAnswers {
-      val id = firstArg<BillingSelection>().provider
-      val print = keys.fingerprint(id) ?: return@coAnswers false
-      keys.setBilling(id, secondArg(), print)
-    }
     return AssistantSettingsViewModel(
       settingsStore = settings,
       keyStore = keys,
@@ -219,7 +234,7 @@ class PhotoEditSettingsTest {
       registryHolder = RegistryHolder(),
       remoteCatalogs = mockk(relaxed = true),
       engineStore = engine,
-      billing = billing,
+      billing = billingOverride,
       photoSettings = photoSettings,
     ).also { vmStore.put("photo-settings-${++vmSeq}", it) }
   }
@@ -241,10 +256,20 @@ class PhotoEditSettingsTest {
         val strings = ariaKeyStrings()
         val state by vm.state.collectAsState()
         val brands = rememberAriaAiBrands()
+        val photoNotifications = if (page == SettingsPage.PHOTO_EDIT) rememberPhotoNotificationsState() else null
         CompositionLocalProvider(LocalFluidGlassModalHostState provides host) {
           Box(Modifier.fillMaxSize()) {
             SettingsPageContent(page, onBack = {}, onOpenSection = open, onOpenUsage = {}, state = state) {
-              assistantSettingsItems(vm, state, onOpenConsent = {}, page = page, brands = brands, strings = strings, onOpenSection = open)
+              assistantSettingsItems(
+                vm,
+                state,
+                onOpenConsent = {},
+                page = page,
+                brands = brands,
+                strings = strings,
+                onOpenSection = open,
+                photoNotifications = photoNotifications,
+              )
             }
             FluidGlassModalHost(state = host, backdrop = null)
           }
@@ -273,10 +298,20 @@ class PhotoEditSettingsTest {
         val page = currentPage
         val state by vm.state.collectAsState()
         val brands = rememberAriaAiBrands()
+        val photoNotifications = if (page == SettingsPage.PHOTO_EDIT) rememberPhotoNotificationsState() else null
         CompositionLocalProvider(LocalFluidGlassModalHostState provides host) {
           Box(Modifier.fillMaxSize()) {
             SettingsPageContent(page, onBack = {}, onOpenSection = { opened = it }, onOpenUsage = {}, state = state) {
-              assistantSettingsItems(vm, state, onOpenConsent = {}, page = page, brands = brands, strings = strings, onOpenSection = { opened = it })
+              assistantSettingsItems(
+                vm,
+                state,
+                onOpenConsent = {},
+                page = page,
+                brands = brands,
+                strings = strings,
+                onOpenSection = { opened = it },
+                photoNotifications = photoNotifications,
+              )
             }
             FluidGlassModalHost(state = host, backdrop = null)
           }
@@ -357,29 +392,43 @@ class PhotoEditSettingsTest {
     assertTrue("billing_detail deve nominare le trascrizioni lunghe", billingDetail.contains("trascrizioni lunghe"))
     assertTrue("billing_detail deve nominare la modifica delle foto", billingDetail.contains("modifica delle foto"))
 
-    // 2. Chiave Gemini con fatturazione Unknown: toccando un modello si apre subito la domanda.
+    // 2. Chiave Gemini con fatturazione Unknown: toccando un modello si apre subito la domanda (TranscriptionBilling reale).
     runBlocking {
       keys.set(ProviderId.GEMINI, "chiave-gemini-unknown")
       keys.markVerified(ProviderId.GEMINI, 1L)
-      catalogs.save(ProviderId.GEMINI, ModelCatalogue(emptyList(), emptyList(), image = listOf(geminiImageModel)))
+      catalogs.save(ProviderId.GEMINI, ModelCatalogue(emptyList(), emptyList(), image = listOf(geminiImageModel, geminiSecondModel)))
     }
     val vm = viewModel()
     var opened = ""
     mountPage(vm, SettingsPage.PHOTO_EDIT) { opened = it }
-    waitMain { vm.state.value.catalogues[ProviderId.GEMINI]?.image?.size == 1 }
+    waitMain { vm.state.value.catalogues[ProviderId.GEMINI]?.image?.size == 2 }
 
     // 2a. Annulla: non salva il modello e lascia Unknown.
     compose.onNodeWithTag("photo-option-gemini-${geminiImageModel.id}").performClick()
-    compose.waitForIdle()
-    compose.onNodeWithText("Questa chiave di Gemini ha la fatturazione attiva?").assertIsDisplayed()
+    waitMain { compose.onAllNodesWithText("Questa chiave di Gemini ha la fatturazione attiva?").fetchSemanticsNodes().isNotEmpty() }
     compose.onNodeWithText("Annulla").performClick()
     compose.waitForIdle()
     assertNull("annullando non si salva la scelta", runBlocking { pampai.current().photoEdit })
     assertEquals(AiKeyBilling.Unknown, runBlocking { keys.billing(ProviderId.GEMINI) })
 
+    // 2a-bis. Cambio chiave a dialogo aperto: `TranscriptionBilling.set` reale torna false → mostra errore e NON salva `photoEdit`.
+    compose.onNodeWithTag("photo-option-gemini-${geminiImageModel.id}").performClick()
+    waitMain { compose.onAllNodesWithText("Questa chiave di Gemini ha la fatturazione attiva?").fetchSemanticsNodes().isNotEmpty() }
+    now += 1_000L
+    runBlocking {
+      keys.set(ProviderId.GEMINI, "chiave-gemini-cambiata-a-dialogo-aperto")
+      keys.markVerified(ProviderId.GEMINI, now)
+    }
+    compose.onNodeWithText("Sì").performClick()
+    waitMain {
+      compose.onAllNodesWithText("Fatturazione non salvata").fetchSemanticsNodes().isNotEmpty()
+    }
+    assertNull("se setBilling torna false non si salva photoEdit", runBlocking { pampai.current().photoEdit })
+    assertEquals(AiKeyBilling.Unknown, runBlocking { keys.billing(ProviderId.GEMINI) })
+
     // 2b. No: salva Free, non salva il modello e rende Gemini non disponibile.
     compose.onNodeWithTag("photo-option-gemini-${geminiImageModel.id}").performClick()
-    compose.waitForIdle()
+    waitMain { compose.onAllNodesWithText("No").fetchSemanticsNodes().isNotEmpty() }
     compose.onNodeWithText("No").performClick()
     waitMain { vm.state.value.keys[ProviderId.GEMINI]?.billing == AiKeyBilling.Free }
     assertNull("con No il modello Gemini non si salva", runBlocking { pampai.current().photoEdit })
@@ -387,13 +436,14 @@ class PhotoEditSettingsTest {
     compose.onAllNodesWithText(ModelliFoto.MOTIVO_FATTURAZIONE, substring = true).onFirst().assertExists()
 
     // 2c. Chiave nuova (Unknown) → «Non lo so»: salva BillingAssumed (a pagamento) e salva il modello.
+    now += 1_000L
     runBlocking {
       keys.set(ProviderId.GEMINI, "chiave-gemini-nuova")
-      keys.markVerified(ProviderId.GEMINI, 2L)
+      keys.markVerified(ProviderId.GEMINI, now)
     }
     waitMain { vm.state.value.keys[ProviderId.GEMINI]?.billing == AiKeyBilling.Unknown }
     compose.onNodeWithTag("photo-option-gemini-${geminiImageModel.id}").performClick()
-    compose.waitForIdle()
+    waitMain { compose.onAllNodesWithText("Non lo so").fetchSemanticsNodes().isNotEmpty() }
     compose.onNodeWithText("Non lo so").performClick()
     waitMain {
       vm.state.value.keys[ProviderId.GEMINI]?.billing == AiKeyBilling.BillingAssumed &&
@@ -403,10 +453,12 @@ class PhotoEditSettingsTest {
     assertEquals(geminiImageModel.id, runBlocking { pampai.current().photoEdit?.model })
 
     // 3. 429 sulla chiave quota foto di Gemini con fatturazione billing_assumed: avviso senza diagnosi automatica + Vai a Chiavi e privacy.
+    now += 1_000L
+    val t429KeyA = now
     runBlocking {
       db.usageEvents().insert(
         UsageEventEntity(
-          atMillis = System.currentTimeMillis(),
+          atMillis = t429KeyA,
           provider = ProviderId.GEMINI.id,
           model = geminiImageModel.id,
           kind = RicevuteFoto.CONSUMO,
@@ -430,6 +482,350 @@ class PhotoEditSettingsTest {
     compose.onNodeWithText(PHOTO_GEMINI_429_DETAIL).assertIsDisplayed()
     compose.onNodeWithText(PHOTO_OPEN_KEYS_ACTION).performClick()
     assertEquals("chiavi", opened)
+
+    // 3b. Passaggio a Billing nasconde il banner 429; ritorno a BillingAssumed sulla stessa chiave lo rimostra.
+    runBlocking {
+      keys.setBilling(ProviderId.GEMINI, AiKeyBilling.Billing, keys.fingerprint(ProviderId.GEMINI)!!)
+    }
+    waitMain { vm.state.value.keys[ProviderId.GEMINI]?.billing == AiKeyBilling.Billing }
+    compose.onNodeWithTag("photo-gemini-429-banner").assertDoesNotExist()
+    runBlocking {
+      keys.setBilling(ProviderId.GEMINI, AiKeyBilling.BillingAssumed, keys.fingerprint(ProviderId.GEMINI)!!)
+    }
+    waitMain { vm.state.value.keys[ProviderId.GEMINI]?.billing == AiKeyBilling.BillingAssumed }
+    compose.onNodeWithTag("photo-gemini-429-banner").assertIsDisplayed()
+
+    // 3c. Cambio modello verso un altro modello Gemini senza 429 nasconde il banner; ritorno al modello 429 lo rimostra.
+    compose.onNodeWithTag("photo-option-gemini-${geminiSecondModel.id}").performClick()
+    waitMain { vm.state.value.pampai.photoEdit?.model == geminiSecondModel.id && !vm.state.value.photoStatus.geminiPhoto429 }
+    compose.onNodeWithTag("photo-gemini-429-banner").assertDoesNotExist()
+    compose.onNodeWithTag("photo-option-gemini-${geminiImageModel.id}").performClick()
+    waitMain { vm.state.value.pampai.photoEdit?.model == geminiImageModel.id && vm.state.value.photoStatus.geminiPhoto429 }
+    compose.onNodeWithTag("photo-gemini-429-banner").assertIsDisplayed()
+
+    // 4. Rilievo 2a: sostituire la chiave Gemini con una chiave nuova (anche Unknown o BillingAssumed) azzera l'avviso 429 vecchio.
+    now += 1_000L
+    runBlocking {
+      keys.set(ProviderId.GEMINI, "chiave-gemini-sostituita")
+      keys.markVerified(ProviderId.GEMINI, now)
+    }
+    waitMain { !vm.state.value.photoStatus.geminiPhoto429 }
+    compose.onNodeWithTag("photo-gemini-429-banner").assertDoesNotExist()
+    runBlocking {
+      keys.setBilling(ProviderId.GEMINI, AiKeyBilling.BillingAssumed, keys.fingerprint(ProviderId.GEMINI)!!)
+    }
+    waitMain { vm.state.value.keys[ProviderId.GEMINI]?.billing == AiKeyBilling.BillingAssumed }
+    assertFalse("il vecchio 429 non torna nemmeno mettendo BillingAssumed sulla nuova chiave", vm.state.value.photoStatus.geminiPhoto429)
+    compose.onNodeWithTag("photo-gemini-429-banner").assertDoesNotExist()
+
+    // 5. Rilievo 2b + Rilievo 6 (tie-breaker `id DESC`): nuovo 429 sulla chiave nuova alza il banner; un 200 OK nello
+    // STESSO millisecondo (con cooldown `OBSERVED_RETRY_ELIGIBILITY` attivo!) spegne il banner senza falsi positivi.
+    now += 1_000L
+    val tSameMs = now
+    runBlocking {
+      db.usageEvents().insert(
+        UsageEventEntity(
+          atMillis = tSameMs,
+          provider = ProviderId.GEMINI.id,
+          model = geminiImageModel.id,
+          kind = RicevuteFoto.CONSUMO,
+          promptTokens = 10,
+          completionTokens = 0,
+          costUsd = null,
+          audioSeconds = null,
+          durationMillis = 300L,
+          error = "429",
+          rateLimited = true,
+          remainingRequests = 0,
+          remainingTokens = null,
+          conversationId = null,
+          callerApp = "dev.pampa.mycloudgallery",
+          costSource = OrigineCosto.IGNOTO,
+        ),
+      )
+    }
+    waitMain { vm.state.value.photoStatus.geminiPhoto429 }
+    compose.onNodeWithTag("photo-gemini-429-banner").assertIsDisplayed()
+    runBlocking {
+      val quotaKey = "${RicevuteFoto.PREFISSO}${ProviderId.GEMINI.id}/${geminiImageModel.id}"
+      db.durable().cooldown(ProviderCooldown(quotaKey, now + 60_000L, "OBSERVED_RETRY_ELIGIBILITY"))
+      db.usageEvents().insert(
+        UsageEventEntity(
+          atMillis = tSameMs,
+          provider = ProviderId.GEMINI.id,
+          model = geminiImageModel.id,
+          kind = RicevuteFoto.CONSUMO,
+          promptTokens = 10,
+          completionTokens = 5,
+          costUsd = 0.04,
+          audioSeconds = null,
+          durationMillis = 300L,
+          error = null,
+          rateLimited = false,
+          remainingRequests = 0,
+          remainingTokens = null,
+          conversationId = null,
+          callerApp = "dev.pampa.mycloudgallery",
+          costSource = OrigineCosto.STIMATO,
+        ),
+      )
+    }
+    waitMain { !vm.state.value.photoStatus.geminiPhoto429 }
+    assertFalse("un 200 OK con cooldown nello stesso millisecondo non e' un rifiuto 429", vm.state.value.photoStatus.geminiPhoto429)
+    compose.onNodeWithTag("photo-gemini-429-banner").assertDoesNotExist()
+
+    // 6. Rilievo 5: con modello Gemini scelto e fatturazione Free, la frase d'errore non si duplica nella card «Modello scelto».
+    runBlocking {
+      keys.setBilling(ProviderId.GEMINI, AiKeyBilling.Free, keys.fingerprint(ProviderId.GEMINI)!!)
+    }
+    waitMain { vm.state.value.keys[ProviderId.GEMINI]?.billing == AiKeyBilling.Free }
+    compose.waitForIdle()
+    val selectedNode = compose.onNodeWithTag("photo-current-selected").fetchSemanticsNode()
+    val selectedText = (
+      selectedNode.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
+        selectedNode.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+      ).joinToString("\n")
+    val occurrences = ModelliFoto.MOTIVO_FATTURAZIONE.toRegex(RegexOption.LITERAL).findAll(selectedText).count()
+    assertEquals("la frase sulla fatturazione non va ripetuta due volte in '$selectedText'", 1, occurrences)
+  }
+
+  @Test
+  fun billingForNullOErroreMostraErroreENonSalva() {
+    runBlocking {
+      keys.set(ProviderId.GEMINI, "chiave-gemini-null-billing")
+      keys.markVerified(ProviderId.GEMINI, 1L)
+      catalogs.save(ProviderId.GEMINI, ModelCatalogue(emptyList(), emptyList(), image = listOf(geminiImageModel)))
+    }
+    val failingBilling = mockk<TranscriptionBilling>()
+    coEvery { failingBilling.current(any()) } throws IllegalStateException("room-unavailable")
+    val vm = viewModel(billingOverride = failingBilling)
+    mountPage(vm, SettingsPage.PHOTO_EDIT)
+    waitMain { vm.state.value.catalogues[ProviderId.GEMINI]?.image?.size == 1 }
+
+    compose.onNodeWithTag("photo-option-gemini-${geminiImageModel.id}").performClick()
+    waitMain {
+      compose.onAllNodesWithText("Fatturazione non salvata").fetchSemanticsNodes().isNotEmpty()
+    }
+    assertNull("se billingFor fallisce non si salva photoEdit", runBlocking { pampai.current().photoEdit })
+  }
+
+  @Test
+  fun scritturaFatturazioneEModelloSopravviveAllaChiusura() {
+    runBlocking {
+      keys.set(ProviderId.GEMINI, "chiave-gemini-split")
+      keys.markVerified(ProviderId.GEMINI, 1L)
+      catalogs.save(ProviderId.GEMINI, ModelCatalogue(emptyList(), emptyList(), image = listOf(geminiImageModel)))
+    }
+    val gate = CompletableDeferred<Unit>()
+    val entered = CompletableDeferred<Unit>()
+    val engine = mockk<EngineSettingsStore>(relaxed = true)
+    every { engine.settings } returns MutableStateFlow(EngineSettings())
+    val billing = mockk<TranscriptionBilling>()
+    coEvery { billing.current(any()) } coAnswers {
+      val id = firstArg<ProviderId>()
+      BillingSelection(id, keys.billing(id), 1L)
+    }
+    coEvery { billing.set(any(), any()) } coAnswers {
+      entered.complete(Unit)
+      gate.await()
+      val id = firstArg<BillingSelection>().provider
+      val print = keys.fingerprint(id) ?: return@coAnswers false
+      keys.setBilling(id, secondArg(), print)
+    }
+    val vm = AssistantSettingsViewModel(
+      settingsStore = settings,
+      keyStore = keys,
+      verifier = verifier,
+      catalogs = catalogs,
+      diagnostics = AiDiagnosticsLog(),
+      pampaiStore = pampai,
+      registryHolder = RegistryHolder(),
+      remoteCatalogs = mockk(relaxed = true),
+      engineStore = engine,
+      billing = billing,
+      photoSettings = photoSettings,
+    ).also { vmStore.put("photo-settings-split-${++vmSeq}", it) }
+
+    var mounted by mutableStateOf(true)
+    compose.setContent {
+      if (mounted) {
+        PampaiTheme(EngineSettings()) {
+          val host = rememberFluidGlassModalHostState()
+          val strings = ariaKeyStrings()
+          val state by vm.state.collectAsState()
+          val brands = rememberAriaAiBrands()
+          val photoNotifications = rememberPhotoNotificationsState()
+          CompositionLocalProvider(LocalFluidGlassModalHostState provides host) {
+            Box(Modifier.fillMaxSize()) {
+              SettingsPageContent(SettingsPage.PHOTO_EDIT, onBack = {}, onOpenSection = {}, onOpenUsage = {}, state = state) {
+                assistantSettingsItems(
+                  vm,
+                  state,
+                  onOpenConsent = {},
+                  page = SettingsPage.PHOTO_EDIT,
+                  brands = brands,
+                  strings = strings,
+                  onOpenSection = {},
+                  photoNotifications = photoNotifications,
+                )
+              }
+              FluidGlassModalHost(state = host, backdrop = null)
+            }
+          }
+        }
+      }
+    }
+    waitMain { vm.state.value.catalogues[ProviderId.GEMINI]?.image?.size == 1 }
+    compose.onNodeWithTag("photo-option-gemini-${geminiImageModel.id}").performClick()
+    compose.waitForIdle()
+    compose.onNodeWithText("Sì").performClick()
+    waitMain { entered.isCompleted }
+
+    // Simula Indietro / rotazione che smonta il composable mentre `setBilling` e' ancora in corso.
+    compose.runOnIdle { mounted = false }
+    compose.waitForIdle()
+    gate.complete(Unit)
+
+    waitMain {
+      runBlocking {
+        keys.billing(ProviderId.GEMINI) == AiKeyBilling.Billing &&
+          pampai.current().photoEdit?.model == geminiImageModel.id
+      }
+    }
+    assertEquals(AiKeyBilling.Billing, runBlocking { keys.billing(ProviderId.GEMINI) })
+    assertEquals(geminiImageModel.id, runBlocking { pampai.current().photoEdit?.model })
+  }
+
+  @Test
+  fun notificheFotoRifiutiRotazioneEScroll() {
+    shadowOf(appContext).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    runBlocking {
+      keys.set(ProviderId.GEMINI, "chiave-gemini-notif")
+      keys.markVerified(ProviderId.GEMINI, 1L)
+      keys.setBilling(ProviderId.GEMINI, AiKeyBilling.Billing, keys.fingerprint(ProviderId.GEMINI)!!)
+      catalogs.save(ProviderId.GEMINI, ModelCatalogue(emptyList(), emptyList(), image = listOf(geminiImageModel, geminiSecondModel)))
+    }
+    val shadowActivity = shadowOf(compose.activity)
+    var nextAction: () -> Map<String, Boolean> = { emptyMap() }
+    var promptLaunches = 0
+    val registry = object : ActivityResultRegistry() {
+      override fun <I, O> onLaunch(
+        requestCode: Int,
+        contract: ActivityResultContract<I, O>,
+        input: I,
+        options: ActivityOptionsCompat?,
+      ) {
+        promptLaunches++
+        val map = nextAction()
+        when (contract) {
+          is ActivityResultContracts.RequestMultiplePermissions -> dispatchResult(requestCode, map)
+          is ActivityResultContracts.RequestPermission -> dispatchResult(requestCode, map[Manifest.permission.POST_NOTIFICATIONS] == true)
+          else -> error("Contratto inatteso: $contract")
+        }
+      }
+    }
+    val owner = object : ActivityResultRegistryOwner {
+      override val activityResultRegistry: ActivityResultRegistry = registry
+    }
+
+    val restoration = StateRestorationTester(compose)
+    val vm = viewModel()
+    var compactScroll by mutableStateOf(false)
+    restoration.setContent {
+      val baseDensity = LocalDensity.current
+      val density = if (compactScroll) Density(baseDensity.density, fontScale = 2.0f) else baseDensity
+      CompositionLocalProvider(
+        LocalActivityResultRegistryOwner provides owner,
+        LocalDensity provides density,
+      ) {
+        PampaiTheme(EngineSettings()) {
+          val state by vm.state.collectAsState()
+          val photoNotifications = rememberPhotoNotificationsState()
+          val boxModifier = if (compactScroll) Modifier.size(360.dp, 420.dp) else Modifier.fillMaxSize()
+          Box(boxModifier) {
+            SettingsPageContent(SettingsPage.PHOTO_EDIT, onBack = {}, onOpenSection = {}, onOpenUsage = {}, state = state) {
+              assistantSettingsItems(
+                vm,
+                state,
+                onOpenConsent = {},
+                page = SettingsPage.PHOTO_EDIT,
+                onOpenSection = {},
+                photoNotifications = photoNotifications,
+              )
+            }
+          }
+        }
+      }
+    }
+    waitMain { vm.state.value.catalogues[ProviderId.GEMINI]?.image?.size == 2 }
+
+    // 1. Indietro / grantResults vuoto: non apre di colpo le Impostazioni di Android.
+    val shadowPm = shadowOf(appContext.packageManager)
+    nextAction = {
+      shadowPm.setShouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS, false)
+      emptyMap()
+    }
+    compose.onNodeWithText(NotificheFoto.AZIONE_NOTIFICHE).performClick()
+    compose.waitForIdle()
+    assertEquals(1, promptLaunches)
+    assertNull("Indietro/grantResults vuoto non deve aprire le Impostazioni", shadowActivity.nextStartedActivity)
+
+    // 2. 1° rifiuto esplicito (rationale = true): resta in pagina e il tocco dopo rilancia il 2° prompt nativo OS.
+    nextAction = {
+      shadowPm.setShouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS, true)
+      mapOf(Manifest.permission.POST_NOTIFICATIONS to false)
+    }
+    compose.onNodeWithText(NotificheFoto.AZIONE_NOTIFICHE).performClick()
+    compose.waitForIdle()
+    assertEquals(2, promptLaunches)
+    assertNull("1° rifiuto non deve aprire le Impostazioni", shadowActivity.nextStartedActivity)
+
+    // 3. 2° rifiuto esplicito (rationale = false): lancia il prompt nativo e NON sbalza fuori nelle Impostazioni nella callback.
+    nextAction = {
+      shadowPm.setShouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS, false)
+      mapOf(Manifest.permission.POST_NOTIFICATIONS to false)
+    }
+    compose.onNodeWithText(NotificheFoto.AZIONE_NOTIFICHE).performClick()
+    compose.waitForIdle()
+    assertEquals("dopo il 1° rifiuto il tocco successivo deve ancora lanciare il 2° prompt nativo", 3, promptLaunches)
+    assertNull("2° rifiuto non deve sbalzare subito nelle Impostazioni dalla callback", shadowActivity.nextStartedActivity)
+
+    // 4. Rotazione (StateRestorationTester): conserva permanentlyDenied = true -> il tocco successivo apre subito le Impostazioni.
+    restoration.emulateSavedInstanceStateRestore()
+    compose.waitForIdle()
+    compose.onNodeWithText(NotificheFoto.AZIONE_NOTIFICHE).performClick()
+    compose.waitForIdle()
+    assertEquals("dopo 2° rifiuto + rotazione non rilancia il prompt OS", 3, promptLaunches)
+    assertNotNull("il tocco esplicito dopo 2° rifiuto apre le Impostazioni", shadowActivity.nextStartedActivity)
+
+    // 5. Scorrimento fuori schermo (360dp / 200% fontScale): lo stato sollevato fuori da LazyColumn sopravvive allo scroll.
+    compose.runOnIdle { compactScroll = true }
+    compose.waitForIdle()
+    compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasTestTag("photo-option-gemini-${geminiSecondModel.id}"))
+    compose.waitForIdle()
+    compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasTestTag("photo-notifications-banner"))
+    compose.waitForIdle()
+    compose.onNodeWithText(NotificheFoto.AZIONE_NOTIFICHE).performClick()
+    compose.waitForIdle()
+    assertEquals("dopo scroll fuori schermo permanentlyDenied resta true (non rilancia prompt)", 3, promptLaunches)
+    assertNotNull("dopo scroll il tocco apre subito le Impostazioni", shadowActivity.nextStartedActivity)
+
+    // 6. Permesso concesso ma canale notifiche spento: il banner resta visibile e il tocco apre le impostazioni del canale.
+    val nm = appContext.getSystemService(NotificationManager::class.java)
+    nm.createNotificationChannel(
+      NotificationChannel(NotificheFoto.CANALE_CONFERME, NotificheFoto.NOME_CANALE, NotificationManager.IMPORTANCE_NONE),
+    )
+    shadowOf(appContext).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    compose.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
+    compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+    compose.waitForIdle()
+    compose.onNodeWithTag("photo-notifications-banner").assertIsDisplayed()
+    compose.onNodeWithText(NotificheFoto.AZIONE_NOTIFICHE).performClick()
+    compose.waitForIdle()
+    assertEquals("con canale spento non rilancia il prompt permesso", 3, promptLaunches)
+    val channelIntent = shadowActivity.nextStartedActivity
+    assertNotNull("con canale spento apre le impostazioni del canale", channelIntent)
+    assertEquals(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS, channelIntent.action)
   }
 
   @Test
@@ -482,6 +878,7 @@ class PhotoEditSettingsTest {
             Routes.SettingsWithSection,
             arguments = listOf(navArgument("section") { type = NavType.StringType; nullable = true; defaultValue = "foto" }),
           ) {}
+          composable(Routes.Profile) {}
           composable(Routes.profile(ProfilePage.UPDATES)) {}
         }
       } else {
@@ -490,10 +887,20 @@ class PhotoEditSettingsTest {
           val strings = ariaKeyStrings()
           val state by vm.state.collectAsState()
           val brands = rememberAriaAiBrands()
+          val photoNotifications = rememberPhotoNotificationsState()
           CompositionLocalProvider(LocalFluidGlassModalHostState provides host) {
             Box(Modifier.fillMaxSize()) {
               SettingsPageContent(SettingsPage.PHOTO_EDIT, onBack = {}, onOpenSection = { opened = it }, onOpenUsage = {}, state = state) {
-                assistantSettingsItems(vm, state, onOpenConsent = {}, page = SettingsPage.PHOTO_EDIT, brands = brands, strings = strings, onOpenSection = { opened = it })
+                assistantSettingsItems(
+                  vm,
+                  state,
+                  onOpenConsent = {},
+                  page = SettingsPage.PHOTO_EDIT,
+                  brands = brands,
+                  strings = strings,
+                  onOpenSection = { opened = it },
+                  photoNotifications = photoNotifications,
+                )
               }
               FluidGlassModalHost(state = host, backdrop = null)
             }
@@ -545,13 +952,28 @@ class PhotoEditSettingsTest {
     compose.waitForIdle()
     compose.onNodeWithTag("photo-notifications-banner").assertDoesNotExist()
 
-    // 4. Navigazione «limiti-globali» → ProfilePage.UPDATES senza crash anche senza Profile sullo stack.
+    // 4. Navigazione «limiti-globali» → ProfilePage.UPDATES senza crash anche senza Profile sullo stack, esercitando il fallback reale di PampaiRoot e il ritorno con Indietro.
     compose.runOnIdle { showNavCheck = true }
     compose.waitForIdle()
     compose.runOnIdle {
       val nav = checkNotNull(navController)
       nav.openSettingsSection("limiti-globali")
       assertEquals(Routes.profile(ProfilePage.UPDATES), nav.currentDestination?.route)
+      val updatesEntry = checkNotNull(nav.currentBackStackEntry)
+      assertEquals(
+        "senza Routes.Profile sullo stack profileOwnerEntry deve ricadere sull'entry corrente",
+        updatesEntry.id,
+        nav.profileOwnerEntry(updatesEntry).id,
+      )
+      assertTrue("Indietro torna a Modifica delle foto", nav.popBackStack())
+      assertEquals("foto", nav.currentBackStackEntry?.arguments?.getString("section"))
+
+      // Con Routes.Profile sullo stack profileOwnerEntry condivide invece l'entry di Routes.Profile.
+      nav.navigate(Routes.Profile)
+      val profileEntry = checkNotNull(nav.currentBackStackEntry)
+      nav.navigate(Routes.profile(ProfilePage.UPDATES))
+      val nestedUpdates = checkNotNull(nav.currentBackStackEntry)
+      assertEquals(profileEntry.id, nav.profileOwnerEntry(nestedUpdates).id)
     }
 
     // 5. Persistenza del tetto giornaliero foto in RegoleFoto via PhotoEditSettings.setPerDay.

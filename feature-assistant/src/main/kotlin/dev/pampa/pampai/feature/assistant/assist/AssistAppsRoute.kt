@@ -169,6 +169,7 @@ internal fun AssistAppsScreen(
     }
   }
   fun requestImageEditConsent(app: AssistAppItem, next: AiAssistConsentState) {
+    if (next == app.imageEdit) return
     if (next == AiAssistConsentState.Allowed) {
       onSetImageEditConsent(app.packageName, next)
       return
@@ -316,7 +317,7 @@ internal fun AssistAppsScreen(
               )
               if (!notifications.enabled) {
                 Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                  PhotoNotificationsBanner(notifications)
+                  PhotoNotificationsBanner(notifications, glass = false)
                 }
               }
               FluidListDivider()

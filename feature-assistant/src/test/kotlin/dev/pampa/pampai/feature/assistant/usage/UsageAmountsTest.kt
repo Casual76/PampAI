@@ -45,14 +45,15 @@ class UsageAmountsTest {
     atMillis: Long,
     provider: ProviderId,
     model: String,
-    callerApp: String,
+    callerApp: String?,
     costUsd: Double?,
-    costSource: String,
+    costSource: String?,
+    kind: String = RicevuteFoto.CONSUMO,
   ) = UsageEventEntity(
     atMillis = atMillis,
     provider = provider.id,
     model = model,
-    kind = RicevuteFoto.CONSUMO,
+    kind = kind,
     promptTokens = 120,
     completionTokens = 80,
     costUsd = costUsd,
@@ -90,8 +91,11 @@ class UsageAmountsTest {
       val vm = UsageViewModel(repo)
       store.put("usage-photo", vm)
 
-      // 1. Solo costi non noti e da verificare: MAI «0 $» o «0,00 USD» da nessuna parte.
+      // 1. Solo costi non noti (incluso foto con costSource = null e costUsd = 0.0!) e da verificare: MAI «0 $» o «0,00 USD».
       runBlocking {
+        db.usageEvents().insert(
+          photoEvent(now - 3_000L, ProviderId.OPENROUTER, "google/gemini-2.5-flash-image", GALLERY, 0.0, null),
+        )
         db.usageEvents().insert(
           photoEvent(now - 2_000L, ProviderId.OPENROUTER, "google/gemini-2.5-flash-image", GALLERY, null, OrigineCosto.IGNOTO),
         )
@@ -114,8 +118,12 @@ class UsageAmountsTest {
           )
         }
       }
-      waitMain { vm.summary.value?.requests == 2 }
+      waitMain { vm.summary.value?.requests == 3 }
       rule.waitForIdle()
+      val initialAmounts = checkNotNull(vm.summary.value?.amounts)
+      assertEquals("foto con costSource=null e 0.0 deve contare come ignoto, mai gratuito", 2, initialAmounts.unknownCount)
+      assertEquals("nessun gratuito falso per foto 0.0 senza costSource", 0, initialAmounts.freeCount)
+      assertEquals(1, initialAmounts.uncertainCount)
 
       rule.onAllNodesWithText("0 $", substring = true).fetchSemanticsNodes().let {
         assertTrue("costi non noti/incerti non devono mai apparire come 0 $", it.isEmpty())
@@ -123,8 +131,8 @@ class UsageAmountsTest {
       rule.onAllNodesWithText("0,00", substring = true).fetchSemanticsNodes().let {
         assertTrue("costi non noti/incerti non devono mai apparire come 0,00", it.isEmpty())
       }
-      rule.onAllNodesWithText("Costo non noto", substring = true).fetchSemanticsNodes().let {
-        assertTrue("deve comparire «Costo non noto»", it.isNotEmpty())
+      rule.onAllNodesWithText("2 costi non noti", substring = true).fetchSemanticsNodes().let {
+        assertTrue("devono comparire «2 costi non noti» (foto 0.0/null + foto IGNOTO)", it.isNotEmpty())
       }
       rule.onAllNodesWithText("Addebito da verificare", substring = true).fetchSemanticsNodes().let {
         assertTrue("deve comparire «Addebito da verificare»", it.isNotEmpty())
@@ -147,7 +155,7 @@ class UsageAmountsTest {
           photoEvent(now - 300L, ProviderId.OPENROUTER, "black-forest-labs/flux:free", AiAssistPolicy.KeyboardPackage, 0.0, OrigineCosto.GRATUITO),
         )
       }
-      waitMain { vm.summary.value?.requests == 5 }
+      waitMain { vm.summary.value?.requests == 6 }
       rule.waitForIdle()
 
       val summaryAllFive = checkNotNull(vm.summary.value)
@@ -157,20 +165,44 @@ class UsageAmountsTest {
       assertEquals(0.05, gallery.billedUsd, 1e-6)
       assertEquals(0.0, keyboard.billedUsd, 1e-6)
 
-      rule.onAllNodesWithText("0,05 $", substring = true).fetchSemanticsNodes().let {
-        assertTrue("deve comparire il dichiarato 0,05 $", it.isNotEmpty())
+      // 2b. Combinazioni legacy non-foto (CORRECT, STT/Groq, OpenRouter, Gemini CHAT) mantengono la classificazione attesa.
+      runBlocking {
+        db.usageEvents().insert(
+          photoEvent(now - 250L, ProviderId.GEMINI, "gemini-correct", "dev.pampa.pampanotes", 0.02, null, kind = "CORRECT"),
+        )
+        db.usageEvents().insert(
+          photoEvent(now - 200L, ProviderId.OPENROUTER, "or/chat", null, 0.03, null, kind = "CHAT"),
+        )
+        db.usageEvents().insert(
+          photoEvent(now - 150L, ProviderId.GEMINI, "gemini-chat", null, 0.01, null, kind = "CHAT"),
+        )
+        db.usageEvents().insert(
+          photoEvent(now - 100L, ProviderId.GROQ, "whisper-large-v3", null, 0.0, null, kind = "STT"),
+        )
       }
-      rule.onAllNodesWithText("0,09", substring = true).fetchSemanticsNodes().let {
-        assertTrue("stima (0,04) e dichiarato (0,05) non devono mai sommarsi in 0,09", it.isEmpty())
+      waitMain { vm.summary.value?.requests == 10 }
+      rule.waitForIdle()
+      val mixedAmounts = checkNotNull(vm.summary.value?.amounts)
+      assertEquals("dichiarato: 0,05 foto + 0,02 CORRECT + 0,03 OpenRouter", 0.10, mixedAmounts.declaredUsd, 1e-6)
+      assertEquals("stimato: 0,04 foto + 0,01 Gemini CHAT", 0.05, mixedAmounts.estimatedUsd, 1e-6)
+      assertEquals("gratuiti: 1 foto GRATUITO + 1 Groq STT 0.0", 2, mixedAmounts.freeCount)
+      assertEquals("ignoti: 1 foto 0.0/null + 1 foto IGNOTO", 2, mixedAmounts.unknownCount)
+      assertEquals("incerti: 1 foto INCERTO", 1, mixedAmounts.uncertainCount)
+
+      rule.onAllNodesWithText("0,10 $", substring = true).fetchSemanticsNodes().let {
+        assertTrue("deve comparire il dichiarato 0,10 $", it.isNotEmpty())
       }
-      rule.onAllNodesWithText("Stimato 0,04 $", substring = true).fetchSemanticsNodes().let {
-        assertTrue("deve comparire lo stimato separato «Stimato 0,04 $»", it.isNotEmpty())
+      rule.onAllNodesWithText("0,15", substring = true).fetchSemanticsNodes().let {
+        assertTrue("stima (0,05) e dichiarato (0,10) non devono mai sommarsi in 0,15", it.isEmpty())
+      }
+      rule.onAllNodesWithText("Stimato 0,05 $", substring = true).fetchSemanticsNodes().let {
+        assertTrue("deve comparire lo stimato separato «Stimato 0,05 $»", it.isNotEmpty())
       }
       rule.onAllNodesWithText("gratuito", substring = true, ignoreCase = true).fetchSemanticsNodes().let {
         assertTrue("deve comparire l'uso gratuito", it.isNotEmpty())
       }
-      rule.onAllNodesWithText("Costo non noto", substring = true).fetchSemanticsNodes().let {
-        assertTrue("deve restare visibile «Costo non noto»", it.isNotEmpty())
+      rule.onAllNodesWithText("2 costi non noti", substring = true).fetchSemanticsNodes().let {
+        assertTrue("deve restare visibile «2 costi non noti»", it.isNotEmpty())
       }
       rule.onAllNodesWithText("Addebito da verificare", substring = true).fetchSemanticsNodes().let {
         assertTrue("deve restare visibile «Addebito da verificare»", it.isNotEmpty())

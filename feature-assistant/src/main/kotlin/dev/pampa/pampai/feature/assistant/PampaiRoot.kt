@@ -346,7 +346,7 @@ fun PampaiRoot(
                   onMemory = { navController.navigate(Routes.Memory) },
                   onReminders = { navController.navigate(Routes.Reminders) },
                   viewModel = hiltViewModel(remember(entry) {
-                    runCatching { navController.getBackStackEntry(Routes.Profile) }.getOrDefault(entry)
+                    navController.profileOwnerEntry(entry)
                   }))
               }
             }
@@ -633,6 +633,14 @@ internal fun NavHostController.openSettingsSection(section: String?) {
 }
 
 internal fun NavHostController.backFromSettings() { popBackStack() }
+
+/**
+ * Ritorna la voce di `Routes.Profile` se presente sullo stack (per condividere `ProfileViewModel`), oppure [entry]
+ * stessa quando una sottopagina come `ProfilePage.UPDATES` (`"limiti-globali"`) viene aperta direttamente dalle Impostazioni.
+ */
+internal fun NavHostController.profileOwnerEntry(
+  entry: androidx.navigation.NavBackStackEntry,
+): androidx.navigation.NavBackStackEntry = runCatching { getBackStackEntry(Routes.Profile) }.getOrDefault(entry)
 
 /**
  * F12.pampai.20b · Le pagine aperte da `imposta` mentre si usa l'app ([Surface.APP][dev.pampa.pampai.core.assistant.tools.Surface.APP]):

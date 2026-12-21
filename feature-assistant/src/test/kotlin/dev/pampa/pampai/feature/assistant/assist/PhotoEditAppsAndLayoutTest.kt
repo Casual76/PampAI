@@ -4,6 +4,11 @@ import android.Manifest
 import android.app.Application
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -32,11 +37,13 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityOptionsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.bridge.ReadyState
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChoiceOutcome
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
@@ -54,6 +61,8 @@ import dev.antigravity.fluidengine.ui.fluid.LocalFluidGlassModalHostState
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidGlassModalHostState
 import dev.pampa.pampai.core.assistant.assist.AssistHistoryStore
 import dev.pampa.pampai.core.assistant.assist.AssistRevocationCoordinator
+import dev.pampa.pampai.core.assistant.assist.ConsentCleanupException
+import dev.pampa.pampai.core.assistant.assist.ConsentNotSavedException
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
 import dev.pampa.pampai.core.assistant.assist.foto.NotificheFoto
 import dev.pampa.pampai.core.assistant.assist.foto.PhotoEditSettings
@@ -62,6 +71,7 @@ import dev.pampa.pampai.core.assistant.assist.foto.RicevuteFoto
 import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeModelApprovals
 import dev.pampa.pampai.core.assistant.assist.transcribe.TranscriptionSettings
 import dev.pampa.pampai.core.assistant.db.AssistModelApprovalEntity
+import dev.pampa.pampai.core.assistant.db.ImageEditPolicyEntity
 import dev.pampa.pampai.core.assistant.db.MemoryRepository
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.settings.PampaiSettings
@@ -75,6 +85,7 @@ import dev.pampa.pampai.feature.assistant.settings.AssistantSettingsViewModel
 import dev.pampa.pampai.feature.assistant.settings.SettingsPage
 import dev.pampa.pampai.feature.assistant.settings.SettingsPageContent
 import dev.pampa.pampai.feature.assistant.settings.photoEditItems
+import dev.pampa.pampai.feature.assistant.settings.rememberPhotoNotificationsState
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import dev.pampa.pampai.feature.assistant.usage.AppUsage
 import dev.pampa.pampai.feature.assistant.usage.ModelUsage
@@ -132,7 +143,7 @@ class PhotoEditAppsAndLayoutTest {
     val store = ViewModelStore()
     try {
       val startup = mockk<DataStartup> { every { state } returns MutableStateFlow(DataStartupState.Ready) }
-      val photoSettings = PhotoEditSettings(dagger.Lazy { db }, startup)
+      val photoSettings = PhotoEditSettings.forTest(dagger.Lazy { db }, startup)
       val transcription = mockk<TranscriptionSettings> {
         every { approvalChanges() } returns flowOf(emptyList())
       }
@@ -169,17 +180,46 @@ class PhotoEditAppsAndLayoutTest {
         devBuild = true,
       )
       host.setAppConsent(keyboardPkg, AiAssistConsentState.Allowed)
+      host.setPageConsent(keyboardPkg, AiAssistConsentState.Allowed)
+      host.setFileConsent(keyboardPkg, AiAssistConsentState.Allowed)
       host.setNeedConsent(keyboardPkg, AiAssistError.NeedsImageEdit, AiAssistConsentState.Allowed)
       val memoryRepo = mockk<MemoryRepository>(relaxed = true) {
         every { observeBlockedApps() } returns flowOf(emptySet())
         every { observeVaultProblem() } returns flowOf(null)
       }
       var livePhotoEdit = true
+      var photoWarningCalls = 0
+      var changeImageEditCalls = 0
+      var nextConsentFailure: Throwable? = null
       val revocations = mockk<AssistRevocationCoordinator>(relaxed = true) {
-        coEvery { photoWarning(keyboardPkg) } answers { if (livePhotoEdit) NotificheFoto.AVVISO_REVOCA else null }
+        coEvery { photoWarning(keyboardPkg) } answers {
+          photoWarningCalls++
+          if (livePhotoEdit) NotificheFoto.AVVISO_REVOCA else null
+        }
         coEvery { changeImageEditConsent(any(), any()) } coAnswers {
+          changeImageEditCalls++
+          nextConsentFailure?.let {
+            nextConsentFailure = null
+            throw it
+          }
           host.setNeedConsent(firstArg(), AiAssistError.NeedsImageEdit, secondArg())
         }
+      }
+      var notifPromptLaunches = 0
+      val notifRegistry = object : ActivityResultRegistry() {
+        override fun <I, O> onLaunch(
+          requestCode: Int,
+          contract: ActivityResultContract<I, O>,
+          input: I,
+          options: ActivityOptionsCompat?,
+        ) {
+          notifPromptLaunches++
+          @Suppress("UNCHECKED_CAST")
+          dispatchResult(requestCode, emptyMap<String, Boolean>() as O)
+        }
+      }
+      val notifOwner = object : ActivityResultRegistryOwner {
+        override val activityResultRegistry: ActivityResultRegistry = notifRegistry
       }
       val vm = AssistAppsViewModel(
         context = appContext,
@@ -194,32 +234,37 @@ class PhotoEditAppsAndLayoutTest {
       store.put("apps-photo-h4", vm)
 
       compose.setContent {
-        PampaiTheme(EngineSettings()) {
-          val modalHost = rememberFluidGlassModalHostState()
-          val apps by vm.apps.collectAsState()
-          CompositionLocalProvider(LocalFluidGlassModalHostState provides modalHost) {
-            Box(Modifier.fillMaxSize()) {
-              AssistAppsScreen(
-                apps = apps,
-                onBack = {},
-                onSetAppConsent = vm::setAppConsent,
-                onSetBlocked = vm::setBlocked,
-                onSetPageConsent = vm::setPageConsent,
-                onSetFileConsent = vm::setFileConsent,
-                onSetMemoryProposalAllowed = vm::setMemoryProposalAllowed,
-                onClearHistory = vm::clearHistory,
-                onForgetMemories = vm::forgetMemories,
-                onForgetApp = vm::forgetApp,
-                initialExpanded = keyboardPkg,
-                warning = vm::revocationWarning,
-                onRevokeApproval = vm::revokeApproval,
-                onCorrection = vm::setCorrection,
-                onSetImageEditConsent = vm::setImageEditConsent,
-                onSetImageEditPerDay = vm::setImageEditPerDay,
-                onRevokePhotoApproval = vm::revokePhotoApproval,
-                photoWarning = vm::photoRevocationWarning,
-              )
-              FluidGlassModalHost(state = modalHost, backdrop = null)
+        CompositionLocalProvider(LocalActivityResultRegistryOwner provides notifOwner) {
+          PampaiTheme(EngineSettings()) {
+            val modalHost = rememberFluidGlassModalHostState()
+            val apps by vm.apps.collectAsState()
+            val actionError by vm.actionError.collectAsState()
+            CompositionLocalProvider(LocalFluidGlassModalHostState provides modalHost) {
+              Box(Modifier.fillMaxSize()) {
+                AssistAppsScreen(
+                  apps = apps,
+                  onBack = {},
+                  onSetAppConsent = vm::setAppConsent,
+                  onSetBlocked = vm::setBlocked,
+                  onSetPageConsent = vm::setPageConsent,
+                  onSetFileConsent = vm::setFileConsent,
+                  onSetMemoryProposalAllowed = vm::setMemoryProposalAllowed,
+                  onClearHistory = vm::clearHistory,
+                  onForgetMemories = vm::forgetMemories,
+                  onForgetApp = vm::forgetApp,
+                  initialExpanded = keyboardPkg,
+                  actionError = actionError,
+                  onDismissError = vm::clearActionError,
+                  warning = vm::revocationWarning,
+                  onRevokeApproval = vm::revokeApproval,
+                  onCorrection = vm::setCorrection,
+                  onSetImageEditConsent = vm::setImageEditConsent,
+                  onSetImageEditPerDay = vm::setImageEditPerDay,
+                  onRevokePhotoApproval = vm::revokePhotoApproval,
+                  photoWarning = vm::photoRevocationWarning,
+                )
+                FluidGlassModalHost(state = modalHost, backdrop = null)
+              }
             }
           }
         }
@@ -230,15 +275,27 @@ class PhotoEditAppsAndLayoutTest {
       }
       compose.waitForIdle()
 
-      // 1. Sezione «Modifica delle foto», notifiche spente, tetto predefinito 30 e i due sì H4 foto.
+      // 1. Sezione «Modifica delle foto», notifiche spente (tocco lancia il prompt senza sbalzare in Impostazioni), tetto 30 e i due sì H4 foto.
       compose.onNodeWithText("Modifica delle foto").assertExists()
       compose.onNodeWithTag("photo-notifications-banner").assertIsDisplayed()
       compose.onNodeWithText(NotificheFoto.AVVISO_NOTIFICHE).assertIsDisplayed()
+      compose.onNodeWithText(NotificheFoto.AZIONE_NOTIFICHE).performClick()
+      compose.waitForIdle()
+      assertEquals("tocco su Attiva le notifiche deve lanciare il prompt permesso", 1, notifPromptLaunches)
+      assertNull("risultato vuoto non deve aprire le Impostazioni", shadowOf(compose.activity).nextStartedActivity)
       compose.onNodeWithText("Fino a 30 modifiche in 24 ore").assertExists()
       compose.onNodeWithTag("assist-app-photo-h4-foto/openrouter-$modelA").assertExists()
       compose.onNodeWithTag("assist-app-photo-h4-foto/openrouter-$modelB").assertExists()
 
       // 2. «Chiedi di nuovo» sul singolo modello A: revoca SOLO foto/openrouter modelA; modelB e i sì Notes restano intatti!
+      // Prima verifichiamo che un `approvedAtMillis` diverso NON cancelli modelB.
+      runBlocking {
+        photoSettings.revokeApproval(
+          PhotoModelApproval(keyboardPkg, "${RicevuteFoto.PREFISSO}openrouter", ProviderId.OPENROUTER, "OpenRouter", modelB, approvedAtMillis = 9_999L),
+        )
+      }
+      assertNotNull("approvedAtMillis diverso non deve revocare modelB", db.modelApprovals().get(keyboardPkg, "${RicevuteFoto.PREFISSO}openrouter", modelB))
+
       compose.onNodeWithTag("assist-app-photo-h4-revoke-$modelA")
         .assertHasClickAction()
         .performClick()
@@ -257,6 +314,22 @@ class PhotoEditAppsAndLayoutTest {
       }
       assertNull("clearService toglie Notes", db.modelApprovals().get(notesPkg, "openrouter", modelA))
       assertNotNull("pulizia Notes non tocca il sì foto H4", db.modelApprovals().get(keyboardPkg, "${RicevuteFoto.PREFISSO}openrouter", modelB))
+
+      // 3b. Filtro `consentRevision` e `!revoking` in `PhotoEditSettings.observeAppState`: i sì di una revisione vecchia o durante revoca non appaiono.
+      runBlocking {
+        db.imageEdits().upsert(ImageEditPolicyEntity(keyboardPkg, perDay = 30, consentRevision = 0L, revoking = true))
+      }
+      waitMain { vm.apps.value.first { it.packageName == keyboardPkg }.photoApprovals.isEmpty() }
+      runBlocking {
+        db.imageEdits().upsert(ImageEditPolicyEntity(keyboardPkg, perDay = 30, consentRevision = 1L, revoking = false))
+      }
+      compose.waitForIdle()
+      assertTrue("revisione 0 scartata quando la policy e' a revisione 1", runBlocking { photoSettings.readAppState().approvals.isEmpty() })
+      // Ripristina revisione 0 per il seguito della prova.
+      runBlocking {
+        db.imageEdits().upsert(ImageEditPolicyEntity(keyboardPkg, perDay = 30, consentRevision = 0L, revoking = false))
+      }
+      waitMain { vm.apps.value.first { it.packageName == keyboardPkg }.photoApprovals.map { it.model } == listOf(modelB) }
 
       // 4. Tetto giornaliero modificabile «Fino a 30 modifiche in 24 ore» → salva 15 in RegoleFoto (rifiuta 0).
       compose.onNodeWithTag("assist-app-photo-cap-$keyboardPkg").performClick()
@@ -282,6 +355,38 @@ class PhotoEditAppsAndLayoutTest {
       compose.waitForIdle()
       compose.onNodeWithText("Togli permesso").performClick()
       waitMain { host.consents.needConsent(keyboardPkg, AiAssistError.NeedsImageEdit) == AiAssistConsentState.Denied }
+      // Revocare imageEdit lascia intatti tutti gli altri permessi dell'app.
+      assertEquals(AiAssistConsentState.Allowed, host.consents.appConsent(keyboardPkg))
+      assertEquals(AiAssistConsentState.Allowed, host.consents.pageConsent(keyboardPkg))
+      assertEquals(AiAssistConsentState.Allowed, host.consents.fileConsent(keyboardPkg))
+
+      // 5b. Rilievo 6: ritoccare il chip «Nega» gia' attivo non deve rilanciare photoWarning ne' la revoca.
+      val warningsBefore = photoWarningCalls
+      val changesBefore = changeImageEditCalls
+      compose.onNodeWithTag("assist-app-image-edit-chip-$keyboardPkg-deny").performClick()
+      compose.waitForIdle()
+      shadowOf(Looper.getMainLooper()).idle()
+      assertEquals("ritoccare il chip gia' attivo non deve chiamare photoWarning", warningsBefore, photoWarningCalls)
+      assertEquals("ritoccare il chip gia' attivo non deve chiamare changeImageEditConsent", changesBefore, changeImageEditCalls)
+
+      // 5c. Errori di salvataggio/pulizia consenso e `setPerDay` esposti in UI su `actionError` senza crash.
+      livePhotoEdit = false
+      nextConsentFailure = ConsentNotSavedException(AiAssistChoiceOutcome.NotReady)
+      compose.onNodeWithTag("assist-app-image-edit-chip-$keyboardPkg-ask").performClick()
+      waitMain { vm.actionError.value != null }
+      compose.onNodeWithTag(ASSIST_APPS_ERROR_TAG).assertIsDisplayed()
+      vm.clearActionError()
+
+      nextConsentFailure = ConsentCleanupException(IllegalStateException("cleanup-failed"))
+      compose.onNodeWithTag("assist-app-image-edit-chip-$keyboardPkg-ask").performClick()
+      waitMain { vm.actionError.value != null }
+      compose.onNodeWithTag(ASSIST_APPS_ERROR_TAG).assertIsDisplayed()
+      vm.clearActionError()
+
+      vm.setImageEditPerDay(keyboardPkg, 0)
+      waitMain { vm.actionError.value != null }
+      compose.onNodeWithTag(ASSIST_APPS_ERROR_TAG).assertIsDisplayed()
+      vm.clearActionError()
 
       // 6. Ricontrollo notifiche al ritorno (ON_RESUME).
       shadowOf(appContext).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
@@ -392,14 +497,17 @@ class PhotoEditAppsAndLayoutTest {
         PampaiTheme(EngineSettings(themeMode = themeMode, dynamicColorEnabled = false)) {
           Box(boxModifier) {
             when (screen) {
-              ScreenUnderTest.PHOTO_SETTINGS -> SettingsPageContent(
-                page = SettingsPage.PHOTO_EDIT,
-                onBack = {},
-                onOpenSection = {},
-                onOpenUsage = {},
-                state = settingsState,
-              ) {
-                photoEditItems(settingsState, fakeSettingsVm, onOpenSection = {})
+              ScreenUnderTest.PHOTO_SETTINGS -> {
+                val photoNotifications = rememberPhotoNotificationsState()
+                SettingsPageContent(
+                  page = SettingsPage.PHOTO_EDIT,
+                  onBack = {},
+                  onOpenSection = {},
+                  onOpenUsage = {},
+                  state = settingsState,
+                ) {
+                  photoEditItems(settingsState, fakeSettingsVm, photoNotifications, onOpenSection = {})
+                }
               }
 
               ScreenUnderTest.ASSIST_APPS -> AssistAppsScreen(

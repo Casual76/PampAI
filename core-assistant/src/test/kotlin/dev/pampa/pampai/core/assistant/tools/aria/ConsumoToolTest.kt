@@ -105,8 +105,38 @@ class ConsumoToolTest {
     assertFalse("mai sommare dichiarato e stimato in 0,09: $misto", "0,09" in misto || "0.09" in misto)
     assertTrue("deve contare i 2 ignoti: $misto", "2 consumi con costo non noto" in misto)
     assertTrue("deve contare 1 da verificare: $misto", "1 consumo con addebito da verificare" in misto)
+    // Dettaglio per servizio e per modello: stesso criterio onesto anche sulle righe interne.
+    val righeMisto = misto.lines()
+    assertTrue(
+      "riga OpenRouter deve tenere dichiarato e ignoti separati: $misto",
+      righeMisto.any { it.startsWith("OpenRouter:") && "dichiarato 0,05 USD" in it && "2 costi non noti" in it && "0,09" !in it },
+    )
+    assertTrue(
+      "riga Gemini deve tenere stimato e da verificare separati: $misto",
+      righeMisto.any { it.startsWith("Gemini:") && "stimato 0,04 USD" in it && "1 da verificare" in it },
+    )
+    assertTrue(
+      "riga modello finto/dichiarato: $misto",
+      righeMisto.any { "finto/dichiarato" in it && "dichiarato 0,05 USD" in it },
+    )
+    assertTrue(
+      "riga modello finto/ignoto: $misto",
+      righeMisto.any { "finto/ignoto" in it && "2 costi non noti" in it && "0 USD" !in it },
+    )
+    assertTrue(
+      "riga modello gemini-3.1-flash-lite-image: $misto",
+      righeMisto.any { "gemini-3.1-flash-lite-image" in it && "stimato 0,04 USD" in it && "1 da verificare" in it },
+    )
 
-    // 4. Evento legacy chat con costUsd == null: mai assimilato a zero.
+    // 4. Evento foto senza costSource con costUsd = 0.0: mai gratuito, sempre costo non noto.
+    val fotoZeroSenzaOrigine = tool.run(
+      JsonObject(emptyMap()),
+      context(listOf(event(provider = ProviderId.OPENROUTER, model = "finto/foto-zero", costUsd = 0.0, costSource = null))),
+    ).text
+    assertFalse("foto con costSource=null e 0.0 non e' gratuita: $fotoZeroSenzaOrigine", "gratuito" in fotoZeroSenzaOrigine.lowercase())
+    assertTrue("foto con costSource=null e 0.0 e' costo non noto: $fotoZeroSenzaOrigine", "1 consumo con costo non noto" in fotoZeroSenzaOrigine)
+
+    // 5. Evento legacy chat con costUsd == null e combinazioni legacy non-foto (CORRECT, STT/Groq, OpenRouter, Gemini).
     val legacyNull = tool.run(
       JsonObject(emptyMap()),
       context(listOf(event(provider = ProviderId.GEMINI, model = "gemini-sconosciuto", kind = "CHAT", costUsd = null, costSource = null, callerApp = null))),
@@ -114,7 +144,23 @@ class ConsumoToolTest {
     assertFalse("mai la vecchia frase fuorviante su legacy null: $legacyNull", "0 (piani gratuiti o prezzi non noti)" in legacyNull)
     assertTrue("legacy senza prezzo e' un costo non noto: $legacyNull", "1 consumo con costo non noto" in legacyNull)
 
-    // 5. Solo consumi provatamente gratuiti: niente falsi avvisi di costi mancanti.
+    val legacyNonFoto = tool.run(
+      JsonObject(emptyMap()),
+      context(
+        listOf(
+          event(provider = ProviderId.GEMINI, model = "gemini-correct", kind = "CORRECT", costUsd = 0.02, costSource = null, callerApp = "dev.pampa.pampanotes"),
+          event(provider = ProviderId.OPENROUTER, model = "or/chat", kind = "CHAT", costUsd = 0.03, costSource = null, callerApp = null),
+          event(provider = ProviderId.GEMINI, model = "gemini-chat", kind = "CHAT", costUsd = 0.01, costSource = null, callerApp = null),
+          event(provider = ProviderId.GROQ, model = "whisper-large-v3", kind = "STT", costUsd = 0.0, costSource = null, callerApp = null),
+        ),
+      ),
+    ).text
+    assertTrue("CORRECT + OPENROUTER legacy si sommano nel dichiarato (0,05): $legacyNonFoto", "costo dichiarato: 0,05 USD" in legacyNonFoto)
+    assertTrue("GEMINI CHAT legacy resta stimato (0,01): $legacyNonFoto", "costo stimato: 0,01 USD" in legacyNonFoto)
+    assertTrue("GROQ STT con 0.0 conta gratuito: $legacyNonFoto", "consumi gratuiti: 1" in legacyNonFoto)
+    assertFalse("nessun ignoto nei legacy noti: $legacyNonFoto", "costo non noto" in legacyNonFoto)
+
+    // 6. Solo consumi provatamente gratuiti: niente falsi avvisi di costi mancanti.
     val soloGratis = tool.run(
       JsonObject(emptyMap()),
       context(listOf(event(provider = ProviderId.OPENROUTER, model = "finto/gratis", costUsd = 0.0, costSource = OrigineCosto.GRATUITO))),

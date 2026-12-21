@@ -167,8 +167,13 @@ class LavoroFotoTest {
       val budgets = dev.pampa.pampai.core.assistant.runtime.RuntimeBudgetCoordinator(ledger, db)
       val tetto = dev.pampa.pampai.core.assistant.usage.SpendCapCoordinator(preferenze, budgets, { db.durable() })
       val ricevute = RicevuteFoto(dagger.Lazy { db }, startup)
+      var freeOnly = true
       val aiSettings = mockk<dev.antigravity.fluidengine.ai.keys.AiSettingsStore>(relaxed = true) {
-        coEvery { current() } returns dev.antigravity.fluidengine.ai.keys.AiSettings()
+        coEvery { current() } answers {
+          dev.antigravity.fluidengine.ai.keys.AiSettings(
+            modelStyle = dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice(freeOnly = freeOnly),
+          )
+        }
       }
       val keyStore = mockk<dev.antigravity.fluidengine.ai.keys.AiKeyStore>(relaxed = true) {
         coEvery { currentStates() } returns emptyMap()
@@ -223,9 +228,26 @@ class LavoroFotoTest {
         val negoziatoDopo = porta.chiedi("negotiate", """{"versions":[3,4,5],"capabilities":["assist","assist_history","assist_image_edit"]}""")
         assertEquals("5", negoziatoDopo["protocol"].toString())
         assertTrue(negoziatoDopo.toString(), "assist_image_edit" in negoziatoDopo.toString())
+        val scopeFreeOnly = porta.chiedi("assist_scope", """{"protocol":5}""")["imageEdit"]?.jsonObject
+        assertNotNull("lo scope foto compare dopo l'avvio dati", scopeFreeOnly)
+        assertEquals("false", scopeFreeOnly!!["ready"].toString())
+        assertEquals(
+          "con Solo modelli gratuiti di default il rifiuto deve essere image_free_only",
+          kotlinx.serialization.json.JsonPrimitive(dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError.ImageFreeOnly),
+          scopeFreeOnly["code"],
+        )
+        assertNotNull("lo scope non pronto include il motivo leggibile", scopeFreeOnly["reason"])
+
+        freeOnly = false
         val scope = porta.chiedi("assist_scope", """{"protocol":5}""")["imageEdit"]?.jsonObject
-        assertNotNull("lo scope foto compare dopo l'avvio dati", scope)
+        assertNotNull("lo scope foto resta presente anche senza Solo modelli gratuiti", scope)
         assertEquals("false", scope!!["ready"].toString())
+        assertEquals(
+          "senza modello scelto a mano il rifiuto deve essere image_no_model",
+          kotlinx.serialization.json.JsonPrimitive(dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError.ImageNoModel),
+          scope["code"],
+        )
+        assertNotNull("lo scope non pronto include il motivo leggibile", scope["reason"])
       }
     } finally { db.close() }
   }

@@ -21,6 +21,15 @@ class TranscriptionBilling internal constructor(
   @Inject constructor(keys: AiKeyStore, db: dagger.Lazy<PampaiDatabase>, hosting: PampaiAssistHosting) :
     this(keys, PampaiKeyStates(db::get), { hosting.transcriptionParts })
 
+  companion object {
+    /** Costruttore di prova con orologio controllabile, senza bisogno di un grafo `PampaiAssistHosting`. */
+    fun forTest(
+      keys: AiKeyStore,
+      db: dagger.Lazy<PampaiDatabase>,
+      clock: () -> Long = System::currentTimeMillis,
+    ): TranscriptionBilling = TranscriptionBilling(keys, PampaiKeyStates(db::get, clock), { null })
+  }
+
   suspend fun current(id: ProviderId): BillingSelection? = withContext(Dispatchers.IO) {
     KeyStoreWriteLock.mutex.withLock {
       if (!AiKeyBilling.applies(id)) return@withLock null

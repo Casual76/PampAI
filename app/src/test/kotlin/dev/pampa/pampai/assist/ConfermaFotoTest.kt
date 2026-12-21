@@ -1202,6 +1202,22 @@ class ConfermaFotoTest {
     assertTrue("nessuna notifica orfana dopo revoca in corsa con mostra()", shadowOf(manager).allNotifications.isEmpty())
   }
 
+  /** Verifica che `AssistConfirmModule` leghi la stessa istanza `AvvisiFoto` come `PresentatoreFoto` senza toccare Room a freddo. */
+  @Test
+  fun moduloConfermeCondivideAvvisiFotoSingleton() {
+    var hostingCreato = false
+    val avvisi = dev.pampa.pampai.di.AssistConfirmModule.avvisiFoto(
+      context = app,
+      hosting = dagger.Lazy {
+        hostingCreato = true
+        error("non deve aprire PampaiAssistHosting in costruzione")
+      },
+    )
+    val presentatore = dev.pampa.pampai.di.AssistConfirmModule.presentatoreFoto(avvisi)
+    assertTrue("PresentatoreFoto deve essere la stessa istanza AvvisiFoto", presentatore === avvisi)
+    assertFalse("costruire AvvisiFoto non deve toccare PampaiAssistHosting ne' Room", hostingCreato)
+  }
+
   /** Sottoclasse di prova per simulare una rotazione interrotta prima di `onResume` conservando `SessioneTrattenuta`. */
   class ConfermaRotazioneInterrottaActivity : ConfermaFotoBaseActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {

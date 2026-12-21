@@ -130,7 +130,7 @@ interface ImageEditDao {
   @Query("SELECT * FROM assist_image_edit_policy ORDER BY packageName")
   fun policies(): List<ImageEditPolicyEntity>
 
-  @Query("SELECT * FROM usage_events WHERE kind = 'IMAGE_EDIT' AND provider = :provider AND model = :model ORDER BY atMillis DESC LIMIT 1")
+  @Query("SELECT * FROM usage_events WHERE kind = 'IMAGE_EDIT' AND provider = :provider AND model = :model ORDER BY atMillis DESC, id DESC LIMIT 1")
   fun latestPhotoUsage(provider: String, model: String): UsageEventEntity?
 
   @Query("SELECT packageName FROM assist_image_edit_policy WHERE revoking = 1 ORDER BY packageName")

@@ -41,6 +41,7 @@ import dev.pampa.pampai.feature.assistant.chat.modelName
 import dev.pampa.pampai.feature.assistant.theme.BrandMark
 import dev.pampa.pampai.feature.assistant.theme.ModelMark
 import dev.pampa.pampai.feature.assistant.theme.brand
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 internal const val PHOTO_FREE_ONLY_TITLE = "Nessun modello gratuito modifica le foto"
@@ -115,6 +116,7 @@ private data class PendingGeminiBilling(
 internal fun LazyListScope.photoEditItems(
   state: AssistantSettingsUiState,
   viewModel: AssistantSettingsViewModel,
+  notifications: PhotoNotificationsState? = null,
   onOpenSection: (String) -> Unit,
 ) {
   val selected = state.pampai.photoEdit
@@ -126,9 +128,10 @@ internal fun LazyListScope.photoEditItems(
     selected?.provider == ProviderId.GEMINI &&
     (geminiBilling == AiKeyBilling.Unknown || geminiBilling == AiKeyBilling.BillingAssumed)
 
-  item(key = "photo-notifications") {
-    val notifications = rememberPhotoNotificationsState()
-    PhotoNotificationsBanner(notifications)
+  if (notifications != null && !notifications.enabled) {
+    item(key = "photo-notifications") {
+      PhotoNotificationsBanner(notifications)
+    }
   }
 
   if (state.photoStatus.globalProfileCap) {
@@ -200,7 +203,7 @@ internal fun LazyListScope.photoEditItems(
         val openKeys = selected.provider !in state.verified || costKind == AiKeyCost.Unavailable
         val subtitle = listOfNotNull(
           "${selected.provider.label} · $costText",
-          warning,
+          warning?.takeIf { it != costText },
         ).joinToString("\n")
         FluidListRow(
           title = modelName(identity, state.catalogues),
@@ -361,7 +364,13 @@ private fun PhotoProviderModelsCard(
                 billingError = false
                 if (provider == ProviderId.GEMINI && billing == AiKeyBilling.Unknown && !isFree) {
                   scope.launch {
-                    val current = runCatching { viewModel.billingFor(ProviderId.GEMINI) }.getOrNull()
+                    val current = try {
+                      viewModel.billingFor(ProviderId.GEMINI)
+                    } catch (e: CancellationException) {
+                      throw e
+                    } catch (_: Exception) {
+                      null
+                    }
                     when {
                       current == null -> billingError = true
                       current.billing == AiKeyBilling.Unknown -> pendingGeminiBilling = PendingGeminiBilling(current, model.id)
@@ -390,31 +399,36 @@ private fun PhotoProviderModelsCard(
   }
 
   pendingGeminiBilling?.let { pending ->
+    fun submitBilling(answer: AiKeyBilling, selectModel: Boolean) {
+      pendingGeminiBilling = null
+      scope.launch {
+        val ok = try {
+          viewModel.setBillingAndPhotoEditModel(
+            shown = pending.selection,
+            answer = answer,
+            modelIfSelected = pending.modelId.takeIf { selectModel },
+          )
+        } catch (e: CancellationException) {
+          throw e
+        } catch (_: Exception) {
+          false
+        }
+        if (!ok) billingError = true
+      }
+    }
     FluidAlert(
       title = stringResource(R.string.billing_question, ProviderId.GEMINI.label),
       message = stringResource(R.string.billing_explanation),
       onDismissRequest = { pendingGeminiBilling = null },
       actions = listOf(
         FluidAlertAction(stringResource(R.string.billing_yes), {
-          pendingGeminiBilling = null
-          scope.launch {
-            val ok = runCatching { viewModel.setBilling(pending.selection, AiKeyBilling.Billing) }.getOrDefault(false)
-            if (ok) viewModel.setPhotoEditModel(ProviderId.GEMINI, pending.modelId) else billingError = true
-          }
+          submitBilling(AiKeyBilling.Billing, selectModel = true)
         }, FluidAlertAction.Emphasis.Preferred),
         FluidAlertAction(stringResource(R.string.billing_no), {
-          pendingGeminiBilling = null
-          scope.launch {
-            val ok = runCatching { viewModel.setBilling(pending.selection, AiKeyBilling.Free) }.getOrDefault(false)
-            if (!ok) billingError = true
-          }
+          submitBilling(AiKeyBilling.Free, selectModel = false)
         }, FluidAlertAction.Emphasis.Preferred),
         FluidAlertAction(stringResource(R.string.billing_unsure), {
-          pendingGeminiBilling = null
-          scope.launch {
-            val ok = runCatching { viewModel.setBilling(pending.selection, AiKeyBilling.BillingAssumed) }.getOrDefault(false)
-            if (ok) viewModel.setPhotoEditModel(ProviderId.GEMINI, pending.modelId) else billingError = true
-          }
+          submitBilling(AiKeyBilling.BillingAssumed, selectModel = true)
         }, FluidAlertAction.Emphasis.Preferred),
         FluidAlertAction(stringResource(R.string.billing_cancel), {
           pendingGeminiBilling = null
