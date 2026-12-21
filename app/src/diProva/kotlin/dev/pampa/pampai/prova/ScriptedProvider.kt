@@ -796,13 +796,15 @@ class ScriptedImageProvider(
   }
 
   private companion object {
-    /** Conserva le proporzioni dell'ingresso entro 256 px sul lato lungo (compatibile con la ricomposizione mascherata). */
+    /** Conserva le proporzioni dell'ingresso entro 256 px sul lato lungo (512 px su rapporti estremi > 8:1, sempre entro AlignTolerance 2%). */
     fun targetSize(input: ByteArray): Pair<Int, Int> {
       val dims = sniffDimensions(input) ?: return 64 to 64
       val (w, h) = dims
       val longSide = max(w, h)
-      if (longSide <= 256) return w to h
-      val scale = 256.0 / longSide
+      val shortSide = minOf(w, h)
+      val maxLongSide = if (longSide > shortSide * 8) 512 else 256
+      if (longSide <= maxLongSide) return w to h
+      val scale = maxLongSide.toDouble() / longSide
       return (w * scale).roundToInt().coerceAtLeast(1) to (h * scale).roundToInt().coerceAtLeast(1)
     }
 
@@ -810,6 +812,7 @@ class ScriptedImageProvider(
       fun u8(i: Int) = b[i].toInt() and 0xFF
       fun u16be(i: Int) = (u8(i) shl 8) or u8(i + 1)
       fun u32be(i: Int) = (u16be(i) shl 16) or u16be(i + 2)
+      fun ascii(offset: Int, len: Int) = String(b, offset, len, Charsets.US_ASCII)
       if (b.size >= 24 && b[0] == (-119).toByte() && b[1] == 'P'.code.toByte() && b[2] == 'N'.code.toByte() && b[3] == 'G'.code.toByte()) {
         val w = u32be(16)
         val h = u32be(20)
@@ -822,7 +825,7 @@ class ScriptedImageProvider(
           var marker = u8(i + 1)
           while (marker == 0xFF && i + 2 < b.size) { i++; marker = u8(i + 1) }
           if (marker == 0xD8 || marker in 0xD0..0xD7 || marker == 0x01) { i += 2; continue }
-          if (marker == 0xD9 || marker == 0xDA) break
+          if (marker == 0xD9 || marker == 0xDA || i + 4 > b.size) break
           val size = u16be(i + 2)
           if (size < 2) break
           if (marker in 0xC0..0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC && i + 9 <= b.size) {
@@ -831,6 +834,27 @@ class ScriptedImageProvider(
             if (w > 0 && h > 0) return w to h
           }
           i += 2 + size
+        }
+      }
+      if (b.size >= 25 && ascii(0, 4) == "RIFF" && ascii(8, 4) == "WEBP") {
+        val chunk = ascii(12, 4)
+        when {
+          chunk == "VP8X" && b.size >= 30 -> {
+            val w = (u8(24) or (u8(25) shl 8) or (u8(26) shl 16)) + 1
+            val h = (u8(27) or (u8(28) shl 8) or (u8(29) shl 16)) + 1
+            if (w in 1..65_535 && h in 1..65_535) return w to h
+          }
+          chunk == "VP8L" && u8(20) == 0x2F -> {
+            val bits = u8(21) or (u8(22) shl 8) or (u8(23) shl 16) or (u8(24) shl 24)
+            val w = (bits and 0x3FFF) + 1
+            val h = ((bits ushr 14) and 0x3FFF) + 1
+            if (w in 1..65_535 && h in 1..65_535) return w to h
+          }
+          chunk == "VP8 " && b.size >= 30 && u8(23) == 0x9D && u8(24) == 0x01 && u8(25) == 0x2A -> {
+            val w = (u8(26) or (u8(27) shl 8)) and 0x3FFF
+            val h = (u8(28) or (u8(29) shl 8)) and 0x3FFF
+            if (w in 1..65_535 && h in 1..65_535) return w to h
+          }
         }
       }
       return null

@@ -213,6 +213,8 @@ class FotoIntegrazioneTest {
             alta = 6_250,
             maschera = maskPng,
             mime = "image/jpeg",
+            largaMaschera = 1_600,
+            altaMaschera = 1_250,
           )
           assertTrue("richiesta 50 MP presa: $presaRisposta", presaRisposta["requestId"] != null && presaRisposta["error"] == null)
           val statoFinale = finita(op, GALLERY)

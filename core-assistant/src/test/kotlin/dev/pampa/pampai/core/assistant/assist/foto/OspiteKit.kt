@@ -313,10 +313,11 @@ internal class OspiteKit(database: File? = null, val risultati: File? = null) : 
     opId: String, app: String = GALLERY, immagine: ByteArray = PICCOLA, larga: Int = 40, alta: Int = 30, maschera: ByteArray? = null,
     nonFidata: Boolean = false, origine: String? = "foreground", istruzione: String = ISTRUZIONE, zona: String? = null,
     mime: String = "image/png", ritorno: IBinder? = null, flusso: () -> InputStream = { ByteArrayInputStream(immagine) },
+    largaMaschera: Int = larga, altaMaschera: Int = alta,
   ): JsonObject {
     val uri = sorgenti.offri(app, flusso)
     val mask = zona ?: maschera?.let {
-      file(sorgenti.offri(app) { ByteArrayInputStream(it) }, it.size, larga, alta).dropLast(1) + ""","origin":"brush"}"""
+      file(sorgenti.offri(app) { ByteArrayInputStream(it) }, it.size, largaMaschera, altaMaschera).dropLast(1) + ""","origin":"brush"}"""
     }
     return chiama("image_edit", """{"protocol":5,"opId":"$opId","history":"none","lang":"it","untrusted":$nonFidata""" +
       (origine?.let { ""","origin":"$it"""" } ?: "") + ""","imageEdit":{"instruction":"$istruzione","image":${file(uri, immagine.size, larga, alta, mime)}""" +

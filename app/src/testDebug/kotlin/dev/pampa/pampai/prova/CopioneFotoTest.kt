@@ -2,7 +2,9 @@ package dev.pampa.pampai.prova
 
 import android.app.Application
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -18,11 +20,14 @@ import dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
 import dev.antigravity.fluidengine.ai.keys.ModelCatalogStore
 import dev.antigravity.fluidengine.ai.keys.SecretCipher
+import dev.antigravity.fluidengine.ai.net.AiError
 import dev.antigravity.fluidengine.ai.net.AiHttp
 import dev.antigravity.fluidengine.ai.provider.ChatProvider
+import dev.antigravity.fluidengine.ai.provider.ChatRequest
 import dev.antigravity.fluidengine.ai.provider.ImageEditProvider
 import dev.antigravity.fluidengine.ai.provider.ImageEditRequest
 import dev.antigravity.fluidengine.ai.provider.ImageEditResult
+import dev.antigravity.fluidengine.ai.provider.Message
 import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
 import dev.antigravity.fluidengine.ai.provider.ModelInfo
 import dev.antigravity.fluidengine.ai.provider.ModelKind
@@ -30,10 +35,13 @@ import dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied
 import dev.antigravity.fluidengine.ai.provider.ProviderAttempt
 import dev.antigravity.fluidengine.ai.provider.ProviderAttemptKind
 import dev.antigravity.fluidengine.ai.provider.ProviderAttemptLifecycle
+import dev.antigravity.fluidengine.ai.provider.ProviderAttemptOutcome
 import dev.antigravity.fluidengine.ai.provider.ProviderDispatch
+import dev.antigravity.fluidengine.ai.provider.ProviderDispatchCertainty
 import dev.antigravity.fluidengine.ai.provider.ProviderExecutionContext
 import dev.antigravity.fluidengine.ai.provider.ProviderFactory
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.ai.provider.ProviderObserverFailure
 import dev.antigravity.fluidengine.ai.provider.ProviderSettlement
 import dev.antigravity.fluidengine.ai.provider.ProviderTransportStart
 import dev.antigravity.fluidengine.ai.provider.Usage
@@ -62,19 +70,22 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
 import java.util.Base64
+import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -180,53 +191,21 @@ class CopioneFotoTest {
     val withSaved = CopioneAi(state) { customSaved }.decorate(geminiReal)
     assertSame("listModels conserva savedCatalogue() se presente", customSaved, withSaved.listModels())
 
-    // Verifica diretta del ciclo di vita pubblico (beforeDispatch, beforeAttempt denial senza afterAttempt, 0 chiamate su real).
-    val events = mutableListOf<String>()
-    val denyingObserver = object : ProviderAttemptLifecycle {
-      override suspend fun beforeAttempt(attempt: ProviderAttempt) {
-        assertEquals(ProviderAttemptKind.IMAGE_EDIT, attempt.kind)
-        events += "beforeAttempt"
-        throw ProviderAdmissionDenied("TEST_DENY")
-      }
-      override suspend fun afterAttempt(settlement: ProviderSettlement) {
-        events += "afterAttempt"
-      }
-    }
-    var dispatchCalled = false
-    val deniedErr = runCatching {
-      withContext(
-        ProviderExecutionContext("exec-deny", "image_edit", denyingObserver, beforeDispatch = { d: ProviderDispatch ->
-          assertEquals(ProviderId.GEMINI, d.provider)
-          events += "beforeDispatch"
-        }) + ProviderTransportStart { dispatchCalled = true },
-      ) {
-        (scriptedGemini as ImageEditProvider).editImage(ImageEditRequest(GEMINI_MODEL, SAMPLE_PNG, "image/png", "prova"))
-      }
-    }.exceptionOrNull()
-    assertTrue("beforeAttempt denial deve rilanciare ProviderAdmissionDenied: $deniedErr", deniedErr is ProviderAdmissionDenied)
-    assertEquals(listOf("beforeDispatch", "beforeAttempt"), events)
-    assertFalse("onDispatch non si chiama dopo un rifiuto di beforeAttempt", dispatchCalled)
-    coVerify(exactly = 0) {
-      geminiReal.editImage(any())
-      geminiReal.listModels()
-      geminiReal.complete(any())
-      geminiReal.transcribe(any(), any(), any())
-      routerReal.editImage(any())
-      routerReal.listModels()
-      routerReal.complete(any())
-      routerReal.transcribe(any(), any(), any())
-    }
-    verify(exactly = 0) {
-      geminiReal.stream(any())
-      routerReal.stream(any())
-    }
+    // Verifica diretta del ciclo di vita pubblico (multi-osservatore, onDispatch, afterAttempt) + parser JPEG/WebP/tronco.
+    verificaCicloVitaEFormati(copioneAi, geminiReal, routerReal)
 
     // 2. Percorso reale: ProviderFactory + ModelliFoto + InvioFoto + RuntimeBudgetCoordinator.photo(...) + PampaiDatabase.
     val http = mockk<AiHttp>() // strict: qualsiasi chiamata di rete fallisce subito
     val faultInjector = FaultInjector {}
+    var pauseHook: (suspend (Long) -> Unit)? = null
+    val copioneAiControllabile = CopioneAi(
+      state = state,
+      pause = { ms -> pauseHook?.invoke(ms) ?: kotlinx.coroutines.delay(ms) },
+      catalogue = { catalogs.load(it) },
+    )
     val factory = ProviderFactory(
       http, keys, aiSettings, "https://example.invalid", "PampAI prove", catalogs,
-      decorate = setOf<ProviderDecorator>(faultInjector, copioneAi).chained(),
+      decorate = setOf<ProviderDecorator>(faultInjector, copioneAiControllabile).chained(),
     )
 
     val startup = DataStartup(
@@ -360,16 +339,35 @@ class CopioneFotoTest {
     assertEquals(OrigineCosto.INCERTO, uRete.costSource)
     assertNull("invio dubbio mai valutato a 0", uRete.costUsd)
 
-    // 2f. Copione LENTO: rispetta la cancellazione cooperativa durante l'attesa e salda in NonCancellable.
+    // 2f. Copione LENTO: sincronizzazione deterministica dentro `pause` (zero delay fissi), cancellazione cooperativa e saldo MAY_HAVE_DISPATCHED + INCERTO.
     state.copione = Copione.LENTO
     val pianoLento = preparaPiano("op-lento")
-    val slowJob = async(Dispatchers.IO) { invio.invia(pianoLento, fotoInput()) }
-    delay(80)
-    slowJob.cancel()
-    val slowCancel = runCatching { slowJob.await() }.exceptionOrNull()
-    assertTrue("cancellazione cooperativa su LENTO: $slowCancel", slowCancel is CancellationException)
+    val enteredPause = CompletableDeferred<Long>()
+    val holdPause = CompletableDeferred<Unit>()
+    pauseHook = { ms ->
+      enteredPause.complete(ms)
+      holdPause.await()
+    }
+    try {
+      val slowJob = async(Dispatchers.IO) { invio.invia(pianoLento, fotoInput()) }
+      val waitedMs = withTimeout(5_000L) { enteredPause.await() }
+      assertEquals("LENTO deve entrare in pause con IMAGE_SLOW_MILLIS", ScriptedProvider.IMAGE_SLOW_MILLIS, waitedMs)
+      slowJob.cancel()
+      val slowCancel = runCatching { slowJob.await() }.exceptionOrNull()
+      assertTrue("cancellazione cooperativa su LENTO: $slowCancel", slowCancel is CancellationException)
+    } finally {
+      pauseHook = null
+    }
+    val recLento = withContext(Dispatchers.IO) { db.imageEdits().receipt(pianoLento.chiave) }
+    assertNotNull("dispatchAtMillis deve essere gia' scritto quando LENTO entra in pause", recLento?.dispatchAtMillis)
     val attLento = ledger.attempt(RicevuteFoto.idTentativo(pianoLento.chiave))
     assertNotNull("LENTO cancellato chiude il conto in NonCancellable", attLento?.settlementKey)
+    assertTrue("LENTO cancellato dentro pause chiude MAY_HAVE_DISPATCHED: ${attLento?.settlementKey}", attLento!!.settlementKey!!.contains("MAY_HAVE_DISPATCHED"))
+    assertEquals("LENTO cancellato dopo dispatch conta 1 richiesta", 1L, attLento.chargedRequests)
+    val uLento = db.usageEvents().observeSince(0L).first().firstOrNull { it.error == "interrotta" }
+    assertNotNull("LENTO cancellato registra una riga usage_events interrotta", uLento)
+    assertEquals(OrigineCosto.INCERTO, uLento!!.costSource)
+    assertNull("LENTO cancellato non viene mai contato come 0", uLento.costUsd)
 
     // 2g. Copione LIMITE_BREVE (429 con retry-after 20 s): LimitReached + attesaMillis + cooldown in aria_cooldowns + rateLimited=true.
     state.copione = Copione.LIMITE_BREVE
@@ -392,12 +390,216 @@ class CopioneFotoTest {
     val esitoLim2 = invio.invia(pianoLim2, fotoInput())
     assertEquals("image/png", esitoLim2.mime)
 
-    // 3. FaultInjector armato su Gemini/OpenRouter preserva ImageEditProvider (anche sopra CopioneAi) e delega editImage a real; disattivato torna === real.
+    // 3. FaultInjector armato su Gemini/OpenRouter + pause iniettabile + limiti 75 s / 432 s.
+    verificaFaultInjectorEPause(faultInjector, copioneAi, geminiReal, routerReal, groqReal, freeRouter.id) {
+      state.copione = Copione.TESTO
+      val pianoChain = preparaPiano("op-chain")
+      val esitoChain = invio.invia(pianoChain, fotoInput())
+      assertEquals("image/png", esitoChain.mime)
+    }
+
+    // Invariante ferrea: ZERO chiamate di rete su AiHttp e sui mock reali in tutto il test!
+    verify { http wasNot Called }
+    coVerify(exactly = 0) {
+      geminiReal.editImage(any())
+      geminiReal.listModels()
+      geminiReal.complete(any())
+      geminiReal.transcribe(any(), any(), any())
+      routerReal.editImage(any())
+      routerReal.listModels()
+      routerReal.complete(any())
+      routerReal.transcribe(any(), any(), any())
+    }
+    verify(exactly = 0) {
+      geminiReal.stream(any())
+      routerReal.stream(any())
+    }
+  }
+
+  private suspend fun verificaCicloVitaEFormati(
+    copioneAi: CopioneAi,
+    geminiReal: PhotoCapableProvider,
+    routerReal: PhotoCapableProvider,
+  ) {
+    // 1a. Diniego del 1° osservatore: nessuna chiamata a afterAttempt ne' a onDispatch.
+    val events = mutableListOf<String>()
+    val denyingObserver = object : ProviderAttemptLifecycle {
+      override suspend fun beforeAttempt(attempt: ProviderAttempt) {
+        assertEquals(ProviderAttemptKind.IMAGE_EDIT, attempt.kind)
+        events += "beforeAttempt"
+        throw ProviderAdmissionDenied("TEST_DENY")
+      }
+      override suspend fun afterAttempt(settlement: ProviderSettlement) {
+        events += "afterAttempt"
+      }
+    }
+    var dispatchCalled = false
+    val deniedErr = runCatching {
+      withContext(
+        ProviderExecutionContext("exec-deny", "image_edit", denyingObserver, beforeDispatch = { d: ProviderDispatch ->
+          assertEquals(ProviderId.GEMINI, d.provider)
+          events += "beforeDispatch"
+        }) + ProviderTransportStart { dispatchCalled = true },
+      ) {
+        (copioneAi.decorate(geminiReal) as ImageEditProvider).editImage(ImageEditRequest(GEMINI_MODEL, SAMPLE_PNG, "image/png", "prova"))
+      }
+    }.exceptionOrNull()
+    assertTrue("beforeAttempt denial deve rilanciare ProviderAdmissionDenied: $deniedErr", deniedErr is ProviderAdmissionDenied)
+    assertEquals(listOf("beforeDispatch", "beforeAttempt"), events)
+    assertFalse("onDispatch non si chiama dopo un rifiuto di beforeAttempt", dispatchCalled)
+
+    // 1b. Rollback multi-osservatore: il 2° osservatore rifiuta -> il 1° gia' ammesso riceve afterAttempt(NOT_DISPATCHED), il 2° no, nextCall() non viene consumato su LIMITE_BREVE.
+    state.copione = Copione.LIMITE_BREVE
+    val firstSettlements = mutableListOf<ProviderSettlement>()
+    var secondAfterCalled = false
+    val firstObserver = object : ProviderAttemptLifecycle {
+      override suspend fun afterAttempt(settlement: ProviderSettlement) { firstSettlements += settlement }
+    }
+    val secondDenyingObserver = object : ProviderAttemptLifecycle {
+      override suspend fun beforeAttempt(attempt: ProviderAttempt) { throw ProviderAdmissionDenied("SECOND_DENY") }
+      override suspend fun afterAttempt(settlement: ProviderSettlement) { secondAfterCalled = true }
+    }
+    var dispatchOnSecondDeny = false
+    val secondDenyErr = runCatching {
+      withContext(
+        ProviderExecutionContext("exec-2nd", "image_edit", firstObserver) + ProviderTransportStart { dispatchOnSecondDeny = true },
+      ) {
+        (copioneAi.decorate(geminiReal) as ImageEditProvider).editImage(
+          ImageEditRequest(GEMINI_MODEL, SAMPLE_PNG, "image/png", "2nd-deny", lifecycle = secondDenyingObserver),
+        )
+      }
+    }.exceptionOrNull()
+    assertTrue("diniego del 2° osservatore deve rilanciare ProviderAdmissionDenied: $secondDenyErr", secondDenyErr is ProviderAdmissionDenied)
+    assertFalse("onDispatch non deve partire su diniego del 2° osservatore", dispatchOnSecondDeny)
+    assertFalse("il 2° osservatore non ammesso non riceve afterAttempt", secondAfterCalled)
+    assertEquals("il 1° osservatore gia' ammesso riceve 1 afterAttempt di rollback", 1, firstSettlements.size)
+    assertEquals(ProviderAttemptOutcome.NOT_DISPATCHED, firstSettlements.single().outcome)
+    assertEquals(ProviderDispatchCertainty.NOT_DISPATCHED, firstSettlements.single().certainty)
+    assertEquals("nextCall() non deve consumarsi su diniego beforeAttempt", 0, state.calls)
+
+    // 1c. onDispatch che lancia ProviderAdmissionDenied o Throwable -> NOT_DISPATCHED su afterAttempt (e ProviderObserverFailure per Throwable).
+    state.copione = Copione.TESTO
+    val dispatchDeniedSettlements = mutableListOf<ProviderSettlement>()
+    val dispatchDeniedObserver = object : ProviderAttemptLifecycle {
+      override suspend fun afterAttempt(settlement: ProviderSettlement) { dispatchDeniedSettlements += settlement }
+    }
+    val dispatchDeniedErr = runCatching {
+      withContext(
+        ProviderExecutionContext("exec-ondisp-deny", "image_edit", dispatchDeniedObserver) +
+          ProviderTransportStart { throw ProviderAdmissionDenied("ON_DISPATCH_DENY") },
+      ) {
+        (copioneAi.decorate(geminiReal) as ImageEditProvider).editImage(ImageEditRequest(GEMINI_MODEL, SAMPLE_PNG, "image/png", "ondisp-deny"))
+      }
+    }.exceptionOrNull()
+    assertTrue("ProviderAdmissionDenied in onDispatch si propaga: $dispatchDeniedErr", dispatchDeniedErr is ProviderAdmissionDenied)
+    assertEquals(ProviderDispatchCertainty.NOT_DISPATCHED, dispatchDeniedSettlements.single().certainty)
+    assertEquals(ProviderAttemptOutcome.NOT_DISPATCHED, dispatchDeniedSettlements.single().outcome)
+
+    val dispatchCrashSettlements = mutableListOf<ProviderSettlement>()
+    val dispatchCrashObserver = object : ProviderAttemptLifecycle {
+      override suspend fun afterAttempt(settlement: ProviderSettlement) { dispatchCrashSettlements += settlement }
+    }
+    val dispatchCrashErr = runCatching {
+      withContext(
+        ProviderExecutionContext("exec-ondisp-boom", "image_edit", dispatchCrashObserver) +
+          ProviderTransportStart { throw IllegalStateException("room-write-boom") },
+      ) {
+        (copioneAi.decorate(geminiReal) as ImageEditProvider).editImage(ImageEditRequest(GEMINI_MODEL, SAMPLE_PNG, "image/png", "ondisp-boom"))
+      }
+    }.exceptionOrNull()
+    assertTrue("Throwable in onDispatch deve diventare ProviderObserverFailure: $dispatchCrashErr", dispatchCrashErr is ProviderObserverFailure)
+    assertEquals(ProviderDispatchCertainty.NOT_DISPATCHED, dispatchCrashSettlements.single().certainty)
+    assertEquals(ProviderAttemptOutcome.NOT_DISPATCHED, dispatchCrashSettlements.single().outcome)
+
+    // 1d. afterAttempt che lancia su successo e su errore 503 -> ProviderObserverFailure (con l'errore originario nei suppressed).
+    val afterBoomObserver = object : ProviderAttemptLifecycle {
+      override suspend fun afterAttempt(settlement: ProviderSettlement) { throw IllegalStateException("ledger-settle-boom") }
+    }
+    val afterOnSuccessErr = runCatching {
+      withContext(ProviderExecutionContext("exec-after-ok", "image_edit", afterBoomObserver)) {
+        (copioneAi.decorate(geminiReal) as ImageEditProvider).editImage(ImageEditRequest(GEMINI_MODEL, SAMPLE_PNG, "image/png", "after-ok"))
+      }
+    }.exceptionOrNull()
+    assertTrue("afterAttempt che lancia su successo deve diventare ProviderObserverFailure: $afterOnSuccessErr", afterOnSuccessErr is ProviderObserverFailure)
+
+    state.copione = Copione.ERRORE
+    val afterOn503Err = runCatching {
+      withContext(ProviderExecutionContext("exec-after-503", "image_edit", afterBoomObserver)) {
+        (copioneAi.decorate(geminiReal) as ImageEditProvider).editImage(ImageEditRequest(GEMINI_MODEL, SAMPLE_PNG, "image/png", "after-503"))
+      }
+    }.exceptionOrNull()
+    assertTrue("afterAttempt che lancia su 503 deve diventare ProviderObserverFailure: $afterOn503Err", afterOn503Err is ProviderObserverFailure)
+    assertTrue(
+      "l'errore originario 503 resta nei suppressed: ${afterOn503Err!!.suppressed.toList()}",
+      afterOn503Err.suppressed.any { it is AiError.Server && it.code == 503 },
+    )
+
+    // 1e. Parser JPEG SOF + WebP + scaling rettangolare > 256 px entro AlignTolerance (2%) + JPEG tronco FF FF senza crash.
+    state.copione = Copione.TESTO
+    val scriptedEditor = copioneAi.decorate(geminiReal) as ImageEditProvider
+    for ((w, h, maxSide) in listOf(Triple(800, 600, 256), Triple(1280, 720, 256), Triple(1050, 450, 256), Triple(1200, 100, 512))) {
+      val jpegBytes = encodeAndroidImage(w, h, Bitmap.CompressFormat.JPEG)
+      val out = scriptedEditor.editImage(ImageEditRequest(GEMINI_MODEL, jpegBytes, "image/jpeg", "jpeg-${w}x$h"))
+      val info = AiAssistBitmapImageCodec.decode(out.bytes, 1_000_000L)
+      assertTrue("lato lungo entro $maxSide px per ${w}x$h: ${info.width}x${info.height}", maxOf(info.width, info.height) <= maxSide)
+      assertTrue("orientamento w > h conservato per ${w}x$h: ${info.width}x${info.height}", info.width > info.height)
+      val expectedRatio = w.toDouble() / h.toDouble()
+      val actualRatio = info.width.toDouble() / info.height.toDouble()
+      val drift = abs(actualRatio - expectedRatio) / expectedRatio
+      assertTrue("rapporto ${w}x$h -> ${info.width}x${info.height} deve restare entro AlignTolerance 2% (scarto=$drift)", drift <= 0.02)
+    }
+    val webpBytes = encodeAndroidImage(640, 360, Bitmap.CompressFormat.WEBP_LOSSLESS)
+    val webpOut = scriptedEditor.editImage(ImageEditRequest(GEMINI_MODEL, webpBytes, "image/webp", "webp-16-9"))
+    val webpInfo = AiAssistBitmapImageCodec.decode(webpOut.bytes, 1_000_000L)
+    assertTrue(
+      "WebP 640x360 conserva proporzioni 16:9 entro 2%: ${webpInfo.width}x${webpInfo.height}",
+      abs((webpInfo.width.toDouble() / webpInfo.height) - (640.0 / 360.0)) / (640.0 / 360.0) <= 0.02,
+    )
+
+    val truncatedJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte())
+    val fallbackOut = scriptedEditor.editImage(ImageEditRequest(GEMINI_MODEL, truncatedJpeg, "image/jpeg", "jpeg-tronco"))
+    val fallbackInfo = AiAssistBitmapImageCodec.decode(fallbackOut.bytes, 1_000_000L)
+    assertEquals("JPEG tronco con padding FF FF non crasha e ripiega su 64x64", 64, fallbackInfo.width)
+    assertEquals(64, fallbackInfo.height)
+
+    coVerify(exactly = 0) {
+      geminiReal.editImage(any())
+      geminiReal.listModels()
+      geminiReal.complete(any())
+      geminiReal.transcribe(any(), any(), any())
+      routerReal.editImage(any())
+      routerReal.listModels()
+      routerReal.complete(any())
+      routerReal.transcribe(any(), any(), any())
+    }
+    verify(exactly = 0) {
+      geminiReal.stream(any())
+      routerReal.stream(any())
+    }
+  }
+
+  private suspend fun verificaFaultInjectorEPause(
+    faultInjector: FaultInjector,
+    copioneAi: CopioneAi,
+    geminiReal: PhotoCapableProvider,
+    routerReal: PhotoCapableProvider,
+    groqReal: ChatProvider,
+    freeRouterModel: String,
+    runChainedEdit: suspend () -> Unit,
+  ) {
     var directEdits = 0
     val realWithCounter = object : ChatProvider by geminiReal, ImageEditProvider {
       override val id: ProviderId = ProviderId.GEMINI
       override suspend fun editImage(request: ImageEditRequest): ImageEditResult {
         directEdits++
+        return ImageEditResult(SAMPLE_PNG, "image/png", null, request.model, Usage(1, 1, 2))
+      }
+    }
+    var routerDirectEdits = 0
+    val routerWithCounter = object : ChatProvider by routerReal, ImageEditProvider {
+      override val id: ProviderId = ProviderId.OPENROUTER
+      override suspend fun editImage(request: ImageEditRequest): ImageEditResult {
+        routerDirectEdits++
         return ImageEditResult(SAMPLE_PNG, "image/png", null, request.model, Usage(1, 1, 2))
       }
     }
@@ -409,20 +611,27 @@ class CopioneFotoTest {
     val delegated = (faultyGemini as ImageEditProvider).editImage(ImageEditRequest(GEMINI_MODEL, SAMPLE_PNG, "image/png", "delega"))
     assertEquals(1, directEdits)
     assertEquals("image/png", delegated.mime)
+    val chatFaultErr = runCatching {
+      faultyGemini.complete(ChatRequest(GEMINI_MODEL, listOf(Message.User("ciao"))))
+    }.exceptionOrNull()
+    assertTrue("FaultyImageProvider inietta comunque il guasto chat armato: $chatFaultErr", chatFaultErr is AiError.Server)
+
+    faultInjector.apply(FaultCommand.parse("server", "openrouter", 1, null))
+    val faultyRouter = faultInjector.decorate(routerWithCounter)
+    assertTrue("FaultInjector armato su OpenRouter restituisce FaultyProvider", faultyRouter is FaultyProvider)
+    assertTrue("FaultInjector armato su OpenRouter preserva ImageEditProvider", faultyRouter is ImageEditProvider)
+    val delegatedRouter = (faultyRouter as ImageEditProvider).editImage(ImageEditRequest(freeRouterModel, SAMPLE_PNG, "image/png", "delega-or"))
+    assertEquals(1, routerDirectEdits)
+    assertEquals("image/png", delegatedRouter.mime)
 
     faultInjector.apply(FaultCommand.parse("server", "groq", 1, null))
     assertFalse("FaultInjector armato su Groq non espone ImageEditProvider", faultInjector.decorate(groqReal) is ImageEditProvider)
 
-    // Catena completa FaultInjector + CopioneAi entrambi attivi su Gemini: ImageEditProvider resta esposto e 0 chiamate di rete.
-    state.copione = Copione.TESTO
-    val pianoChain = preparaPiano("op-chain")
-    val esitoChain = invio.invia(pianoChain, fotoInput())
-    assertEquals("image/png", esitoChain.mime)
+    runChainedEdit()
 
     faultInjector.apply(FaultCommand.Off)
     assertSame("FaultInjector spento di nuovo torna === real", realWithCounter, faultInjector.decorate(realWithCounter))
 
-    // Verifica pause iniettabile su LENTO/LENTISSIMO e limiti 75 s (LIMITE) / 432 s (LIMITE_GIORNO) con zero rete.
     val pauses = mutableListOf<Long>()
     val scriptedSlow = CopioneAi(state, pause = { pauses += it }) { null }
     state.copione = Copione.LENTO
@@ -440,29 +649,24 @@ class CopioneFotoTest {
     state.copione = Copione.LIMITE
     val lim75 = runCatching {
       (copioneAi.decorate(geminiReal) as ImageEditProvider).editImage(ImageEditRequest(GEMINI_MODEL, SAMPLE_PNG, "image/png", "lim75"))
-    }.exceptionOrNull() as? dev.antigravity.fluidengine.ai.net.AiError.RateLimited
+    }.exceptionOrNull() as? AiError.RateLimited
     assertEquals(75.0, lim75?.retryAfterSec)
     state.copione = Copione.LIMITE_GIORNO
     val limDay = runCatching {
       (copioneAi.decorate(geminiReal) as ImageEditProvider).editImage(ImageEditRequest(GEMINI_MODEL, SAMPLE_PNG, "image/png", "limDay"))
-    }.exceptionOrNull() as? dev.antigravity.fluidengine.ai.net.AiError.RateLimited
+    }.exceptionOrNull() as? AiError.RateLimited
     assertEquals(432.0, limDay?.retryAfterSec)
+  }
 
-    // Invariante ferrea: ZERO chiamate di rete su AiHttp e sui mock reali in tutto il test!
-    verify { http wasNot Called }
-    coVerify(exactly = 0) {
-      geminiReal.editImage(any())
-      geminiReal.listModels()
-      geminiReal.complete(any())
-      geminiReal.transcribe(any(), any(), any())
-      routerReal.editImage(any())
-      routerReal.listModels()
-      routerReal.complete(any())
-      routerReal.transcribe(any(), any(), any())
-    }
-    verify(exactly = 0) {
-      geminiReal.stream(any())
-      routerReal.stream(any())
+  private fun encodeAndroidImage(width: Int, height: Int, format: Bitmap.CompressFormat): ByteArray {
+    val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    try {
+      bmp.eraseColor(Color.rgb(40, 120, 200))
+      return ByteArrayOutputStream().also { out ->
+        assertTrue("codifica $format ${width}x$height", bmp.compress(format, 85, out))
+      }.toByteArray()
+    } finally {
+      bmp.recycle()
     }
   }
 
