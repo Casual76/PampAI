@@ -287,10 +287,20 @@ class SettingChangeExecutor(
   /**
    * B-1 / C-1 · Se annullare [record] produce un effetto di Classe B (spegne «Solo modelli gratuiti», tocca il tetto di
    * spesa, rimette un modello OpenRouter a pagamento o cambia un consenso di un'app), restituisce il testo della conferma
-   * col tocco obbligatoria; altrimenti null (ripristino sicuro).
+   * col tocco obbligatoria; altrimenti null (ripristino sicuro). Con [afterReading] (DC-20) chiede un tocco anche tornare a
+   * «Azioni» accese o a un'azione fidata tolta.
    */
-  suspend fun undoConfirmation(record: SettingChangeRecord): SettingConfirm? {
+  suspend fun undoConfirmation(record: SettingChangeRecord, afterReading: Boolean = false): SettingConfirm? {
     val before = SettingValues.decode(record.beforePayload)
+    if (afterReading) {
+      if (before["actions"] == "true" && components.read("actions") != "true") {
+        return SettingConfirm("Annullare e riaccendere le azioni?", "Aria potrà di nuovo agire sul telefono e nelle app.", touchOnly = true)
+      }
+      val trusted = before["trusted"]?.split(',')?.filter { it.isNotBlank() }.orEmpty()
+      if ((trusted - pampaiStore.current().trustedActions).isNotEmpty()) {
+        return SettingConfirm("Annullare il cambio delle azioni fidate?", "Torno a: ${record.beforeLabel}.", touchOnly = true)
+      }
+    }
     if (before["freeOnly"] == "false") {
       return SettingConfirm(
         "Annullare e spegnere «Solo modelli gratuiti»?",

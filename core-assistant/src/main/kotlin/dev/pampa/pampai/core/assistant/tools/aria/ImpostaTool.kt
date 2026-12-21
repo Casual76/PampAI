@@ -16,6 +16,7 @@ import dev.pampa.pampai.core.assistant.research.TurnPrivacy
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingCatalog
 import dev.pampa.pampai.core.assistant.settings.SettingApplyResult
 import dev.pampa.pampai.core.assistant.settings.SettingChangeExecutor
+import dev.pampa.pampai.core.assistant.settings.SettingConfirm
 import dev.pampa.pampai.core.assistant.settings.SettingOp
 import dev.pampa.pampai.core.assistant.settings.SettingPlan
 import dev.pampa.pampai.core.assistant.settings.SettingPlanResult
@@ -32,7 +33,8 @@ import kotlinx.serialization.json.JsonPrimitive
  * F12.pampai.20b · **`imposta`**: Aria cambia un'impostazione di PampAI dal catalogo unico ([PampaiSettingCatalog]).
  *
  * - **Classe A, «Subito, con Annulla»**: niente domanda prima; la card «Ho cambiato un'impostazione» con Annulla e la voce in
- *   «Cosa ho cambiato» (DC-20: anche le azioni, le azioni fidate e la politica dei dati di OpenRouter).
+ *   «Cosa ho cambiato» (DC-20: anche le azioni, le azioni fidate e la politica dei dati di OpenRouter). Se nello stesso
+ *   messaggio Aria ha letto testo di altri, accendere le azioni o fidarne una in più vuole un tocco sullo schermo.
  * - **Classe B, «Con un tocco»**: soldi, chiavi, cancellazioni chieste dall'utente e permessi passano sempre dal foglio di
  *   conferma ([PampaiToolContext.confirmSafety]); `imposta` e' in `PampaiConfirmationGate.NEVER_TRUSTED`, quindi le azioni
  *   fidate non lo saltano mai.
@@ -94,13 +96,14 @@ class ImpostaTool : AiTool<PampaiToolContext> {
     val request = SettingRequest(
       key = key, value = raw(args, "valore"), scope = raw(args, "ambito"), action = action, reason = raw(args, "motivo"),
       conversationId = ctx.conversationId, messageId = ctx.messageId, sourceLabel = source, surface = ctx.surface, zone = ctx.zone,
+      afterReading = source != null || ctx.attachedContent,
     )
 
     // 2-3. Un lucchetto per turno: chiamate parallele nello stesso giro non superano mai i tre cambi (incluso `annulla`, B-1).
     return ctx.withSettingsLock {
       if (ctx.countSettingAttempt() > MAX_ATTEMPTS_PER_MESSAGE) return@withSettingsLock refused(TOO_MANY_ATTEMPTS)
       if (ctx.settingChangesInTurn >= MAX_CHANGES_PER_MESSAGE) return@withSettingsLock refused(THREE_PER_MESSAGE)
-      if (action == "annulla") return@withSettingsLock undo(executor, ctx, key, source, reading, explicit)
+      if (action == "annulla") return@withSettingsLock undo(executor, ctx, key, request, reading, explicit)
       if (key == PampaiSettingCatalog.LAST) return@withSettingsLock refused("«ultimo» vale solo con azione annulla.")
       if (key == "come_risponde") {
         // N-5: `come_risponde` condivide il tetto «1 cambio di personalita' per risposta» e il lucchetto di `.20a`.
@@ -133,10 +136,7 @@ class ImpostaTool : AiTool<PampaiToolContext> {
     request: SettingRequest,
     countPersonality: Boolean = false,
   ): ToolOutput {
-    plan.confirm?.let { confirm ->
-      val detail = confirm.detail + (request.sourceLabel?.let { "\nDopo aver letto $it." } ?: "")
-      ctx.confirmSafety(NAME, confirm.title, detail)?.let { return it }
-    }
+    plan.confirm?.let { confirm -> ask(ctx, confirm, request)?.let { return it } }
     return when (val result = executor.apply(plan, request) { step -> ctx.runAfterTurn(step) }) {
       is SettingApplyResult.Failed -> refused(result.message)
       is SettingApplyResult.Unchanged -> ToolText.output { line("già così", result.message) }
@@ -166,24 +166,29 @@ class ImpostaTool : AiTool<PampaiToolContext> {
     }
   }
 
+  /** Il foglio di conferma, con la fonte letta; per i cambi di DC-20 vale solo il tocco. Null se si può procedere. */
+  private suspend fun ask(ctx: PampaiToolContext, confirm: SettingConfirm, request: SettingRequest): ToolOutput? {
+    val source = request.sourceLabel ?: "un allegato".takeIf { confirm.touchOnly }
+    val detail = confirm.detail + (source?.let { "\nDopo aver letto $it." } ?: "")
+    return if (confirm.touchOnly) ctx.confirmTouch(NAME, confirm.title, detail) else ctx.confirmSafety(NAME, confirm.title, detail)
+  }
+
   private suspend fun undo(
     executor: SettingChangeExecutor,
     ctx: PampaiToolContext,
     key: String,
-    sourceLabel: String?,
+    request: SettingRequest,
     reading: PersonalityProvenance.Reading,
     explicit: Boolean,
   ): ToolOutput {
+    val sourceLabel = request.sourceLabel
     val candidate = executor.peekLatestUndo(ctx.conversationId, key)
       ?: return executor.changes.problem()?.let { refused(it) } ?: refused("in questa chat non c'è un cambio da annullare.")
     if (candidate.key == "come_risponde" && reading.kind == PersonalityProvenance.Kind.OTHERS_MESSAGES && !explicit) {
       return refused(OTHERS_MESSAGES)
     }
     // B-1: ripristinare una voce di Classe B (freeOnly=false, tetto_spesa, modello a pagamento, consenso_app) chiede sempre un tocco.
-    executor.undoConfirmation(candidate)?.let { confirm ->
-      val detail = confirm.detail + (sourceLabel?.let { "\nDopo aver letto $it." } ?: "")
-      ctx.confirmSafety(NAME, confirm.title, detail)?.let { return it }
-    }
+    executor.undoConfirmation(candidate, request.afterReading)?.let { confirm -> ask(ctx, confirm, request)?.let { return it } }
     return when (val result = executor.undo(candidate.id)) {
       is SettingUndoResult.Undone -> {
         ctx.markSettingChange()

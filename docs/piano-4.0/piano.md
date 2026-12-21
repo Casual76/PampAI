@@ -215,7 +215,7 @@ Testo intero in `esplorazione/decisioni-chat-9-12.md`. In breve, e dove vanno:
 | DC-17 | La voce dal vivo solo coi modelli a pagamento; niente mani libere a turni. **Cambiata dal DC-26** (12/12 sera, § 3.5) | .26; P-65 |
 | DC-18 | Aria **non** impara da mail ricevute e messaggi scritti da altri, salvo quando l'utente lo chiede; da tutto il resto sì | .20a, .20c |
 | DC-19 | Nell'account le chat sì (senza allegati), le chiavi no | .14 |
-| DC-20 | Le azioni sul telefono, le «azioni fidate» e la politica dei dati di OpenRouter **si cambiano subito dalla chat**, con Annulla (nessun tocco) | .20b |
+| DC-20 | Le azioni sul telefono, le «azioni fidate» e la politica dei dati di OpenRouter **si cambiano subito dalla chat**, con Annulla (nessun tocco). **Precisata il 21/12**: se nello stesso messaggio Aria ha letto testo scritto da altri, accendere le azioni o aggiungere un'azione fidata chiede un tocco | .20b |
 | DC-21 | Un ricordo che Aria giudica inutile **lo cancella da sola**, con Annulla e la cronologia (eccezione voluta) | .20c |
 
 ### 3.4 Direzione visiva di Aria, 11 e 12 dicembre [U]
