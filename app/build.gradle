@@ -185,6 +185,9 @@ dependencies {
   testImplementation "org.robolectric:robolectric:4.17"
   testImplementation "androidx.test:core:1.6.1"
   testImplementation libs.datastore.preferences
+  // F12.pampai.27a · Tappa 6: Room vero nelle prove di integrazione di :app (copione foto e isolamento UID).
+  testImplementation libs.room.runtime
+  testImplementation libs.room.ktx
   // Il servizio IA finto (PA-18): la rete e il client vero finti, che falliscono a ogni chiamata. Come feature-assistant.
   testImplementation "io.mockk:mockk-jvm:1.14.11"
   // F12.pampai.4a1: i pezzi di prova dell'ospite dell'assistenza (P-01), senza rete.

@@ -162,6 +162,8 @@ data class UsageEventEntity(
   val remainingTokens: Int?,
   /** Pacchetto dell'app esterna chiamante (null per le chat interne di PampAI). Solo pacchetto, mai testo utente. */
   val callerApp: String? = null,
+  /** F12.pampai.27a: da dove viene [costUsd] per le foto ([OrigineCosto]); null per tutti gli altri consumi. */
+  @ColumnInfo(defaultValue = "NULL") val costSource: String? = null,
 )
 
 /** Un fatto che Aria ricorda dell'utente. */
@@ -533,7 +535,7 @@ interface ReminderDao {
  * (in `DatabaseModule`) devono arrivare esattamente fin qui, e un test lo verifica: alzare la
  * versione senza scrivere la migrazione vuol dire buttare le conversazioni dell'utente.
  */
-const val PAMPAI_DB_VERSION = 17
+const val PAMPAI_DB_VERSION = 18
 
 @Database(
   autoMigrations = [
@@ -566,8 +568,11 @@ const val PAMPAI_DB_VERSION = 17
     androidx.room.AutoMigration(from = 15, to = 16),
     // F12.5b. Nome e durata nei lavori, data iniziale e durata nelle spese. Solo aggiunte.
     androidx.room.AutoMigration(from = 16, to = 17),
+    // F12.pampai.27a: la modifica delle foto per le altre app (P-32) — `assist_image_edit_receipts`,
+    // `assist_image_edit_policy` e la colonna `usage_events.costSource`, solo aggiunte. Verificata da Migration17To18Test.
+    androidx.room.AutoMigration(from = 17, to = 18),
   ],
-  entities = [SourceGrant::class, LearningState::class, AreaConfiguration::class, AreaModel::class, ResearchJob::class, JobGrant::class, ResearchStep::class, ResearchEvidence::class, ProfileItem::class, ProfileDependency::class, ProfileExclusion::class, BudgetCap::class, BudgetAttempt::class, ProviderCooldown::class, ForegroundActivity::class, DispatchAuditEntity::class, OperationEntity::class, ConversationEntity::class, MessageEntity::class, AttachmentEntity::class, RunEntity::class, UsageEventEntity::class, MemoryEntity::class, ReminderEntity::class, AssistHistoryEntity::class, AssistChatEntity::class, AssistChatTurnEntity::class, AssistPendingFileDeleteEntity::class, DictationReceiptEntity::class, AssistImportedThreadEntity::class, ExchangeRecordEntity::class, BranchSummaryEntity::class, AssistResultEntity::class, AiKeyStateEntity::class, AssistModelApprovalEntity::class, TranscribeJobEntity::class, TranscribePieceEntity::class, TranscribeSpendEntity::class, TranscribeCapEntity::class],
+  entities = [SourceGrant::class, LearningState::class, AreaConfiguration::class, AreaModel::class, ResearchJob::class, JobGrant::class, ResearchStep::class, ResearchEvidence::class, ProfileItem::class, ProfileDependency::class, ProfileExclusion::class, BudgetCap::class, BudgetAttempt::class, ProviderCooldown::class, ForegroundActivity::class, DispatchAuditEntity::class, OperationEntity::class, ConversationEntity::class, MessageEntity::class, AttachmentEntity::class, RunEntity::class, UsageEventEntity::class, MemoryEntity::class, ReminderEntity::class, AssistHistoryEntity::class, AssistChatEntity::class, AssistChatTurnEntity::class, AssistPendingFileDeleteEntity::class, DictationReceiptEntity::class, AssistImportedThreadEntity::class, ExchangeRecordEntity::class, BranchSummaryEntity::class, AssistResultEntity::class, AiKeyStateEntity::class, AssistModelApprovalEntity::class, TranscribeJobEntity::class, TranscribePieceEntity::class, TranscribeSpendEntity::class, TranscribeCapEntity::class, ImageEditReceiptEntity::class, ImageEditPolicyEntity::class],
   version = PAMPAI_DB_VERSION,
   exportSchema = true,
 )
@@ -595,4 +600,6 @@ abstract class PampaiDatabase : RoomDatabase() {
   abstract fun transcribeJobs(): TranscribeJobDao
   abstract fun transcribeSpend(): TranscribeSpendDao
   abstract fun transcribeCaps(): TranscribeCapDao
+  /** F12.pampai.27a: ricevute e regole della modifica delle foto (DAO bloccante, mai dal filo principale). */
+  abstract fun imageEdits(): ImageEditDao
 }

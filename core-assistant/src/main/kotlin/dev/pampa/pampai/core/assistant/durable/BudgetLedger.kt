@@ -6,6 +6,20 @@ import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 /** Identificativo riservato al tetto giornaliero utente (Consumi AI-06), puramente additivo rispetto ai limiti di Profilo. */
 const val USER_DAILY_CAP_ID = "spend-cap-daily"
 
+/** La piu' lunga attesa creduta dopo un limite del servizio: nessuna schermata la puo' togliere. */
+internal const val MAX_COOLDOWN_MILLIS = 24 * 3_600_000L
+
+/**
+ * Quando la quota [key] torna libera, o null. Un'attesa piu' lontana di [MAX_COOLDOWN_MILLIS] da [now] viene da un orologio
+ * spostato o da una versione di prima: si accorcia e si salva, altrimenti non scorrerebbe mai. Dentro una transazione.
+ */
+internal suspend fun DurableDao.eligibility(key: String, now: Long): Long? {
+  val row = cooldown(key) ?: return null
+  val last = now + MAX_COOLDOWN_MILLIS
+  if (row.eligibleAt > last) cooldown(row.copy(eligibleAt = last))
+  return minOf(row.eligibleAt, last)
+}
+
 /** Integer micro-units in one configured currency; never floating-point prices. */
 data class TariffProof(val id: String, val provider: String, val model: String, val expiresAt: Long,
   val inputPerToken: Long, val outputPerToken: Long, val boundedFeatureCharge: Long, val allFeaturesBounded: Boolean)
@@ -39,7 +53,8 @@ open class BudgetLedger(private val db: PampaiDatabase, private val tariffs: Tar
   }
   /** Recovery caller supplies only reconciled abandoned IDs; active IDs are excluded atomically by coordinator. */
   suspend fun foregroundExecutions(): List<String> = db.withTransaction { dao.foregroundExecutions() }
-  suspend fun quotaEligibility(key: String): Long = db.withTransaction { dao.cooldown(key)?.eligibleAt ?: 0L }
+  /** Da chiedere anche prima di [reserve], che crede a quello che trova scritto. */
+  suspend fun quotaEligibility(key: String, now: Long): Long = db.withTransaction { dao.eligibility(key, now) ?: 0L }
   suspend fun attempt(id: String) = db.withTransaction { dao.attempt(id) }
   open suspend fun reserve(request: AttemptReservation, now: Long): Admission = db.withTransaction {
     fun deny(reason: String) = Admission(false, reason)

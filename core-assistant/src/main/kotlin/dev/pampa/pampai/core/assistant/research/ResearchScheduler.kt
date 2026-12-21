@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.research
 
+import android.util.Log
 import dev.pampa.pampai.core.assistant.durable.*
 import dev.pampa.pampai.core.assistant.runtime.RuntimeBudgetCoordinator
 import kotlinx.coroutines.*
@@ -21,6 +22,9 @@ interface ResearchWorkQueue {
   suspend fun terminal(workId: String?): Boolean = false
 }
 
+/** The settings that authorize an update could not be read: nothing was started or sent, so trying again later is safe. */
+class ResearchSettingsUnreadable(cause: Exception) : IllegalStateException(cause.javaClass.simpleName)
+
 @Singleton class ResearchScheduler @Inject constructor(
   private val setup: ResearchSetup, private val foundation: DurableFoundation,
   private val runner: ResearchRunner, private val budgets: RuntimeBudgetCoordinator,
@@ -30,17 +34,31 @@ interface ResearchWorkQueue {
   private val mutex = Mutex()
   private var observer: Job? = null
 
-  /** Called once by the application's owned scope, after Hilt injection. No autonomous source discovery. */
-  @Synchronized fun start(scope: CoroutineScope) {
+  /**
+   * Called once by the application's owned scope, after Hilt injection. No autonomous source discovery.
+   * That scope has no error handler, so a failure escaping from here would close the app: only our own cancellation leaves.
+   * A read that fails is tried again after a wait that doubles up to [LAST_WAIT]; until then [execute] starts nothing.
+   */
+  @Synchronized fun start(scope: CoroutineScope, pause: suspend (Long) -> Unit = { delay(it) }) {
     if (observer != null) return
     observer = scope.launch {
       // This application has one default process and no remote runtime service. Coordinator excludes
       // every marker bearing this live process identity; reservations are deliberately untouched.
-      budgets.recoverAbandonedForeground(budgets.abandonedForeground().toSet())
-      combine(setup.areas, setup.plans, setup.caps, foundation.grantsFlow, foundation.exclusionsFlow) { _, _, _, _, _ -> Unit }
-        .collect { try { reconcile() } catch (e: CancellationException) { throw e } catch (_: Exception) {
-          // The next policy emission/startup retries local reconciliation, never source/model dispatch.
-        } }
+      try { budgets.recoverAbandonedForeground(budgets.abandonedForeground().toSet()) } catch (_: Exception) {
+        currentCoroutineContext().ensureActive() // A failed cleanup is not fatal: hasForeground() removes what is left.
+      }
+      var wait = FIRST_WAIT
+      while (true) {
+        try {
+          combine(setup.areas, setup.plans, setup.caps, foundation.grantsFlow, foundation.exclusionsFlow) { _, _, _, _, _ -> Unit }
+            .collect { reconcile(); wait = FIRST_WAIT }
+        } catch (e: Exception) {
+          currentCoroutineContext().ensureActive()
+          // Only the kind: the message can repeat what was read. Retries local reconciliation, never source/model dispatch.
+          Log.w(TAG, "aggiornamenti da riprovare: ${e.javaClass.simpleName}")
+        }
+        pause(wait); wait = (wait * 2).coerceAtMost(LAST_WAIT)
+      }
     }
   }
 
@@ -134,9 +152,14 @@ interface ResearchWorkQueue {
     store.put(next); return next
   }
 
+  /** Every read [start] needs, also the ones of other areas: if one fails we cannot be sure the update is allowed. */
+  private suspend fun readPolicy(area: String): SchedulePolicy = try {
+    setup.areas.first(); setup.plans.first(); policy(area)
+  } catch (e: CancellationException) { throw e } catch (e: Exception) { throw ResearchSettingsUnreadable(e) }
+
   /** Exactly one durable tranche, no loop, no foreground or temporary entry point. */
   suspend fun execute(area: String, generation: String) = mutex.withLock {
-    val p = policy(area)
+    val p = readPolicy(area)
     if (generation != p.generation) { reconcileArea(p); return@withLock }
     var row = store.get(area) ?: return@withLock
     if (p.reason != null) { reconcileArea(p); return@withLock }
@@ -146,7 +169,7 @@ interface ResearchWorkQueue {
     if (budgets.hasForeground()) {
       schedule(p, row.copy(slot = row.slot + 1, reason = "FOREGROUND_PRIORITY", nextEligibleAt = now + 60_000)); return@withLock
     }
-    val cooldown = listOfNotNull(p.plan?.provider, p.plan?.helperProvider).mapNotNull { foundation.providerEligibility(it) }.maxOrNull()
+    val cooldown = listOfNotNull(p.plan?.provider, p.plan?.helperProvider).mapNotNull { foundation.providerEligibility(it, now) }.maxOrNull()
     if (cooldown != null && cooldown > now) {
       schedule(p, row.copy(slot = row.slot + 1, reason = "COOLDOWN", nextEligibleAt = cooldown)); return@withLock
     }
@@ -237,5 +260,11 @@ interface ResearchWorkQueue {
     val now = clock.wall()
     schedule(p, row.copy(state = ScheduleState.COMPLETED, lastSuccessAt = now, nextEligibleAt =
       Math.addExact(now, p.configuration.cadenceMillis), jobId = null, operations = 0, slot = row.slot + 1, reason = null))
+  }
+
+  private companion object {
+    const val TAG = "PampaiRicerche"
+    const val FIRST_WAIT = 30_000L
+    const val LAST_WAIT = 30 * 60_000L
   }
 }

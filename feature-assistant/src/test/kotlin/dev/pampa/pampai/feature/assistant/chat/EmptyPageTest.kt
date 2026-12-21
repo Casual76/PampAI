@@ -64,6 +64,7 @@ import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.feature.assistant.history.chatRows
 import io.mockk.mockk
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.produceIn
@@ -253,7 +254,9 @@ class EmptyPageTest {
     try {
       block(runtime, repo, db)
     } finally {
-      runtime.scope.cancel()
+      kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+        runtime.scope.coroutineContext[kotlinx.coroutines.Job]?.cancelAndJoin()
+      }
       db.close()
     }
   }

@@ -10,10 +10,25 @@ import dev.antigravity.fluidengine.ai.provider.ChatProvider
 import dev.antigravity.fluidengine.ai.provider.ChatRequest
 import dev.antigravity.fluidengine.ai.provider.ChatTurn
 import dev.antigravity.fluidengine.ai.provider.FinishReason
+import dev.antigravity.fluidengine.ai.provider.ImageEditProvider
+import dev.antigravity.fluidengine.ai.provider.ImageEditRequest
+import dev.antigravity.fluidengine.ai.provider.ImageEditResult
 import dev.antigravity.fluidengine.ai.provider.Message
 import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
 import dev.antigravity.fluidengine.ai.provider.ModelInfo
 import dev.antigravity.fluidengine.ai.provider.ModelKind
+import dev.antigravity.fluidengine.ai.provider.ProviderAttempt
+import dev.antigravity.fluidengine.ai.provider.ProviderAttemptKind
+import dev.antigravity.fluidengine.ai.provider.ProviderAttemptLifecycle
+import dev.antigravity.fluidengine.ai.provider.ProviderAttemptOutcome
+import dev.antigravity.fluidengine.ai.provider.ProviderDispatch
+import dev.antigravity.fluidengine.ai.provider.ProviderDispatchCertainty
+import dev.antigravity.fluidengine.ai.provider.ProviderExecutionContext
+import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.ai.provider.ProviderObserverFailure
+import dev.antigravity.fluidengine.ai.provider.ProviderSettlement
+import dev.antigravity.fluidengine.ai.provider.ProviderTransportStart
+import dev.antigravity.fluidengine.ai.provider.ReasoningLevel
 import dev.antigravity.fluidengine.ai.provider.ToolCall
 import dev.antigravity.fluidengine.ai.provider.TranscribeOptions
 import dev.antigravity.fluidengine.ai.provider.Transcript
@@ -24,9 +39,21 @@ import dev.antigravity.fluidengine.ai.provider.Usage
 import dev.antigravity.fluidengine.ai.tools.ToolArgumentValidator
 import dev.antigravity.fluidengine.ai.tools.ToolRegistry
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.io.File
+import java.util.UUID
+import java.util.zip.CRC32
+import java.util.zip.Deflater
+import kotlin.math.max
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -158,16 +185,16 @@ enum class Copione(val wire: String) {
  *   F12.pampai.5a: un pezzo della trascrizione lunga (`longJob`) riceve tre frasi con le parole e i tempi ([piece]),
  *   cosi' col copione acceso la dettatura non tocca mai la rete reale.
  */
-class ScriptedProvider(
+open class ScriptedProvider(
   private val real: ChatProvider,
-  private val copione: Copione,
+  protected val copione: Copione,
   /**
    * F12.pampai.6b1 · Il numero di questa chiamata (1, 2, …) dall'accensione del copione: lo tiene il `CopioneState`, perche'
    * il client si costruisce a ogni domanda. Contano solo le domande vere (non quelle del router).
    */
-  private val nextCall: () -> Int = { 1 },
+  protected val nextCall: () -> Int = { 1 },
   /** Il passo fra un pezzo e l'altro del copione `lungo` (le prove lo azzerano). */
-  private val pause: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
+  protected val pause: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
   private val savedCatalogue: suspend () -> ModelCatalogue?,
 ) : ChatProvider by real {
 
@@ -220,7 +247,44 @@ class ScriptedProvider(
   override suspend fun listModels(): ModelCatalogue = savedCatalogue() ?: ModelCatalogue(
     chat = listOfNotNull(AiDefaults.chatModel(id), AiDefaults.classifierModel(id)).distinct().map { ModelInfo(it, it, ModelKind.CHAT) },
     stt = listOf(AiDefaults.sttModel(id)).map { ModelInfo(it, it, ModelKind.STT) },
+    image = defaultImageModels(),
   )
+
+  private fun defaultImageModels(): List<ModelInfo> = when (id) {
+    ProviderId.GEMINI -> listOf(
+      ModelInfo(
+        id = COPIONE_GEMINI_IMAGE_MODEL,
+        displayName = COPIONE_GEMINI_IMAGE_MODEL,
+        kind = ModelKind.IMAGE,
+        supportsTools = false,
+        supportsVision = true,
+        free = false,
+      ),
+    )
+    ProviderId.OPENROUTER -> listOf(
+      ModelInfo(
+        id = COPIONE_ROUTER_FREE_IMAGE_MODEL,
+        displayName = "Copione Foto Gratuita",
+        kind = ModelKind.IMAGE,
+        supportsTools = false,
+        supportsVision = true,
+        free = true,
+        pricing = ZERO_IMAGE_PRICING,
+        imageOnly = false,
+      ),
+      ModelInfo(
+        id = COPIONE_ROUTER_UNKNOWN_IMAGE_MODEL,
+        displayName = "Copione Foto Prezzo Ignoto",
+        kind = ModelKind.IMAGE,
+        supportsTools = false,
+        supportsVision = true,
+        free = false,
+        pricing = emptyMap(),
+        imageOnly = false,
+      ),
+    )
+    else -> emptyList()
+  }
 
   override suspend fun transcribe(audio: File, mime: String, options: TranscribeOptions): Transcript = when (copione) {
     Copione.ERRORE -> throw AiError.Server(503, "copione: trascrizione finta non disponibile (503)")
@@ -355,7 +419,7 @@ class ScriptedProvider(
   }
 
   /** Un 429 nella forma vera, passato dal mapper dell'engine: il copione prova la stessa strada di un servizio vero. */
-  private fun limit(retryAfterSec: Int, body: String): AiError =
+  protected fun limit(retryAfterSec: Int, body: String): AiError =
     AiErrorMapper.map(429, mapOf("retry-after" to listOf(retryAfterSec.toString())), body)
 
   private fun turn(request: ChatRequest, message: Message.Assistant, reason: FinishReason, citations: List<Citation> = emptyList()) =
@@ -505,6 +569,356 @@ class ScriptedProvider(
     const val LUOGO_TOOL = "posizione"
     const val LUOGO_DONE_TEXT = "Sei in Piazza della Signoria, a Firenze (posizione di prova del copione)."
 
+    /** F12.pampai.27a · Modelli foto finti esposti dal copione quando manca il catalogo salvato. */
+    const val COPIONE_GEMINI_IMAGE_MODEL = "gemini-3.1-flash-lite-image"
+    const val COPIONE_ROUTER_FREE_IMAGE_MODEL = "copione/foto-gratis:free"
+    const val COPIONE_ROUTER_UNKNOWN_IMAGE_MODEL = "copione/foto-prezzo-ignoto"
+
+    /** Ritardi simulati per `editImage` sui copioni `lento` e `lentissimo` (azzerabili nelle prove via `pause`). */
+    const val IMAGE_SLOW_MILLIS = 3_000L
+    const val IMAGE_VERY_SLOW_MILLIS = 15_000L
+
+    private val ZERO_IMAGE_PRICING: Map<String, Double> = mapOf(
+      "prompt" to 0.0,
+      "completion" to 0.0,
+      "request" to 0.0,
+      "image" to 0.0,
+      "image_output" to 0.0,
+      "image_token" to 0.0,
+      "web_search" to 0.0,
+    )
+
+    internal val IMAGE_USAGE = Usage(promptTokens = 256, completionTokens = 1_024, totalTokens = 1_280)
+
     private val USAGE = Usage(promptTokens = 12, completionTokens = 18, totalTokens = 30)
+  }
+}
+
+/**
+ * F12.pampai.27a · Variante di [ScriptedProvider] per i provider che supportano la modifica foto (`Gemini`, `OpenRouter`):
+ * espone [ImageEditProvider] senza mai toccare `real` ne' la rete, ma guidando per intero il ciclo pubblico di
+ * `engine-ai` (`ProviderExecutionContext`, `ProviderTransportStart`, `beforeDispatch`, `beforeAttempt`, `onDispatch`,
+ * `afterAttempt` in `NonCancellable`).
+ */
+class ScriptedImageProvider(
+  real: ChatProvider,
+  copione: Copione,
+  nextCall: () -> Int = { 1 },
+  pause: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
+  savedCatalogue: suspend () -> ModelCatalogue?,
+) : ScriptedProvider(real, copione, nextCall, pause, savedCatalogue), ImageEditProvider {
+
+  override suspend fun editImage(request: ImageEditRequest): ImageEditResult {
+    val context = currentCoroutineContext()[ProviderExecutionContext]
+    val binaryBytes = request.bytes.size.toLong() + (request.mask?.size ?: 0)
+    val payloadBytes = (binaryBytes + request.instruction.toByteArray(Charsets.UTF_8).size)
+      .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    val attempt = ProviderAttempt(
+      attemptId = UUID.randomUUID().toString(),
+      executionId = context?.executionId,
+      purpose = context?.purpose,
+      dispatch = ProviderDispatch(id, request.model, ReasoningLevel.NONE, effective = null, support = "OMITTED"),
+      streaming = false,
+      payloadBytes = payloadBytes,
+      maxOutputTokens = null,
+      toolCount = 0,
+      binaryInputBytes = binaryBytes,
+      webSearch = false,
+      webSearchMaxResults = null,
+      documents = false,
+      structuredOutput = false,
+      modelCandidates = listOf(request.model),
+      inputTokenUpperBound = null,
+      kind = ProviderAttemptKind.IMAGE_EDIT,
+    )
+
+    try {
+      context?.beforeDispatch?.invoke(attempt.dispatch)
+    } catch (t: Throwable) {
+      if (t is CancellationException) throw t
+      throw ProviderObserverFailure(attempt.attemptId, t)
+    }
+
+    val admitted = mutableListOf<ProviderAttemptLifecycle>()
+    val inherited = context?.lifecycle
+    val observers = listOfNotNull(inherited, request.lifecycle.takeUnless { it === inherited })
+      .filter { it !== ProviderAttemptLifecycle.None }
+    try {
+      observers.forEach { observer ->
+        currentCoroutineContext().ensureActive()
+        observer.beforeAttempt(attempt)
+        admitted += observer
+      }
+    } catch (t: Throwable) {
+      settleObservers(
+        attempt = attempt,
+        observers = admitted,
+        outcome = ProviderAttemptOutcome.NOT_DISPATCHED,
+        certainty = ProviderDispatchCertainty.NOT_DISPATCHED,
+        usage = null,
+        rateLimit = RateLimitInfo.EMPTY,
+        httpStatus = null,
+        retryAfterSec = null,
+        failure = t,
+      )
+      if (t is CancellationException) throw t
+      throw ProviderObserverFailure(attempt.attemptId, t)
+    }
+
+    var certainty = ProviderDispatchCertainty.NOT_DISPATCHED
+    var usage: Usage? = null
+    var rateLimit = RateLimitInfo.EMPTY
+    var httpStatus: Int? = null
+    var failure: Throwable? = null
+    try {
+      val ctx = currentCoroutineContext()
+      ctx.ensureActive()
+      try {
+        ctx[ProviderTransportStart]?.onDispatch?.invoke(attempt)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Throwable) {
+        throw ProviderObserverFailure(attempt.attemptId, e)
+      }
+      ctx.ensureActive()
+      certainty = ProviderDispatchCertainty.MAY_HAVE_DISPATCHED
+
+      val result = simulateEdit(request)
+      certainty = ProviderDispatchCertainty.RESPONSE_RECEIVED
+      httpStatus = 200
+      usage = result.usage
+      return result
+    } catch (t: Throwable) {
+      failure = t
+      if (t is AiError && certainty != ProviderDispatchCertainty.NOT_DISPATCHED) {
+        if (httpStatus == null) t.httpCode?.let { code ->
+          certainty = ProviderDispatchCertainty.RESPONSE_RECEIVED
+          httpStatus = code
+        }
+        if (t is AiError.RateLimited) rateLimit = t.rateLimit
+      }
+      throw t
+    } finally {
+      val outcome = when {
+        certainty == ProviderDispatchCertainty.NOT_DISPATCHED -> ProviderAttemptOutcome.NOT_DISPATCHED
+        failure is CancellationException -> ProviderAttemptOutcome.CANCELLED
+        failure != null -> ProviderAttemptOutcome.FAILED
+        else -> ProviderAttemptOutcome.SUCCESS
+      }
+      settleObservers(
+        attempt = attempt,
+        observers = admitted,
+        outcome = outcome,
+        certainty = certainty,
+        usage = usage,
+        rateLimit = rateLimit,
+        httpStatus = httpStatus,
+        retryAfterSec = (failure as? AiError.RateLimited)?.retryAfterSec,
+        failure = failure,
+      )
+    }
+  }
+
+  private suspend fun simulateEdit(request: ImageEditRequest): ImageEditResult = when (copione) {
+    Copione.LENTO -> {
+      pause(IMAGE_SLOW_MILLIS)
+      currentCoroutineContext().ensureActive()
+      syntheticResult(request)
+    }
+    Copione.LENTISSIMO -> {
+      pause(IMAGE_VERY_SLOW_MILLIS)
+      currentCoroutineContext().ensureActive()
+      syntheticResult(request)
+    }
+    Copione.ERRORE -> throw AiError.Server(503, "copione: modifica foto finta non disponibile (503)")
+    Copione.LIMITE_BREVE ->
+      if (nextCall() == 1) throw limit(retryAfterSec = 20, body = MINUTE_BODY_20) else syntheticResult(request)
+    Copione.LIMITE ->
+      if (nextCall() == 1) throw limit(retryAfterSec = 75, body = MINUTE_BODY_75) else syntheticResult(request)
+    Copione.LIMITE_GIORNO -> {
+      nextCall()
+      throw limit(retryAfterSec = 432, body = DAY_BODY)
+    }
+    Copione.CHIAVE -> throw AiErrorMapper.map(401, emptyMap(), KEY_BODY)
+    Copione.RETE -> throw AiError.Network("copione: niente rete")
+    else -> syntheticResult(request)
+  }
+
+  private suspend fun settleObservers(
+    attempt: ProviderAttempt,
+    observers: List<ProviderAttemptLifecycle>,
+    outcome: ProviderAttemptOutcome,
+    certainty: ProviderDispatchCertainty,
+    usage: Usage?,
+    rateLimit: RateLimitInfo,
+    httpStatus: Int?,
+    retryAfterSec: Double?,
+    failure: Throwable?,
+  ) {
+    if (observers.isEmpty()) return
+    val settlement = ProviderSettlement(
+      attempt = attempt,
+      outcome = outcome,
+      certainty = certainty,
+      usage = usage,
+      rateLimit = rateLimit,
+      httpStatus = httpStatus,
+      retryAfterSec = retryAfterSec,
+      errorType = failure?.javaClass?.simpleName,
+      partialResponse = false,
+      applicationStatus = (failure as? AiError)?.httpCode?.takeIf { (httpStatus ?: 0) in 200..299 && it in 400..599 },
+    )
+    var observerFailure: Throwable? = null
+    withContext(NonCancellable) {
+      observers.forEach { observer ->
+        try {
+          observer.afterAttempt(settlement)
+        } catch (t: Throwable) {
+          if (observerFailure == null) observerFailure = t else observerFailure!!.addSuppressed(t)
+        }
+      }
+    }
+    observerFailure?.let {
+      throw ProviderObserverFailure(attempt.attemptId, it).also { signal -> failure?.let(signal::addSuppressed) }
+    }
+  }
+
+  private fun syntheticResult(request: ImageEditRequest): ImageEditResult {
+    val (w, h) = targetSize(request.bytes)
+    val bytes = encodeSyntheticPng(w, h)
+    return ImageEditResult(
+      bytes = bytes,
+      mime = "image/png",
+      text = null,
+      servedModel = request.model,
+      usage = IMAGE_USAGE,
+    )
+  }
+
+  private companion object {
+    /** Conserva le proporzioni dell'ingresso entro 256 px sul lato lungo (512 px su rapporti estremi > 8:1, sempre entro AlignTolerance 2%). */
+    fun targetSize(input: ByteArray): Pair<Int, Int> {
+      val dims = sniffDimensions(input) ?: return 64 to 64
+      val (w, h) = dims
+      val longSide = max(w, h)
+      val shortSide = minOf(w, h)
+      val maxLongSide = if (longSide > shortSide * 8) 512 else 256
+      if (longSide <= maxLongSide) return w to h
+      val scale = maxLongSide.toDouble() / longSide
+      return (w * scale).roundToInt().coerceAtLeast(1) to (h * scale).roundToInt().coerceAtLeast(1)
+    }
+
+    fun sniffDimensions(b: ByteArray): Pair<Int, Int>? {
+      fun u8(i: Int) = b[i].toInt() and 0xFF
+      fun u16be(i: Int) = (u8(i) shl 8) or u8(i + 1)
+      fun u32be(i: Int) = (u16be(i) shl 16) or u16be(i + 2)
+      fun ascii(offset: Int, len: Int) = String(b, offset, len, Charsets.US_ASCII)
+      if (b.size >= 24 && b[0] == (-119).toByte() && b[1] == 'P'.code.toByte() && b[2] == 'N'.code.toByte() && b[3] == 'G'.code.toByte()) {
+        val w = u32be(16)
+        val h = u32be(20)
+        if (w in 1..65_535 && h in 1..65_535) return w to h
+      }
+      if (b.size >= 4 && u8(0) == 0xFF && u8(1) == 0xD8) {
+        var i = 2
+        while (i + 4 <= b.size) {
+          if (u8(i) != 0xFF) break
+          var marker = u8(i + 1)
+          while (marker == 0xFF && i + 2 < b.size) { i++; marker = u8(i + 1) }
+          if (marker == 0xD8 || marker in 0xD0..0xD7 || marker == 0x01) { i += 2; continue }
+          if (marker == 0xD9 || marker == 0xDA || i + 4 > b.size) break
+          val size = u16be(i + 2)
+          if (size < 2) break
+          if (marker in 0xC0..0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC && i + 9 <= b.size) {
+            val h = u16be(i + 5)
+            val w = u16be(i + 7)
+            if (w > 0 && h > 0) return w to h
+          }
+          i += 2 + size
+        }
+      }
+      if (b.size >= 25 && ascii(0, 4) == "RIFF" && ascii(8, 4) == "WEBP") {
+        val chunk = ascii(12, 4)
+        when {
+          chunk == "VP8X" && b.size >= 30 -> {
+            val w = (u8(24) or (u8(25) shl 8) or (u8(26) shl 16)) + 1
+            val h = (u8(27) or (u8(28) shl 8) or (u8(29) shl 16)) + 1
+            if (w in 1..65_535 && h in 1..65_535) return w to h
+          }
+          chunk == "VP8L" && u8(20) == 0x2F -> {
+            val bits = u8(21) or (u8(22) shl 8) or (u8(23) shl 16) or (u8(24) shl 24)
+            val w = (bits and 0x3FFF) + 1
+            val h = ((bits ushr 14) and 0x3FFF) + 1
+            if (w in 1..65_535 && h in 1..65_535) return w to h
+          }
+          chunk == "VP8 " && b.size >= 30 && u8(23) == 0x9D && u8(24) == 0x01 && u8(25) == 0x2A -> {
+            val w = (u8(26) or (u8(27) shl 8)) and 0x3FFF
+            val h = (u8(28) or (u8(29) shl 8)) and 0x3FFF
+            if (w in 1..65_535 && h in 1..65_535) return w to h
+          }
+        }
+      }
+      return null
+    }
+
+    /** Codifica PNG RGB 8 bit pulito (IHDR + IDAT + IEND, zero metadati EXIF/GPS/XMP), valido su JVM e Android. */
+    fun encodeSyntheticPng(width: Int, height: Int): ByteArray {
+      val raw = ByteArray(height * (1 + width * 3))
+      var pos = 0
+      for (y in 0 until height) {
+        raw[pos++] = 0 // filtro None
+        val g = ((y * 160) / max(1, height - 1) + 48).coerceIn(0, 255).toByte()
+        for (x in 0 until width) {
+          raw[pos++] = ((x * 120) / max(1, width - 1) + 32).coerceIn(0, 255).toByte()
+          raw[pos++] = g
+          raw[pos++] = 210.toByte()
+        }
+      }
+      val deflater = Deflater(Deflater.DEFAULT_COMPRESSION)
+      val compressed = ByteArrayOutputStream()
+      try {
+        deflater.setInput(raw)
+        deflater.finish()
+        val buf = ByteArray(4096)
+        while (!deflater.finished()) {
+          val n = deflater.deflate(buf)
+          if (n > 0) compressed.write(buf, 0, n)
+        }
+      } finally {
+        deflater.end()
+      }
+
+      val ihdr = ByteArrayOutputStream().also { out ->
+        DataOutputStream(out).apply {
+          writeInt(width)
+          writeInt(height)
+          writeByte(8) // bit depth
+          writeByte(2) // RGB
+          writeByte(0) // deflate
+          writeByte(0) // adaptive filter
+          writeByte(0) // no interlace
+        }
+      }.toByteArray()
+
+      val png = ByteArrayOutputStream()
+      png.write(byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10))
+      writeChunk(png, "IHDR", ihdr)
+      writeChunk(png, "IDAT", compressed.toByteArray())
+      writeChunk(png, "IEND", ByteArray(0))
+      return png.toByteArray()
+    }
+
+    fun writeChunk(out: ByteArrayOutputStream, type: String, data: ByteArray) {
+      val typeBytes = type.toByteArray(Charsets.US_ASCII)
+      val crc = CRC32().apply {
+        update(typeBytes)
+        update(data)
+      }.value.toInt()
+      DataOutputStream(out).apply {
+        writeInt(data.size)
+        write(typeBytes)
+        write(data)
+        writeInt(crc)
+      }
+    }
   }
 }

@@ -254,7 +254,7 @@ import javax.inject.Singleton
       // Keep the checkpoint/accounting untouched; the invalidated generation cannot be replayed.
       return TrancheResult.Suspended(jobId, "RESULT_FENCED", null)
     } catch (e: AiError) {
-      val eligible = if (e is AiError.RateLimited) foundation.providerEligibility(job.provider) else null
+      val eligible = if (e is AiError.RateLimited) foundation.providerEligibility(job.provider, clock.wall()) else null
       lease?.let { l -> if (foundation.validate(l, clock.wall())) {
         val step = foundation.checkpoint(l, clock.wall()).firstOrNull { it.outcome != "COMPLETE" }
         if (step != null) foundation.commit(l, step, emptyList(), emptyList(), clock.wall(), eligible ?: Long.MAX_VALUE)

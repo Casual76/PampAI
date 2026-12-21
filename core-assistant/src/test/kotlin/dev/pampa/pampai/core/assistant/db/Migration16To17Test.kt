@@ -53,7 +53,7 @@ class Migration16To17Test {
     val db = DatabaseModule.provideDatabase(context, DatabaseRecovery(context))
     try {
       val opened = db.openHelper.readableDatabase
-      assertEquals(17, opened.version)
+      assertEquals(PAMPAI_DB_VERSION, opened.version)
       opened.query("SELECT folderKey, folderLabel, durationMillis FROM assist_transcribe_jobs").use {
         assertTrue(it.moveToFirst())
         assertEquals("c1", it.getString(0))

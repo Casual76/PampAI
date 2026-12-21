@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistResultIndex
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistResultRegistry
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscribe
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscribeJob
@@ -17,6 +18,7 @@ import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
 import dev.antigravity.fluidengine.ai.provider.ProviderFactory
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
+import dev.pampa.pampai.core.assistant.assist.foto.RicevuteFoto
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import java.io.File
 import kotlin.math.ceil
@@ -38,6 +40,7 @@ class TranscribeParts(
   val clock: () -> Long = System::currentTimeMillis,
   val setBilling: suspend (BillingTarget, AiKeyBilling) -> Boolean = { _, _ -> false },
   private val enqueue: (String, String, Long) -> Unit = { _, _, _ -> },
+  val index: AiAssistResultIndex = PampaiResultIndex(db),
 ) {
   init {
     jobs.billingTarget = { j -> selectTarget(j, cloud.offeredTo(j.packageName)) }
@@ -170,7 +173,9 @@ object TranscribeWiring {
       host, registry, jobs, keyStates, db,
       reconcile = {
         val dao = db().modelApprovals()
-        dao.all().filter { it.consentRevision != revision(it.packageName) }.forEach { dao.deleteFor(it.packageName) }
+        // I sì delle foto stanno nella stessa tabella con la loro revisione: qui si guardano solo quelli di Notes.
+        dao.all().filter { !it.service.startsWith(RicevuteFoto.PREFISSO) && it.consentRevision != revision(it.packageName) }
+          .forEach { dao.deleteFor(it.packageName) }
         events.reconcile()
       },
       cloud = transcriber,
@@ -184,6 +189,7 @@ object TranscribeWiring {
           if (saved) keyStates.recordBilling(id, fingerprint, billing)
         }
       },
+      index = index,
     )
   }
 

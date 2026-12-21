@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.usage
 
+import android.util.Log
 import dev.antigravity.fluidengine.ai.net.AiError
 import dev.antigravity.fluidengine.ai.orchestrator.AiUsageEvent
 import dev.antigravity.fluidengine.ai.orchestrator.AiUsageSink
@@ -12,6 +13,7 @@ import dev.pampa.pampai.core.assistant.db.UsageEventDao
 import dev.pampa.pampai.core.assistant.db.UsageEventEntity
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,6 +39,8 @@ data class UsageEvent(
   val remainingRequests: Int?,
   val remainingTokens: Int?,
   val callerApp: String? = null,
+  /** Per le foto, da dove viene [costUsd] (`OrigineCosto`); null per gli altri consumi. */
+  val costSource: String? = null,
 ) {
   val tokens: Int get() = (promptTokens ?: 0) + (completionTokens ?: 0)
 }
@@ -51,6 +55,13 @@ class UsageRepository @Inject constructor(private val dao: UsageEventDao) : AiUs
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+  /** La risposta c'e' gia': un consumo che non si scrive non la butta e non chiude l'app. */
+  private suspend fun write(row: UsageEventEntity) {
+    try { dao.insert(row) } catch (e: CancellationException) { throw e } catch (e: Exception) {
+      Log.w("Consumi", "consumo non scritto: ${e.javaClass.simpleName}")
+    }
+  }
+
   /** Gli eventi piu' vecchi del periodo piu' lungo che la pagina Consumi mostra non servono a nessuno. */
   suspend fun prune(nowMillis: Long) = dao.prune(nowMillis - RETENTION_MILLIS)
 
@@ -62,7 +73,7 @@ class UsageRepository @Inject constructor(private val dao: UsageEventDao) : AiUs
   override fun onTurn(event: AiUsageEvent) {
     if (event.usage == null && localCooldown(event.error)) return
     scope.launch {
-      dao.insert(
+      write(
         UsageEventEntity(
           atMillis = event.atMillis,
           provider = event.provider.id,
@@ -73,7 +84,7 @@ class UsageRepository @Inject constructor(private val dao: UsageEventDao) : AiUs
           costUsd = event.usage?.costUsd ?: CostTable.estimate(event.provider, event.model, event.usage),
           durationMillis = event.durationMillis,
           conversationId = event.conversationId,
-          error = event.error?.let { describe(it) },
+          error = event.error?.let(::describe),
           rateLimited = event.rateLimited,
           remainingRequests = event.rateLimit.remainingRequests,
           remainingTokens = event.rateLimit.remainingTokens,
@@ -85,7 +96,7 @@ class UsageRepository @Inject constructor(private val dao: UsageEventDao) : AiUs
   /** Una trascrizione: i secondi di audio, nessun token. */
   fun recordSpeech(provider: ProviderId, model: String, audioSeconds: Double, durationMillis: Long, error: String? = null) {
     scope.launch {
-      dao.insert(
+      write(
         UsageEventEntity(
           atMillis = System.currentTimeMillis(), provider = provider.id, model = model, kind = "STT",
           promptTokens = null, completionTokens = null, costUsd = CostTable.estimateAudio(provider, model, audioSeconds),
@@ -108,25 +119,27 @@ class UsageRepository @Inject constructor(private val dao: UsageEventDao) : AiUs
     conversationId: Long?, error: Throwable?) = withContext(NonCancellable + Dispatchers.IO) {
     val cause = (error as? AssistantFailure)?.error ?: error
     if (turn == null && localCooldown(cause)) return@withContext
-    dao.insert(UsageEventEntity(
+    write(UsageEventEntity(
       atMillis = System.currentTimeMillis(), provider = provider.id, model = model, kind = "VISION_HELPER",
       promptTokens = turn?.usage?.promptTokens, completionTokens = turn?.usage?.completionTokens,
       costUsd = turn?.usage?.costUsd ?: CostTable.estimate(provider, model, turn?.usage),
       durationMillis = durationMillis, conversationId = conversationId,
-      // Do not store arbitrary exception messages, which may contain request details.
-      error = cause?.let { if (it is AiError) describe(it) else it.javaClass.simpleName },
+      error = cause?.let(::describe),
       rateLimited = cause is AiError.RateLimited, remainingRequests = turn?.rateLimit?.remainingRequests,
       remainingTokens = turn?.rateLimit?.remainingTokens,
     ))
   }
 
-  /**
-   * L'errore in una riga per i Consumi. Con quello che ha detto il servizio (engine 2.8.0, gia' corto
-   * e senza chiavi): "richiesta rifiutata (404)" da solo non diceva mai perche', e un router sparito
-   * restava un mistero a ogni domanda.
-   */
-  private fun describe(error: AiError): String {
-    val base = when (error) {
+  private fun UsageEventEntity.toModel() = UsageEvent(
+    atMillis, ProviderId.fromId(provider) ?: ProviderId.GROQ, model, kind, promptTokens, completionTokens, costUsd, audioSeconds, durationMillis, error, rateLimited, remainingRequests, remainingTokens, callerApp, costSource,
+  )
+
+  companion object {
+    /**
+     * L'errore in una riga per i Consumi: il suo tipo, mai la frase del servizio ne' il messaggio di un'eccezione, che
+     * possono ripetere la domanda. Il perche' detto dal servizio sta nei «Dettagli» della risposta fallita.
+     */
+    fun describe(error: Throwable): String = when (error) {
       is AiError.RateLimited -> if (error.freeModelCap) "tetto giornaliero gratuito" else "limite di richieste"
       is AiError.Unauthorized -> "chiave rifiutata"
       is AiError.Server -> "errore del servizio (${error.code})"
@@ -134,13 +147,9 @@ class UsageRepository @Inject constructor(private val dao: UsageEventDao) : AiUs
       is AiError.Network -> "rete"
       is AiError.Timeout -> "tempo scaduto"
       is AiError.Parse -> "risposta illeggibile"
+      else -> error.javaClass.simpleName
     }
-    return error.providerMessage?.takeIf { it.isNotBlank() }?.let { "$base: $it" } ?: base
   }
-
-  private fun UsageEventEntity.toModel() = UsageEvent(
-    atMillis, ProviderId.fromId(provider) ?: ProviderId.GROQ, model, kind, promptTokens, completionTokens, costUsd, audioSeconds, durationMillis, error, rateLimited, remainingRequests, remainingTokens, callerApp,
-  )
 }
 
 /**
@@ -173,6 +182,32 @@ object CostTable {
     val u = usage ?: return null
     val price = prices["${provider.id}/${model.removePrefix("models/")}"] ?: return null
     return (u.promptTokens * price.prompt + u.completionTokens * price.completion) / 1_000_000.0
+  }
+
+  /**
+   * F12.pampai.27a · Le modifiche di foto, per modello **e misura** d'uscita. Si paga soprattutto la foto che torna, quindi
+   * il prezzo per token del catalogo non basta a dire quanto costa: chi non e' qui ha prezzo ignoto, mai zero.
+   */
+  private class PhotoPrice(val image: Double, val prompt: Double)
+
+  /**
+   * Listino standard di Google, letto il 16/12/2026: 0,0336 $ a foto 1K, 0,25 $ per milione di token in ingresso. Va
+   * ricontrollato prima di ogni invio vero.
+   */
+  private val photos: Map<String, PhotoPrice> = mapOf("gemini/gemini-3.1-flash-lite-image@1K" to PhotoPrice(0.0336, 0.25))
+
+  /** Il prezzo da mostrare **prima** di una modifica, al centesimo per eccesso; null se non e' noto. Non e' un massimo. */
+  fun photoPrice(provider: ProviderId, model: String, size: String?): Double? =
+    photos["${provider.id}/$model@$size"]?.let { kotlin.math.ceil(it.image * 100 - 1e-9) / 100 }
+
+  /**
+   * La stima **dopo** una modifica riuscita: la foto piu' i token d'ingresso detti dal servizio. Il poco testo d'uscita non
+   * si somma, perche' nei token d'uscita c'e' gia' la foto. Senza token detti vale [photoPrice].
+   */
+  fun estimatePhoto(provider: ProviderId, model: String, size: String?, usage: dev.antigravity.fluidengine.ai.provider.Usage?): Double? {
+    val price = photos["${provider.id}/$model@$size"] ?: return null
+    val prompt = usage?.promptTokens?.takeIf { it > 0 } ?: return photoPrice(provider, model, size)
+    return price.image + prompt * price.prompt / 1_000_000.0
   }
 
   /** Whisper su Groq: 0,04 $ per ora di audio (large-v3), 0,111 $ (large-v3-turbo). */

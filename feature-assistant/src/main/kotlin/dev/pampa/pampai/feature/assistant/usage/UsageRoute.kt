@@ -24,6 +24,7 @@ import dev.pampa.pampai.core.assistant.runtime.ExactModel
 import dev.pampa.pampai.feature.assistant.theme.BrandMark
 import dev.pampa.pampai.feature.assistant.theme.ModelMark
 import dev.pampa.pampai.feature.assistant.theme.brand
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -47,6 +48,7 @@ import dev.antigravity.fluidengine.ui.fluid.FluidButtonSize
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
 import dev.antigravity.fluidengine.ui.fluid.FluidChip
 import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
+import dev.antigravity.fluidengine.ui.fluid.FluidPressGrip
 import dev.antigravity.fluidengine.ui.fluid.FluidPromptAlert
 import dev.antigravity.fluidengine.ui.fluid.FluidPromptValidation
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
@@ -58,6 +60,7 @@ import dev.antigravity.fluidengine.ui.theme.FluidListGroup
 import dev.antigravity.fluidengine.ui.theme.FluidListRow
 import dev.antigravity.fluidengine.ui.theme.FluidMiniChart
 import dev.antigravity.fluidengine.ui.theme.FluidTone
+import dev.pampa.pampai.core.assistant.assist.foto.RicevuteFoto
 import dev.pampa.pampai.core.assistant.assist.transcribe.TranscriptionSpend
 import dev.pampa.pampai.core.assistant.usage.CostTable
 import dev.pampa.pampai.core.assistant.usage.SpendCapStatus
@@ -196,7 +199,12 @@ internal fun UsageScreen(
     }
 
     item(key = "period-chips") {
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
         UsagePeriod.entries.forEach { p -> FluidChip(label = p.label, selected = period == p, onClick = { onPeriod(p) }) }
       }
     }
@@ -230,16 +238,30 @@ internal fun UsageScreen(
     }
 
     item(key = "totals-card") {
+      val largeText = LocalDensity.current.fontScale >= 1.5f
+      val requestLabel = pluralStringResource(R.plurals.usage_request_label, summary.requests)
+      val requestValue = if (ready) summary.requests.toString() else "\u2014"
+      val tokenValue = if (ready) tokens(summary.tokens) else "\u2014"
+      val spentValue = if (ready) resources.spentStatLabel(summary) else "\u2014"
       FluidCard(glass = true) {
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.fillMaxWidth()) {
-          Stat(pluralStringResource(R.plurals.usage_request_label, summary.requests), if (ready) summary.requests.toString() else "\u2014", Modifier.weight(1f))
-          Stat("Token", if (ready) tokens(summary.tokens) else "\u2014", Modifier.weight(1f))
-          Stat("Speso", if (ready) resources.cost(summary.paidUsd) else "\u2014", Modifier.weight(1f))
+        if (largeText) {
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Stat(requestLabel, requestValue, Modifier.fillMaxWidth())
+            Stat("Token", tokenValue, Modifier.fillMaxWidth())
+            Stat("Speso", spentValue, Modifier.fillMaxWidth().testTag("usage-stat-spent"))
+          }
+        } else {
+          Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.fillMaxWidth()) {
+            Stat(requestLabel, requestValue, Modifier.weight(1f))
+            Stat("Token", tokenValue, Modifier.weight(1f))
+            Stat("Speso", spentValue, Modifier.weight(1f).testTag("usage-stat-spent"))
+          }
         }
-        if (ready && summary.costUsd > summary.paidUsd) {
+        val totalsNote = if (ready) resources.usageTotalsNote(summary) else null
+        if (totalsNote != null) {
           Spacer(Modifier.height(6.dp))
           Text(
-            stringResource(R.string.usage_list_estimate, resources.cost(summary.costUsd)),
+            totalsNote,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -301,11 +323,21 @@ internal fun UsageScreen(
       item(key = "per-app-group") {
         FluidListGroup(glass = true) {
           summary.apps.forEachIndexed { index, app ->
+            val appAmounts = app.amounts
             FluidListRow(
               title = app.label,
-              subtitle = "${requests(app.requests)} · ${tokenCount(app.tokens)}",
-              meta = if (app.billedUsd <= 0.0 && app.costUsd > 0.0) resources.listPrice(app.costUsd)
-                else resources.cost(app.billedUsd),
+              subtitle = if (appAmounts != null) {
+                "${requests(app.requests)} · ${tokenCount(app.tokens)}\n${resources.formatUsageAmounts(appAmounts)}"
+              } else {
+                "${requests(app.requests)} · ${tokenCount(app.tokens)}"
+              },
+              meta = if (appAmounts != null) {
+                null
+              } else if (app.billedUsd <= 0.0 && app.costUsd > 0.0) {
+                resources.listPrice(app.costUsd)
+              } else {
+                resources.cost(app.billedUsd)
+              },
             )
             if (index < summary.apps.lastIndex) FluidListDivider()
           }
@@ -350,7 +382,9 @@ internal fun UsageScreen(
             detail = listOfNotNull(
               requests(provider.requests),
               tokenCount(provider.tokens),
-              when {
+              provider.amounts?.let {
+                resources.formatUsageAmounts(it, listPriceWhenOnlyEstimated = provider.models.none { m -> m.kind == RicevuteFoto.CONSUMO })
+              } ?: when {
                 provider.billed -> resources.cost(provider.costUsd)
                 provider.models.any { it.kind == "CORRECT" } -> "Vedi importi per modello"
                 else -> resources.listPrice(provider.costUsd)
@@ -368,21 +402,31 @@ internal fun UsageScreen(
         FluidListGroup(glass = true) {
           provider.models.forEachIndexed { index, model ->
             val identity = ExactModel(provider.provider, model.model)
+            val modelAmounts = model.amounts
+            val baseSubtitle = listOfNotNull(
+              usageKindLabel(model.kind),
+              requests(model.requests),
+              tokenCount(model.tokens),
+              model.audioSeconds.takeIf { it > 0 }?.let { "${it.toInt()} s audio" },
+              model.errors.takeIf { it > 0 }?.let { resources.getQuantityString(R.plurals.usage_errors, it, it) },
+            ).joinToString(" · ")
             FluidListRow(
               title = modelName(identity, emptyMap()),
               leadingTile = false,
               leading = { ModelMark(identity) },
-              subtitle = listOfNotNull(
-                usageKindLabel(model.kind),
-                requests(model.requests),
-                tokenCount(model.tokens),
-                model.audioSeconds.takeIf { it > 0 }?.let { "${it.toInt()} s audio" },
-                model.errors.takeIf { it > 0 }?.let { resources.getQuantityString(R.plurals.usage_errors, it, it) },
-              ).joinToString(" · "),
-              meta = when {
-                model.kind == "CORRECT" && model.costUsd == 0.0 -> "Nessun addebito comunicato"
-                provider.billed || model.kind == "CORRECT" -> resources.cost(model.costUsd)
-                else -> resources.listPrice(model.costUsd)
+              subtitle = if (modelAmounts != null) {
+                "$baseSubtitle\n${resources.formatUsageAmounts(modelAmounts, listPriceWhenOnlyEstimated = model.kind != RicevuteFoto.CONSUMO)}"
+              } else {
+                baseSubtitle
+              },
+              meta = if (modelAmounts != null) {
+                null
+              } else {
+                when {
+                  model.kind == "CORRECT" && model.costUsd == 0.0 -> "Nessun addebito comunicato"
+                  provider.billed || model.kind == "CORRECT" -> resources.cost(model.costUsd)
+                  else -> resources.listPrice(model.costUsd)
+                }
               },
             )
             if (index < provider.models.lastIndex) FluidListDivider()
@@ -393,13 +437,20 @@ internal fun UsageScreen(
     item(key = "footer-card") {
       FluidCard {
         Text(
-          "«Speso» include OpenRouter e gli importi comunicati per le correzioni. Le stime a listino (${CostTable.UPDATED}) " +
-            "sono indicative. Per le correzioni, le app vedono solo il totale comunicato dai servizi e ancora nel tracker (90 giorni).",
+          "«Speso» include solo gli importi dichiarati dai servizi (OpenRouter, correzioni e modifiche foto dichiarate). " +
+            "Le stime a listino (${CostTable.UPDATED}), i costi non noti e gli addebiti da verificare restano separati. " +
+            "Per le correzioni, le app vedono solo il totale comunicato dai servizi e ancora nel tracker (90 giorni).",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(10.dp))
-        FluidButton(text = "Azzera il tracker", onClick = { confirmClear = true }, style = FluidButtonStyle.Plain, size = FluidButtonSize.Small)
+        FluidButton(
+          text = "Azzera il tracker",
+          onClick = { confirmClear = true },
+          style = FluidButtonStyle.Plain,
+          size = FluidButtonSize.Small,
+          grip = FluidPressGrip.YieldsToScroll,
+        )
       }
     }
   }
@@ -463,5 +514,6 @@ private fun usageKindLabel(kind: String): String = when (kind.uppercase()) {
   "CORRECT" -> "correzione delle trascrizioni"
   "TTS" -> "sintesi vocale"
   "SEARCH" -> "ricerca"
+  "IMAGE_EDIT" -> "modifica foto"
   else -> kind.lowercase()
 }

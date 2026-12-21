@@ -119,3 +119,12 @@ Dopo le revisioni di Opus e Sonnet e i rilievi delle app (cartella `revisioni/`)
 | H3 | Nella tastiera anche la ricerca web di testo? | **sì, nella stessa release**: per trovare la fonte di un'informazione o fare un controllo rapido dei fatti, anche con un messaggio già pronto. Gli strumenti web di testo che PampAI ha già entrano nella modalità degli strumenti della tastiera, insieme ai tre delle immagini; le pagine lette sono non fidate e non possono far partire modifiche né spese |
 | H4 | Modifica dalla tastiera con un modello dal **prezzo sconosciuto** (V2-9 della verifica del giro 2, verso le 17) | **chiede il sì la prima volta per quel modello**, poi per quel modello non chiede più. Restano valide le altre eccezioni di H2: raffiche, contenuti non fidati, richieste non nate da un tocco |
 | H5 | Fatturazione di una chiave Gemini o Groq: cosa vale la risposta «Non lo so» (V3-10 della verifica del giro 3, verso le 17:30) | **la chiave conta come a pagamento** per i lavori lunghi (stima e conferma) finché l'utente non lo dice; con «Solo gratuiti» acceso PampAI usa altri servizi gratuiti. Niente regola «un secondo "non so" vale "sì"» |
+
+## I. La modifica delle foto: le due scelte del brief `.27a` (16/12/2026, col tool delle domande)
+
+- **I1 · Il primo modello lo sceglie Alessio.** Anche quando c'è un solo modello adatto PampAI non lo prende da sé: porta
+  a «Modifica delle foto», dove si vedono il servizio e il costo indicativo. Nessun cambio automatico dopo.
+- **I2 · Una sola prova a pagamento, autorizzata.** Un invio con Gemini da MyCloud Gallery sul Tab S9, foto inventata,
+  stima circa 0,04 USD. Nessuna ripetizione, nemmeno se fallisce o se l'esito è dubbio. Prima di spendere si ricontrollano
+  prezzo e disponibilità: se sono cambiati si richiede il sì. Serve una chiave Gemini di Alessio con la fatturazione
+  attiva, chiesta al momento con la richiesta dei segreti, mai in chat né nei file.

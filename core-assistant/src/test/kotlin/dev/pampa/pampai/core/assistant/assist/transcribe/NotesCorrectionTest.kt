@@ -8,6 +8,7 @@ import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistDictation
 import dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice
+import dev.antigravity.fluidengine.ai.net.AiError
 import dev.antigravity.fluidengine.ai.net.RateLimitInfo
 import dev.antigravity.fluidengine.ai.net.AiHttp
 import dev.pampa.pampai.core.assistant.runtime.TinyHttpServer
@@ -229,6 +230,27 @@ class NotesCorrectionTest {
       assertEquals("done", send().response().str("type"))
       assertNotNull(bodies.last()["response_format"])
     }
+  }
+
+  /** F12.pampai.27a · La correzione e' gia' arrivata: Notes la riceve anche se il consumo non si scrive. */
+  @Test fun correctionSurvivesUnwrittenUsage() {
+    reply = """{"replacements":[{"segment":"s1","from":"Hxyz","to":"Zuppiera"}]}"""
+    kit.db.openHelper.writableDatabase.execSQL(
+      "CREATE TRIGGER guasto BEFORE INSERT ON usage_events BEGIN SELECT RAISE(ABORT, 'guasto finto'); END")
+    val result = send().response()
+    assertEquals("done", result.str("type"))
+    assertEquals("Zuppiera", result["replacements"]!!.jsonArray.single().jsonObject.str("to"))
+    assertEquals(1, calls.size)
+    // E un errore del servizio resta quello che e', non diventa un errore di scrittura.
+    coEvery { chat.complete(any()) } coAnswers {
+      calls += firstArg<ChatRequest>()
+      firstArg<ChatRequest>().lifecycle.afterAttempt(mockk(relaxed = true) {
+        every { certainty } returns ProviderDispatchCertainty.RESPONSE_RECEIVED
+      })
+      throw AiError.Timeout("prova")
+    }
+    assertEquals("timeout", send().response().error())
+    assertEquals(2, calls.size)
   }
 
   @Test fun twoInFlightThirdBusy() {

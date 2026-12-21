@@ -397,6 +397,8 @@ class AssistantEngine @Inject constructor(
     var estimate: ContextEstimate? = null
     /** F12.pampai.2a: quanti scambi aveva la storia prima di questo turno: un turno che non si salva non lascia il suo in RAM. */
     var turnBase = -1
+    /** F12.pampai.27a: la risposta gia' arrivata (e pagata): se poi non si salva, il testo non si butta. */
+    var arrived: String? = null
     var summaryBefore: dev.antigravity.fluidengine.ai.orchestrator.HistorySummary? = null
     var researchPrivate = false
     var sourcedMemoryFenced = false
@@ -579,6 +581,7 @@ class AssistantEngine @Inject constructor(
     // F12.pampai.6b3 (tappa 8, § 3.5, P-46) + R38 (P-60): `ChipParser` dell'engine preserva gia' i `[[…]]` nel codice;
     // qui separiamo i suggerimenti di seguito e ripuliamo sempre `segue` da chip e testo.
     val result = applyFollowUps(run, history, tools, ask, asked)
+    run.arrived = result.answer
     // PA-09 / D4 = B / C3: il blocco dei ricordi esce subito dallo scambio salvato, prima di Room e prima della cache in
     // memoria: non torna nei turni dopo (una revoca o un'esclusione spariscono da tutti i messaggi), non finisce su disco
     // ne' nel riassunto.
@@ -684,7 +687,16 @@ class AssistantEngine @Inject constructor(
       }
       .distinctUntilChanged()
       .sample(300)
-      .collect { if (!run.fenced) conversations.updatePartial(messageId, it) }
+      .collect {
+        try {
+          if (!run.fenced) conversations.updatePartial(messageId, it)
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: Exception) {
+          // Una comodita' che non si scrive non ferma la risposta che sta arrivando. Al prossimo pezzo si riprova.
+          Log.w(TAG, "testo parziale non scritto: ${e.javaClass.simpleName}")
+        }
+      }
   }
 
   /**
@@ -1380,12 +1392,16 @@ class AssistantEngine @Inject constructor(
   /** Il ramo di [answer] per ogni altro errore (il disco, un allegato, un difetto): «Qualcosa e' andato storto». */
   private suspend fun onAnswerError(run: AnswerRun, e: Throwable): ExecutionResult {
     val fencedErr = run.fenced
+    // La risposta era arrivata e Room non l'ha salvata: il testo resta a schermo e, se adesso si scrive, nel turno fallito.
+    // Mai per un turno riservato (dati del Profilo, ricerca nelle fonti, un ricordo con una fonte): si mostra solo a
+    // salvataggio fatto, che ne ricontrolla il permesso. Una domanda da telefono bloccato non lo e': scorreva gia' a schermo.
+    val arrived = run.arrived.takeUnless { fencedErr }
     run.used?.let { dropUncommitted(it, run.turnBase, run.summaryBefore) }
     if (fencedErr) run.savedConversationId?.let { memoryConversations.remove(it) }
     Log.w(TAG, "domanda fallita", e)
     withContext(NonCancellable) { run.persister?.cancelAndJoin() }
-    run.turn?.let { started -> closeFailed(run.sessionGeneration, started, FailureKind.UNKNOWN, null, run.now, e.message ?: e::class.simpleName, run.traced, run.used.takeUnless { fencedErr || run.locked }, imageInterpretations = run.imageInterpretations.toList()) }
-    run.live.value = AssistantState.Failed(run.question, FailureKind.UNKNOWN, e as? AiError, null, null)
+    run.turn?.let { started -> closeFailed(run.sessionGeneration, started, FailureKind.UNKNOWN, arrived, run.now, e.message ?: e::class.simpleName, run.traced, run.used.takeUnless { fencedErr || run.locked }, imageInterpretations = run.imageInterpretations.toList()) }
+    run.live.value = AssistantState.Failed(run.question, FailureKind.UNKNOWN, e as? AiError, null, arrived)
     return ExecutionResult(run.savedConversationId ?: -1L, run.question, null, FailureKind.UNKNOWN, cancelled = false)
   }
 

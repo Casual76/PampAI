@@ -93,7 +93,7 @@ class DurableFoundation(private val db: PampaiDatabase, private val proofs: Sour
   suspend fun policyEpoch(): Long = db.withTransaction { epoch() }
   suspend fun backgroundJob(area: String): ResearchJob? = db.withTransaction { dao.backgroundJob(area) }
   suspend fun hasDispatchedAttempts(job: String): Boolean = db.withTransaction { dao.dispatchedAttempts(job) > 0 }
-  suspend fun providerEligibility(provider: String): Long? = db.withTransaction { dao.cooldown("$provider/configured-account")?.eligibleAt }
+  suspend fun providerEligibility(provider: String, now: Long): Long? = db.withTransaction { dao.eligibility("$provider/configured-account", now) }
   suspend fun grant(id: String) = db.withTransaction { dao.grant(id) }
   suspend fun grants(): List<SourceGrant> = db.withTransaction { dao.grants() }
   suspend fun exclusions(): List<ProfileExclusion> = db.withTransaction { dao.exclusions() }

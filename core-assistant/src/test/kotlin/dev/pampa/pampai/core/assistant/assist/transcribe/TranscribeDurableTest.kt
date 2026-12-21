@@ -205,6 +205,25 @@ class TranscribeDurableTest {
     }
   }
 
+  /** F12.pampai.27a · Il pezzo pagato resta al processo finche' Room non lo salva: si ripete la scrittura, mai l'invio. */
+  @Test fun paidPieceSurvivesUnwrittenSave() {
+    kit.observed(kit.mistral, 600)
+    kit.services = listOf(kit.mistral)
+    kit.mistral.handler = { n, o -> FakeStt.words("parola$n prova$n", o.language, costUsd = 0.006) }
+    val id = AiAssistDictation.newOpId()
+    kit.transcribe(id, extra = ""","timestamps":"segment"""")
+    kit.step()
+    kit.db.openHelper.writableDatabase.execSQL(
+      "CREATE TRIGGER guasto BEFORE INSERT ON assist_transcribe_pieces BEGIN SELECT RAISE(ABORT, 'guasto finto'); END")
+    repeat(3) { runCatching { kit.step() } }
+    assertEquals(1, kit.mistral.calls.size)
+    kit.db.openHelper.writableDatabase.execSQL("DROP TRIGGER guasto")
+    kit.drive()
+    kit.assertDone(id)
+    assertEquals("tre pezzi, tre invii", 3, kit.mistral.calls.size)
+    assertTrue(kit.result(kit.status(id)).text.startsWith("parola1"))
+  }
+
   @Test fun killedAfterDispatchIsUncertainNoResend() {
     kit.observed(kit.mistral, 600)
     kit.services = listOf(kit.mistral)

@@ -345,7 +345,9 @@ fun PampaiRoot(
                   onOpen = { navController.navigate(Routes.profile(it)) },
                   onMemory = { navController.navigate(Routes.Memory) },
                   onReminders = { navController.navigate(Routes.Reminders) },
-                  viewModel = hiltViewModel(remember(entry) { navController.getBackStackEntry(Routes.Profile) }))
+                  viewModel = hiltViewModel(remember(entry) {
+                    navController.profileOwnerEntry(entry)
+                  }))
               }
             }
             composable(
@@ -615,6 +617,7 @@ internal fun NavHostController.openSettingsSection(section: String?) {
     // F12.pampai.20b · «Cosa ho cambiato» (chip `[[impostazioni:cambi]]`, «Cronologia» sulla card) e le app collegate.
     "cambi" -> { navigate(Routes.SettingChanges); return }
     "consensi" -> { navigate(Routes.AssistApps); return }
+    "limiti-globali" -> { navigate(Routes.profile(ProfilePage.UPDATES)); return }
   }
   val target = SettingsPage.fromSection(section)
   if (currentDestination?.route != Routes.SettingsWithSection) navigate(Routes.Settings)
@@ -630,6 +633,14 @@ internal fun NavHostController.openSettingsSection(section: String?) {
 }
 
 internal fun NavHostController.backFromSettings() { popBackStack() }
+
+/**
+ * Ritorna la voce di `Routes.Profile` se presente sullo stack (per condividere `ProfileViewModel`), oppure [entry]
+ * stessa quando una sottopagina come `ProfilePage.UPDATES` (`"limiti-globali"`) viene aperta direttamente dalle Impostazioni.
+ */
+internal fun NavHostController.profileOwnerEntry(
+  entry: androidx.navigation.NavBackStackEntry,
+): androidx.navigation.NavBackStackEntry = runCatching { getBackStackEntry(Routes.Profile) }.getOrDefault(entry)
 
 /**
  * F12.pampai.20b · Le pagine aperte da `imposta` mentre si usa l'app ([Surface.APP][dev.pampa.pampai.core.assistant.tools.Surface.APP]):

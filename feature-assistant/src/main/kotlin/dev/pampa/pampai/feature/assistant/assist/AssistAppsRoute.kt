@@ -3,10 +3,14 @@ package dev.pampa.pampai.feature.assistant.assist
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material3.Icon
@@ -27,6 +31,10 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -44,6 +52,9 @@ import dev.antigravity.fluidengine.ui.fluid.FluidButtonSize
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
 import dev.antigravity.fluidengine.ui.fluid.FluidChip
 import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
+import dev.antigravity.fluidengine.ui.fluid.FluidPressGrip
+import dev.antigravity.fluidengine.ui.fluid.FluidPromptAlert
+import dev.antigravity.fluidengine.ui.fluid.FluidPromptValidation
 import dev.antigravity.fluidengine.ui.fluid.FluidRadius
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
 import dev.antigravity.fluidengine.ui.fluid.FluidToggleRow
@@ -52,11 +63,23 @@ import dev.antigravity.fluidengine.ui.theme.FluidListDivider
 import dev.antigravity.fluidengine.ui.theme.FluidListGroup
 import dev.antigravity.fluidengine.ui.theme.FluidListRow
 import dev.antigravity.fluidengine.ui.theme.FluidTone
+import dev.pampa.pampai.core.assistant.assist.foto.PhotoModelApproval
 import dev.pampa.pampai.core.assistant.assist.transcribe.ModelApproval
 import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeChoices
 import dev.antigravity.fluidengine.ui.theme.FluidToneTileSize
 import dev.pampa.pampai.feature.assistant.R
+import dev.pampa.pampai.feature.assistant.settings.PhotoNotificationsBanner
+import dev.pampa.pampai.feature.assistant.settings.rememberPhotoNotificationsState
 import dev.pampa.pampai.feature.assistant.usage.spendSummary
+
+internal const val MAX_PHOTO_EDIT_PER_DAY = 10_000
+
+internal fun parsePhotoPerDayInput(raw: String): Int? {
+  val trimmed = raw.trim()
+  if (trimmed.isEmpty() || !trimmed.all { it in '0'..'9' }) return null
+  val value = trimmed.toIntOrNull() ?: return null
+  return value.takeIf { it in 1..MAX_PHOTO_EDIT_PER_DAY }
+}
 
 private enum class AppActionKind { BLOCK, REVOKE, CLEAR_HISTORY, FORGET_MEMORIES, FORGET_APP }
 
@@ -98,6 +121,10 @@ fun AssistAppsRoute(
     warning = viewModel::revocationWarning,
     onRevokeApproval = viewModel::revokeApproval,
     onCorrection = viewModel::setCorrection,
+    onSetImageEditConsent = viewModel::setImageEditConsent,
+    onSetImageEditPerDay = viewModel::setImageEditPerDay,
+    onRevokePhotoApproval = viewModel::revokePhotoApproval,
+    photoWarning = viewModel::photoRevocationWarning,
   )
 }
 
@@ -119,11 +146,18 @@ internal fun AssistAppsScreen(
   onRevokeApproval: (ModelApproval) -> Unit = {},
   onCorrection: (String, AiAssistConsentState) -> Unit = { _, _ -> },
   warning: suspend (String) -> String? = { null },
+  onSetImageEditConsent: (String, AiAssistConsentState) -> Unit = { _, _ -> },
+  onSetImageEditPerDay: (String, Int) -> Unit = { _, _ -> },
+  onRevokePhotoApproval: (PhotoModelApproval) -> Unit = {},
+  photoWarning: suspend (String) -> String? = { null },
 ) {
   var expandedPackage by rememberSaveable(initialExpanded) {
     mutableStateOf(initialExpanded ?: apps.singleOrNull()?.packageName)
   }
   var pendingAction by remember { mutableStateOf<PendingAppAction?>(null) }
+  var pendingPhotoRevoke by remember { mutableStateOf<Triple<AssistAppItem, AiAssistConsentState, String>?>(null) }
+  var pendingPhotoCapApp by remember { mutableStateOf<AssistAppItem?>(null) }
+  val notifications = rememberPhotoNotificationsState()
 
   val scope = rememberCoroutineScope()
   fun beforeRevoke(app: AssistAppItem, kind: AppActionKind) {
@@ -132,6 +166,21 @@ internal fun AssistAppsScreen(
       if (detail != null || kind == AppActionKind.FORGET_APP) pendingAction = PendingAppAction(app, kind, detail)
       else if (kind == AppActionKind.BLOCK) onSetBlocked(app.packageName, true)
       else onSetAppConsent(app.packageName, AiAssistConsentState.NotAsked)
+    }
+  }
+  fun requestImageEditConsent(app: AssistAppItem, next: AiAssistConsentState) {
+    if (next == app.imageEdit) return
+    if (next == AiAssistConsentState.Allowed) {
+      onSetImageEditConsent(app.packageName, next)
+      return
+    }
+    scope.launch {
+      val detail = photoWarning(app.packageName)
+      if (detail != null) {
+        pendingPhotoRevoke = Triple(app, next, detail)
+      } else {
+        onSetImageEditConsent(app.packageName, next)
+      }
     }
   }
 
@@ -246,6 +295,68 @@ internal fun AssistAppsScreen(
               )
             }
 
+            app.imageEdit?.let { current ->
+              FluidListDivider()
+              FluidToggleRow(
+                title = "Modifica delle foto",
+                subtitle = if (app.isKeyboard) {
+                  "Stato attuale: ${consentLabel(current)}. ${app.label} può chiedere ad Aria di modificare una foto con il modello scelto nelle impostazioni."
+                } else {
+                  "Stato attuale: ${consentLabel(current)}. ${app.label} può chiedere ad Aria di modificare una foto; per ogni modifica a pagamento PampAI chiederà il tuo sì."
+                },
+                checked = current == AiAssistConsentState.Allowed,
+                onCheckedChange = { allow ->
+                  requestImageEditConsent(app, if (allow) AiAssistConsentState.Allowed else AiAssistConsentState.Denied)
+                },
+                modifier = Modifier.testTag("assist-app-image-edit-${app.packageName}"),
+              )
+              ConsentChoiceChips(
+                current = current,
+                onSelect = { requestImageEditConsent(app, it) },
+                tagPrefix = "assist-app-image-edit-chip-${app.packageName}",
+              )
+              if (!notifications.enabled) {
+                Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                  PhotoNotificationsBanner(notifications, glass = false)
+                }
+              }
+              FluidListDivider()
+              FluidListRow(
+                title = "Fino a ${app.imageEditPerDay} modifiche in 24 ore",
+                subtitle = "Tocca per cambiare il limite giornaliero di modifiche foto per ${app.label}.",
+                onClick = { pendingPhotoCapApp = app },
+                modifier = Modifier.testTag("assist-app-photo-cap-${app.packageName}"),
+              )
+              app.photoApprovals.forEach { approval ->
+                FluidListDivider()
+                FluidListRow(
+                  title = "${approval.serviceLabel} · ${approval.model}",
+                  subtitle = "Prezzo sconosciuto autorizzato senza chiedere per le modifiche foto.",
+                  disclosure = false,
+                  modifier = Modifier.testTag("assist-app-photo-h4-${approval.service}-${approval.model}"),
+                )
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                ) {
+                  FluidButton(
+                    text = "Chiedi di nuovo",
+                    onClick = { onRevokePhotoApproval(approval) },
+                    style = FluidButtonStyle.Tinted,
+                    size = FluidButtonSize.Small,
+                    grip = FluidPressGrip.YieldsToScroll,
+                    modifier = Modifier
+                      .heightIn(min = 48.dp)
+                      .semantics {
+                        contentDescription = "Chiedi di nuovo per ${approval.serviceLabel} ${approval.model}"
+                      }
+                      .testTag("assist-app-photo-h4-revoke-${approval.model}"),
+                  )
+                }
+              }
+            }
+
             if (app.supportsPage) {
               FluidListDivider()
               FluidToggleRow(
@@ -311,18 +422,21 @@ internal fun AssistAppsScreen(
                 onClick = { pendingAction = PendingAppAction(app, AppActionKind.CLEAR_HISTORY) },
                 style = FluidButtonStyle.Tinted,
                 size = FluidButtonSize.Small,
+                grip = FluidPressGrip.YieldsToScroll,
               )
               FluidButton(
                 text = "Togli i ricordi di quest'app",
                 onClick = { pendingAction = PendingAppAction(app, AppActionKind.FORGET_MEMORIES) },
                 style = FluidButtonStyle.Tinted,
                 size = FluidButtonSize.Small,
+                grip = FluidPressGrip.YieldsToScroll,
               )
               FluidButton(
                 text = "Dimentica l'app",
                 onClick = { beforeRevoke(app, AppActionKind.FORGET_APP) },
                 style = FluidButtonStyle.Destructive,
                 size = FluidButtonSize.Small,
+                grip = FluidPressGrip.YieldsToScroll,
               )
             }
           }
@@ -388,11 +502,50 @@ internal fun AssistAppsScreen(
       )
     }
   }
+
+  pendingPhotoRevoke?.let { (app, next, detail) ->
+    FluidAlert(
+      onDismissRequest = { pendingPhotoRevoke = null },
+      title = "Togliere il permesso foto a ${app.label}?",
+      message = detail,
+      actions = listOf(
+        FluidAlertAction("Annulla", { pendingPhotoRevoke = null }),
+        FluidAlertAction("Togli permesso", {
+          onSetImageEditConsent(app.packageName, next)
+          pendingPhotoRevoke = null
+        }, FluidAlertAction.Emphasis.Destructive),
+      ),
+    )
+  }
+
+  pendingPhotoCapApp?.let { app ->
+    FluidPromptAlert(
+      title = "Modifiche foto in 24 ore",
+      message = "Scrivi quante modifiche foto può chiedere ${app.label} in 24 ore (da 1 a $MAX_PHOTO_EDIT_PER_DAY).",
+      onDismissRequest = { pendingPhotoCapApp = null },
+      validate = { raw ->
+        if (parsePhotoPerDayInput(raw) != null) {
+          FluidPromptValidation.Valid
+        } else {
+          FluidPromptValidation.Invalid("Scrivi un numero intero da 1 a $MAX_PHOTO_EDIT_PER_DAY.")
+        }
+      },
+      onConfirm = { raw ->
+        val parsed = parsePhotoPerDayInput(raw) ?: return@FluidPromptAlert
+        onSetImageEditPerDay(app.packageName, parsed)
+        pendingPhotoCapApp = null
+      },
+      initialValue = app.imageEditPerDay.toString(),
+      placeholder = "Numero di modifiche (es. 30)",
+      keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+    )
+  }
 }
 
 @Composable
 private fun ConsentChoiceChips(
   current: AiAssistConsentState,
+  tagPrefix: String? = null,
   onSelect: (AiAssistConsentState) -> Unit,
 ) {
   Row(
@@ -401,9 +554,24 @@ private fun ConsentChoiceChips(
       .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
     horizontalArrangement = Arrangement.spacedBy(8.dp),
   ) {
-    FluidChip(label = "Consenti", selected = current == AiAssistConsentState.Allowed, onClick = { onSelect(AiAssistConsentState.Allowed) })
-    FluidChip(label = "Chiedi", selected = current == AiAssistConsentState.NotAsked, onClick = { onSelect(AiAssistConsentState.NotAsked) })
-    FluidChip(label = "Nega", selected = current == AiAssistConsentState.Denied, onClick = { onSelect(AiAssistConsentState.Denied) })
+    FluidChip(
+      label = "Consenti",
+      selected = current == AiAssistConsentState.Allowed,
+      onClick = { onSelect(AiAssistConsentState.Allowed) },
+      modifier = tagPrefix?.let { Modifier.testTag("$it-allow") } ?: Modifier,
+    )
+    FluidChip(
+      label = "Chiedi",
+      selected = current == AiAssistConsentState.NotAsked,
+      onClick = { onSelect(AiAssistConsentState.NotAsked) },
+      modifier = tagPrefix?.let { Modifier.testTag("$it-ask") } ?: Modifier,
+    )
+    FluidChip(
+      label = "Nega",
+      selected = current == AiAssistConsentState.Denied,
+      onClick = { onSelect(AiAssistConsentState.Denied) },
+      modifier = tagPrefix?.let { Modifier.testTag("$it-deny") } ?: Modifier,
+    )
   }
 }
 

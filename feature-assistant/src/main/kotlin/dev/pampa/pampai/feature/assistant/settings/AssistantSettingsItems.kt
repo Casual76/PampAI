@@ -160,6 +160,7 @@ internal fun LazyListScope.assistantSettingsItems(
   brands: FluidAiBrands = FluidAiBrands.None,
   strings: FluidAiSettingsStrings = AriaAiStrings,
   onOpenSection: (String) -> Unit = {},
+  photoNotifications: PhotoNotificationsState? = null,
 ) {
   val parts = when (page) {
     SettingsPage.KEYS -> setOf(FluidAiSettingsPart.Keys, FluidAiSettingsPart.Privacy)
@@ -176,6 +177,7 @@ internal fun LazyListScope.assistantSettingsItems(
   )
   when (page) {
     SettingsPage.TRANSCRIPTION -> transcriptionItems(state, viewModel, brands, onOpenSection)
+    SettingsPage.PHOTO_EDIT -> photoEditItems(state, viewModel, photoNotifications, onOpenSection)
     SettingsPage.KEYS -> billingItems(state, viewModel)
     SettingsPage.POLICY -> if (state.recent.isEmpty()) item(key = "aria-recent-empty") {
       FluidListGroup(glass = true) {

@@ -1,6 +1,8 @@
 package dev.pampa.pampai.core.assistant.research
 
 import android.content.Context
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.*
@@ -11,6 +13,7 @@ import dev.pampa.pampai.core.assistant.runtime.*
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import io.mockk.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.*
 import org.junit.*
@@ -18,6 +21,7 @@ import org.junit.Assert.*
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 import java.util.UUID
 import javax.inject.Provider
 
@@ -50,7 +54,8 @@ class ResearchSchedulerTest {
     val enqueued = mutableListOf<Pair<SchedulePolicy, AreaScheduleStatus>>()
     val periodic = mutableListOf<SchedulePolicy>()
     val cancelled = mutableListOf<String>()
-    override suspend fun periodic(policy: SchedulePolicy) { periodic += policy }
+    @Volatile var failure: Exception? = null
+    override suspend fun periodic(policy: SchedulePolicy) { failure?.let { throw it }; periodic += policy }
     override suspend fun enqueue(policy: SchedulePolicy, row: AreaScheduleStatus): String { enqueued += policy to row; return "work-${row.slot}" }
     override suspend fun cancel(area: String) { cancelled += area }
   }
@@ -98,6 +103,103 @@ class ResearchSchedulerTest {
       coVerify(exactly = 0) { runner.admitBackground(any(), any(), any()) }
     } finally { scope.cancel() }
   }
+  /** F12.pampai.27a (A1): la pulizia dell'avvio che non riesce non chiude l'app e non ferma il pianificatore. */
+  @Test fun failedStartupCleanupNeverEscapes() = runBlocking {
+    enabled()
+    BudgetLedger(db).setForeground("older-process/request", true)
+    db.openHelper.writableDatabase.execSQL(
+      "CREATE TRIGGER guasto BEFORE DELETE ON aria_foreground BEGIN SELECT RAISE(ABORT, 'guasto finto'); END")
+    val escaped = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> escaped += e })
+    try {
+      scheduler.start(scope)
+      withTimeoutOrNull(5000) { store.statuses.first { rows -> rows.any { it.area == area && it.state == ScheduleState.ENQUEUED } } }
+      assertEquals(emptyList<Throwable>(), escaped.toList())
+      assertEquals(ScheduleState.ENQUEUED, store.get(area)!!.state)
+    } finally { scope.cancel() }
+  }
+  /** Un pianificatore acceso, con le attese finte: ognuna arriva in [waits] e finisce quando la prova manda [go]. */
+  private inner class Started {
+    val escaped = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+    val waits = Channel<Long>(Channel.UNLIMITED)
+    val go = Channel<Unit>()
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> escaped += e })
+    val scheduler = ResearchScheduler(setup, foundation, runner, budgets, store, queue, clock).also { it.start(scope) { wait -> waits.send(wait); go.receive() } }
+    suspend fun nextWait(): Long? = withTimeoutOrNull(5000) { waits.receive() }
+    suspend fun enqueuedAfter(before: Int) = withTimeoutOrNull(5000) { while (queue.enqueued.size <= before) delay(10); true } == true
+  }
+  /** Il piano di un'altra area che non si legge: quello di [area] resta buono. Il suo testo non deve finire nel registro di Android. */
+  private suspend fun breakPlans(broken: Boolean) {
+    context.researchPlans.edit { val key = stringPreferencesKey("area-guasta"); if (broken) it[key] = "testo finto riservato" else it.remove(key) }
+  }
+  private suspend fun breakTable(name: String, broken: Boolean) = withContext(Dispatchers.IO) {
+    db.openHelper.writableDatabase.execSQL(if (broken) "ALTER TABLE $name RENAME TO guasta" else "ALTER TABLE guasta RENAME TO $name")
+  }
+  /** F12.pampai.27a: se aree, piani, tetti, permessi o esclusioni non si leggono, l'app resta aperta e si riparte quando il guasto passa. */
+  @Test fun failedReadRestartsWhenItPasses() = runBlocking {
+    enabled()
+    for (name in listOf("aria_areas", "aria_budget_caps", "aria_grants", "aria_exclusions", "piani")) {
+      val fault: suspend (Boolean) -> Unit = { if (name == "piani") breakPlans(it) else breakTable(name, it) }
+      val before = queue.enqueued.size
+      fault(true)
+      val started = Started()
+      try {
+        assertEquals(name, 30_000L, started.nextWait())
+        assertEquals(name, emptyList<Throwable>(), started.escaped.toList())
+        started.go.send(Unit); assertEquals(name, 60_000L, started.nextWait())
+        assertEquals(name, before, queue.enqueued.size)
+      } finally { fault(false) }
+      try {
+        started.go.send(Unit)
+        assertTrue("$name: non e' ripartito", started.enqueuedAfter(before))
+        if (name == "piani") {
+          // Un guasto nuovo, dopo un giro riuscito per intero (lo dice quello dopo), riparte dall'attesa corta.
+          enabled(); assertTrue(started.enqueuedAfter(before + 1))
+          try { breakPlans(true); assertEquals(30_000L, started.nextWait()) } finally { breakPlans(false) }
+        }
+      } finally { started.scope.cancel() }
+    }
+  }
+  /** Il guasto che resta: ogni lettura fallita ha la sua attesa, sempre piu' lunga fino a mezz'ora, e nessuna ricerca parte. */
+  @Test fun lastingReadFaultWaitsAndSendsNothing() = runBlocking {
+    enabled(); scheduler.reconcile(); val queued = store.get(area)!!
+    coEvery { runner.admitBackground(any(), any(), any()) } coAnswers { job() }
+    coEvery { runner.runBackgroundTranche(any()) } answers { TrancheResult.Progress(firstArg()) }
+    ShadowLog.clear(); breakPlans(true)
+    val started = Started()
+    fun worker() = TestListenableWorkerBuilder<ResearchWorker>(context)
+      .setWorkerFactory(ResearchWorkerFactory(Provider { started.scheduler }, Provider { dev.pampa.pampai.core.assistant.startup.readyDataStartup() }))
+      .setInputData(workDataOf("area" to area, "generation" to queued.generation)).build()
+    try {
+      val waits = List(9) { started.nextWait().also { if (it != null) started.go.send(Unit) } } + started.nextWait()
+      assertEquals(listOf(30L, 60, 120, 240, 480, 960, 1800, 1800, 1800, 1800).map { it * 1000 }, waits)
+      // L'ultima attesa e' in corso: una lettura per attesa, nessuna in piu'. Nel registro solo il tipo dell'errore.
+      delay(200); assertNull(started.waits.tryReceive().getOrNull())
+      val logs = ShadowLog.getLogsForTag("PampaiRicerche")
+      assertEquals(waits.size, logs.size); assertEquals(1, logs.map { it.msg }.distinct().size)
+      assertFalse(logs.first().msg, "finto" in logs.first().msg); assertNull(logs.first().throwable)
+      // Un lavoro gia' in coda parte lo stesso da WorkManager: legge da solo, non invia e si rimanda, senza fermare l'area.
+      assertEquals(ListenableWorker.Result.retry(), worker().doWork())
+      coVerify(exactly = 0) { runner.admitBackground(any(), any(), any()) }
+      coVerify(exactly = 0) { runner.runBackgroundTranche(any()) }
+      assertEquals(queued, store.get(area)); assertEquals(1, queue.enqueued.size)
+      assertEquals(emptyList<Throwable>(), started.escaped.toList())
+      breakPlans(false)
+      assertEquals(ListenableWorker.Result.success(), worker().doWork())
+      coVerify(exactly = 1) { runner.runBackgroundTranche(any()) }
+    } finally { breakPlans(false); started.scope.cancel() }
+  }
+  /** Un annullamento che non e' del pianificatore (un lavoro di Android annullato) e' un guasto come gli altri; il suo lo ferma. */
+  @Test fun onlyItsOwnCancellationStopsScheduler() = runBlocking {
+    enabled(); queue.failure = CancellationException("annullo finto")
+    val started = Started()
+    try {
+      assertEquals(30_000L, started.nextWait()); queue.failure = null; started.go.send(Unit)
+      assertTrue("non e' ripartito", started.enqueuedAfter(0))
+      started.scope.coroutineContext.job.let { it.cancel(); withTimeout(5000) { it.join() } }
+      assertNull(started.waits.tryReceive().getOrNull())
+    } finally { started.scope.cancel() }
+  }
   @Test fun persistedCadenceAndConstraintsArePassedToQueueAndReopened() = runBlocking {
     enabled(); scheduler.reconcile()
     val queued = queue.enqueued.single()
@@ -127,6 +229,29 @@ class ResearchSchedulerTest {
     store.put(store.get(area)!!.copy(state = ScheduleState.SUSPENDED, reason = "RESULT_UNCERTAIN", nextEligibleAt = null))
     scheduler.reconcile(); scheduler.execute(area, store.get(area)!!.generation)
     assertEquals("RESULT_UNCERTAIN", store.get(area)!!.reason)
+  }
+  /** F12.pampai.27a (R2): un'attesa scritta con l'orologio avanti non ferma gli aggiornamenti per piu' di un giorno. */
+  @Test fun farCooldownIsReadAsOneDay() = runBlocking {
+    enabled(); scheduler.reconcile()
+    BudgetLedger(db).cooldown("GROQ/configured-account", clock.wall() + 365 * 86_400_000L, "observed")
+    scheduler.execute(area, store.get(area)!!.generation)
+    assertEquals("COOLDOWN" to clock.wall() + 86_400_000L, store.get(area)!!.let { it.reason to it.nextEligibleAt })
+  }
+  /** F12.pampai.27a (R3): la riga lasciata da una chat finita si toglie qui, non al prossimo riavvio. */
+  @Test fun finishedForegroundRowDoesNotStopUpdates() = runBlocking {
+    enabled(); scheduler.reconcile()
+    val sql = db.openHelper.writableDatabase
+    sql.execSQL("CREATE TRIGGER guasto BEFORE DELETE ON aria_foreground BEGIN SELECT RAISE(ABORT, 'guasto finto'); END")
+    assertEquals("risposta", budgets.foreground(policy) { "risposta" })
+    scheduler.execute(area, store.get(area)!!.generation)
+    assertEquals("Room ancora guasta: si riprova fra un minuto", "FOREGROUND_PRIORITY" to ScheduleState.ENQUEUED,
+      store.get(area)!!.let { it.reason to it.state })
+    sql.execSQL("DROP TRIGGER guasto")
+    clock.at += 60_000
+    scheduler.execute(area, store.get(area)!!.generation)
+    assertNotEquals("FOREGROUND_PRIORITY", store.get(area)!!.reason)
+    coVerify(exactly = 1) { runner.admitBackground(any(), any(), any()) }
+    assertEquals(0, db.durable().foregroundCount())
   }
   @Test fun exhaustedBudgetUsesOnlyAnAlreadyAuthorizedFutureWindow() = runBlocking {
     enabled()

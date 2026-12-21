@@ -1,7 +1,10 @@
 package dev.pampa.pampai.core.assistant.assist
 
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
+import dev.pampa.pampai.core.assistant.assist.foto.FotoParts
+import dev.pampa.pampai.core.assistant.assist.foto.NotificheFoto
 import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeParts
 import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeChoices
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
@@ -57,8 +60,9 @@ class AssistRevocationCoordinator internal constructor(
   private val onBeginClearChats: (String) -> Unit = {},
   private val onEndClearChats: (String) -> Unit = {},
   @Suppress("UNUSED_PARAMETER") clock: () -> Long = System::currentTimeMillis,
-  io: CoroutineDispatcher = Dispatchers.IO,
+  private val io: CoroutineDispatcher = Dispatchers.IO,
   private val transcription: (() -> TranscribeParts?)? = null,
+  private val photos: (() -> FotoParts?)? = null,
 ) {
   @Inject constructor(
     hosting: PampaiAssistHosting,
@@ -69,6 +73,7 @@ class AssistRevocationCoordinator internal constructor(
   ) : this(
     host = { hosting.host },
     transcription = { hosting.transcriptionParts },
+    photos = { hosting.photos },
     historyStore = historyStore,
     memoryRepository = memoryRepository,
     // K8: una sola cancellazione dei ricordi del grant, dentro ResearchSources.revoke sotto mutex.
@@ -91,15 +96,29 @@ class AssistRevocationCoordinator internal constructor(
     return transcription.invoke()
   }
 
-  suspend fun warning(pkg: String): String? = withContext(Dispatchers.IO) {
-    val p = parts(pkg) ?: return@withContext null
-    val jobs = p.jobs.all().filter { it.packageName == pkg && !it.finished }
-    if (jobs.isEmpty()) return@withContext null
-    val total = jobs.sumOf { it.receipt.spentMicros }
-    val amount = TranscribeChoices.amount(total, jobs.first().receipt.currency)
-    val cost = if (jobs.any { it.receipt.cost == "unknown" }) "Spesa non nota." else "Già spesi $amount."
-    val count = if (jobs.size == 1) "1 trascrizione in corso" else "${jobs.size} trascrizioni in corso"
-    "La revoca annulla $count. $cost"
+  private fun photoParts(pkg: String): FotoParts? {
+    if (photos == null || !host().policy.allows(pkg, AiAssistPolicy.ScopeImageEdit)) return null
+    return photos.invoke()
+  }
+
+  suspend fun warning(pkg: String): String? = withContext(io) {
+    val trascrizione = parts(pkg)?.let { p ->
+      val jobs = p.jobs.all().filter { it.packageName == pkg && !it.finished }
+      if (jobs.isEmpty()) null else {
+        val total = jobs.sumOf { it.receipt.spentMicros }
+        val amount = TranscribeChoices.amount(total, jobs.first().receipt.currency)
+        val cost = if (jobs.any { it.receipt.cost == "unknown" }) "Spesa non nota." else "Già spesi $amount."
+        val count = if (jobs.size == 1) "1 trascrizione in corso" else "${jobs.size} trascrizioni in corso"
+        "La revoca annulla $count. $cost"
+      }
+    }
+    val foto = photoParts(pkg)?.takeIf { it.haModificaViva(pkg) }?.let { NotificheFoto.AVVISO_REVOCA }
+    listOfNotNull(trascrizione, foto).joinToString("\n\n").ifEmpty { null }
+  }
+
+  /** F12.pampai.27a · Avviso prima di revocare le sole modifiche foto mentre una modifica dell'app e' ancora viva. */
+  suspend fun photoWarning(pkg: String): String? = withContext(io) {
+    photoParts(pkg)?.takeIf { it.haModificaViva(pkg) }?.let { NotificheFoto.AVVISO_REVOCA }
   }
 
   private fun retire(pkg: String) {
@@ -121,16 +140,70 @@ class AssistRevocationCoordinator internal constructor(
   }
 
   /**
+   * F12.pampai.27a · Cambia il solo permesso delle foto (`NeedsImageEdit`) lasciando intatti tutti gli altri permessi
+   * dell'app (app, pagina, file, trascrizione, cronologia, ricordi). In caso di revoca esegue i 5 passi in due tempi
+   * su IO: `cominciaRevoca` → chiusura conferme/avvisi → revoca sull'ospite + `revokeNeed` → verifica disco e indice →
+   * `finisciRevoca`. Se un passo fallisce prima, `revoking` resta 1 e la porta resta chiusa fino al ripristino.
+   */
+  suspend fun changeImageEditConsent(pkg: String, state: AiAssistConsentState) = runDurable {
+    if (state == AiAssistConsentState.Allowed) {
+      host().setNeedConsent(pkg, AiAssistError.NeedsImageEdit, state).requireSaved()
+      runCatching { photoParts(pkg)?.salvaConsensi?.invoke() }
+      return@runDurable
+    }
+    val cleanup = mutableListOf<Throwable>()
+    val foto = runCatching { photoParts(pkg) }.onFailure { cleanup += it }.getOrNull()
+    var revisione: Long? = null
+    if (foto != null) {
+      runCatching { foto.regole.cominciaRevoca(pkg) }
+        .onSuccess { revisione = it }
+        .onFailure { cleanup += it }
+      runCatching { foto.conferme.chiudiPerApp(pkg) }.onFailure { cleanup += it }
+    }
+    val change = runCatching { host().setNeedConsent(pkg, AiAssistError.NeedsImageEdit, state).requireSaved() }
+    if (foto != null) {
+      runCatching { host().results?.revokeNeed(pkg, AiAssistError.NeedsImageEdit) }.onFailure { cleanup += it }
+      if (change.isSuccess && revisione != null) {
+        runCatching {
+          foto.verificaEFinisciRevoca(host(), pkg, setOf(AiAssistError.NeedsImageEdit), revisione!!)
+        }.onFailure { cleanup += it }
+      }
+    }
+    change.onFailure { e -> cleanup.forEach(e::addSuppressed) }.getOrThrow()
+    if (cleanup.isNotEmpty()) {
+      throw ConsentCleanupException(cleanup.first().also { first -> cleanup.drop(1).forEach(first::addSuppressed) })
+    }
+  }
+
+  /**
    * R39: [ConsentNotSavedException] se la scelta non e' salvata. Una revoca prova comunque tutta la sua pulizia: se il
    * permesso e' gia' cambiato e fallisce solo quella, lo dice [ConsentCleanupException]. Un errore della pulizia non
    * prende mai il posto di quello della scelta.
    */
   suspend fun changeAppConsent(pkg: String, state: AiAssistConsentState) = runDurable {
+    val revoca = state != AiAssistConsentState.Allowed
+    val cleanup = mutableListOf<Throwable>()
+    val foto = if (revoca) runCatching { photoParts(pkg) }.onFailure { cleanup += it }.getOrNull() else null
+    var revisione: Long? = null
+    if (foto != null) {
+      runCatching { foto.regole.cominciaRevoca(pkg) }
+        .onSuccess { revisione = it }
+        .onFailure { cleanup += it }
+      runCatching { foto.conferme.chiudiPerApp(pkg) }.onFailure { cleanup += it }
+    }
     val change = runCatching { host().setAppConsent(pkg, state).requireSaved() }
-    val cleanup = if (state == AiAssistConsentState.Allowed) emptyList() else listOfNotNull(
-      runCatching { historyStore.discardTimings(pkg) }.exceptionOrNull(),
-      runCatching { retire(pkg) }.exceptionOrNull(),
-    )
+    if (revoca) {
+      runCatching { historyStore.discardTimings(pkg) }.onFailure { cleanup += it }
+      runCatching { retire(pkg) }.onFailure { cleanup += it }
+      if (foto != null) {
+        runCatching { host().results?.revokeNeed(pkg, AiAssistError.NeedsImageEdit) }.onFailure { cleanup += it }
+        if (change.isSuccess && revisione != null) {
+          runCatching {
+            foto.verificaEFinisciRevoca(host(), pkg, setOf(AiAssistError.NeedsApp), revisione!!)
+          }.onFailure { cleanup += it }
+        }
+      }
+    }
     change.onFailure { e -> cleanup.forEach(e::addSuppressed) }.getOrThrow()
     if (cleanup.isNotEmpty()) {
       throw ConsentCleanupException(cleanup.first().also { first -> cleanup.drop(1).forEach(first::addSuppressed) })
@@ -149,6 +222,29 @@ class AssistRevocationCoordinator internal constructor(
       errors += "host" to t
       null
     }
+    val foto = if (assistHost != null) {
+      try {
+        photoParts(packageName)
+      } catch (t: Throwable) {
+        errors += "photos" to t
+        null
+      }
+    } else {
+      null
+    }
+    var revisioneFoto: Long? = null
+    if (foto != null) {
+      try {
+        revisioneFoto = foto.regole.cominciaRevoca(packageName)
+      } catch (t: Throwable) {
+        errors += "photos" to t
+      }
+      try {
+        foto.conferme.chiudiPerApp(packageName)
+      } catch (t: Throwable) {
+        errors += "photos" to t
+      }
+    }
     historyStore.beginForget(packageName)
     // L2: durante la revoca nessuna chat dei file dell'app si scrive (un file arrivato a meta' non la fa riapparire).
     try {
@@ -161,16 +257,33 @@ class AssistRevocationCoordinator internal constructor(
     // fra `forget` e la cancellazione non c'e' una finestra in cui un filo importato si salva, si conferma all'app e
     // sparisce un istante dopo.
     try {
+      var consentsOk = false
       try {
         if (assistHost != null) {
           try {
             assistHost.forget(packageName)
+            consentsOk = true
           } catch (t: Throwable) {
             errors += "consents" to t
           }
         }
       } finally {
         historyStore.endForget(packageName, allowed)
+      }
+      if (foto != null && assistHost != null) {
+        try {
+          assistHost.results?.revokeNeed(packageName, AiAssistError.NeedsImageEdit)
+          if (consentsOk && revisioneFoto != null) {
+            foto.verificaEFinisciRevoca(
+              assistHost,
+              packageName,
+              setOf(AiAssistError.NeedsApp, AiAssistError.NeedsImageEdit),
+              revisioneFoto,
+            )
+          }
+        } catch (t: Throwable) {
+          errors += "photos" to t
+        }
       }
       try {
         retire(packageName)

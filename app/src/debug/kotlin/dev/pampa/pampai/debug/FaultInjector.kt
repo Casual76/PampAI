@@ -8,6 +8,7 @@ import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.IntoSet
 import dev.antigravity.fluidengine.ai.provider.ChatProvider
+import dev.antigravity.fluidengine.ai.provider.ImageEditProvider
 import dev.pampa.pampai.core.assistant.debug.ProviderDecorator
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -29,8 +30,11 @@ class FaultInjector internal constructor(private val log: (String) -> Unit) : Pr
 
   private val plan = FaultPlan()
 
-  override fun decorate(provider: ChatProvider): ChatProvider =
-    if (plan.isArmed(provider.id)) FaultyProvider(provider, plan, log) else provider
+  override fun decorate(provider: ChatProvider): ChatProvider = when {
+    !plan.isArmed(provider.id) -> provider
+    provider is ImageEditProvider -> FaultyImageProvider(provider, provider, plan, log)
+    else -> FaultyProvider(provider, plan, log)
+  }
 
   /** Esegue un comando e dice, in una riga, cosa e' armato adesso (torna ad adb come dato del broadcast). */
   fun apply(command: FaultCommand): String {

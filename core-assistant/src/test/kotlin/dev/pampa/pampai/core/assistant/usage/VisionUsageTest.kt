@@ -1,6 +1,8 @@
 package dev.pampa.pampai.core.assistant.usage
 
+import dev.antigravity.fluidengine.ai.net.AiError
 import dev.antigravity.fluidengine.ai.net.RateLimitInfo
+import dev.antigravity.fluidengine.ai.orchestrator.AiUsageEvent
 import dev.antigravity.fluidengine.ai.provider.*
 import dev.pampa.pampai.core.assistant.db.UsageEventDao
 import dev.pampa.pampai.core.assistant.db.UsageEventEntity
@@ -30,6 +32,17 @@ class VisionUsageTest {
     assertEquals(.002, row.costUsd!!, 0.0)
     assertEquals(12, row.promptTokens)
     assertEquals(4, row.remainingRequests)
+  }
+
+  /** F12.pampai.27a (N7): nei consumi va il tipo dell'errore, mai la frase del servizio. */
+  @Test fun errorsKeepOnlyTheirKind() = runBlocking {
+    val dao = Dao()
+    val repository = UsageRepository(dao)
+    val error = AiError.BadRequest(404, "frase finta del servizio", providerMessage = "frase finta del servizio")
+    repository.recordVision(ProviderId.GROQ, "vision-model", null, 10, null, error)
+    repository.onTurn(AiUsageEvent(1L, 9L, ProviderId.GROQ, "chat-finto", ModelTier.CHAT, null, RateLimitInfo.EMPTY, 5L, error))
+    withTimeout(5_000) { while (dao.rows.size < 2) delay(10) }
+    assertEquals(listOf("richiesta rifiutata (404)", "richiesta rifiutata (404)"), dao.rows.map { it.error })
   }
 
   @Test fun `cancelled helper still records attempt without private error text`() = runBlocking {

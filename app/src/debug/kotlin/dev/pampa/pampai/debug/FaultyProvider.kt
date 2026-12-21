@@ -8,6 +8,9 @@ import dev.antigravity.fluidengine.ai.provider.ChatRequest
 import dev.antigravity.fluidengine.ai.provider.ChatTurn
 import dev.antigravity.fluidengine.ai.provider.FinishReason
 import dev.antigravity.fluidengine.ai.provider.GeminiCodec
+import dev.antigravity.fluidengine.ai.provider.ImageEditProvider
+import dev.antigravity.fluidengine.ai.provider.ImageEditRequest
+import dev.antigravity.fluidengine.ai.provider.ImageEditResult
 import dev.antigravity.fluidengine.ai.provider.OpenAiCompatCodec
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import kotlinx.coroutines.delay
@@ -25,7 +28,7 @@ import kotlinx.serialization.json.Json
  * Una risposta 200 finta si legge col codec del provider (Groq e OpenRouter il dialetto OpenAI,
  * Gemini il suo), nello stesso ordine in cui lo fanno `OpenAiCompatProvider` e `GeminiProvider`.
  */
-class FaultyProvider(
+open class FaultyProvider(
   private val real: ChatProvider,
   private val plan: FaultPlan,
   /** Una riga per ogni guasto iniettato; nell'app va nel logcat col tag `FaultInjector`. */
@@ -121,4 +124,18 @@ class FaultyProvider(
       else -> error::class.java.simpleName
     } + ((error as? AiError)?.providerMessage?.let { " \"$it\"" } ?: "")
   }
+}
+
+/**
+ * F12.pampai.27a · Variante di [FaultyProvider] per i provider che modificano foto (`Gemini`, `OpenRouter`):
+ * preserva [ImageEditProvider] delegando `editImage` a [imageReal] senza mai nasconderlo dietro `ChatProvider by real`.
+ */
+class FaultyImageProvider(
+  private val imageReal: ImageEditProvider,
+  real: ChatProvider,
+  plan: FaultPlan,
+  report: (String) -> Unit,
+  sleep: suspend (Long) -> Unit = { delay(it) },
+) : FaultyProvider(real, plan, report, sleep), ImageEditProvider {
+  override suspend fun editImage(request: ImageEditRequest): ImageEditResult = imageReal.editImage(request)
 }

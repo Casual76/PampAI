@@ -3,15 +3,19 @@ package dev.pampa.pampai.assist
 import android.app.Application
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatImporter
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEditHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTextChats
 import dev.antigravity.fluidengine.ai.bridge.assist.InMemoryAiAssistChatImporter
 import dev.antigravity.fluidengine.ai.bridge.assist.InMemoryAiAssistChatStore
 import dev.antigravity.fluidengine.ai.bridge.assist.InMemoryAiAssistConsentStore
 import dev.antigravity.fluidengine.ai.bridge.assist.testing.ScriptedAiAssistExecutor
 import dev.antigravity.fluidengine.ai.memory.AiMemoryCaller
+import dev.pampa.pampai.BuildConfig
 import dev.pampa.pampai.core.assistant.assist.AssistConfirmationBroker
 import dev.pampa.pampai.core.assistant.assist.AssistConfirmationPresenter
 import dev.pampa.pampai.core.assistant.assist.AssistPendingConfirmation
+import dev.pampa.pampai.core.assistant.assist.foto.ConfermeFoto
+import dev.pampa.pampai.core.assistant.assist.foto.RiepilogoConsensoFoto
 import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeChoices
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -47,6 +51,19 @@ class AssistTestApp : Application(), AssistHostSource {
   @Volatile var transcribe: TranscribeChoices? = null
 
   override fun transcribeChoices(): TranscribeChoices? = transcribe
+
+  /** F12.pampai.27a: pezzi della modifica foto per le prove di fogli, avvisi e P-113. */
+  @Volatile var photoEdits: AiAssistImageEditHost? = null
+  @Volatile var photoConferme: ConfermeFoto? = null
+  @Volatile var photoAvvisi: AvvisiFoto? = null
+  var photoSummary: suspend () -> RiepilogoConsensoFoto? = { null }
+  @Volatile var testVariant: Boolean = BuildConfig.TEST_VARIANT
+
+  override fun photoEditHost(): AiAssistImageEditHost? = photoEdits
+  override fun photoConfirmations(): ConfermeFoto? = photoConferme
+  override fun photoAlerts(): AvvisiFoto? = photoAvvisi
+  override suspend fun photoConsentSummary(): RiepilogoConsensoFoto? = photoSummary()
+  override fun isTestVariant(): Boolean = testVariant
 
   override suspend fun assistMemory(method: String, json: String, caller: AiMemoryCaller): String {
     memoryCalls += Triple(method, json, caller)

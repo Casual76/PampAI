@@ -22,8 +22,8 @@ import dev.pampa.pampai.core.assistant.settings.SettingPorts
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import dev.pampa.pampai.core.assistant.tools.Surface
+import dev.pampa.pampai.core.assistant.usage.UsageCostTotals
 import java.time.ZonedDateTime
-import java.util.Locale
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.JsonObject
 
@@ -114,22 +114,72 @@ class ConsumoTool : AiTool<PampaiToolContext> {
       line("periodo", period)
       line("richieste", events.size)
       line("token", events.sumOf { it.tokens })
-      val cost = events.sumOf { it.costUsd ?: 0.0 }
-      line("costo stimato", if (cost > 0) String.format(Locale.US, "%.4f $", cost) else "0 (piani gratuiti o prezzi non noti)")
+      val totals = UsageCostTotals.of(events)
+      if (totals.hasDeclared) line("costo dichiarato", UsageCostTotals.formatUsd(totals.declaredUsd))
+      if (totals.hasEstimated) line("costo stimato", UsageCostTotals.formatUsd(totals.estimatedUsd))
+      if (totals.hasOnlyFree) {
+        line("costo", "gratuito (0 USD)")
+      } else if (!totals.hasDeclared && !totals.hasEstimated && !totals.hasMissingCosts) {
+        line("costo", "0 USD")
+      }
+      if (totals.unknownCount > 0) {
+        line(
+          "costi non noti",
+          if (totals.unknownCount == 1) "1 consumo con costo non noto" else "${totals.unknownCount} consumi con costo non noto",
+        )
+      }
+      if (totals.uncertainCount > 0) {
+        line(
+          "addebiti da verificare",
+          if (totals.uncertainCount == 1) "1 consumo con addebito da verificare" else "${totals.uncertainCount} consumi con addebito da verificare",
+        )
+      }
+      if (totals.freeCount > 0 && !totals.hasOnlyFree) {
+        line("consumi gratuiti", totals.freeCount)
+      }
       val limited = events.count { it.rateLimited }
       if (limited > 0) line("errori di limite (429)", limited)
       val errors = events.count { it.error != null && !it.rateLimited }
       if (errors > 0) line("altri errori", errors)
       events.groupBy { it.provider }.forEach { (provider, list) ->
-        line("${provider.label}", "${list.size} richieste · ${list.sumOf { it.tokens }} token" + (list.sumOf { it.costUsd ?: 0.0 }.takeIf { it > 0 }?.let { " · ${String.format(Locale.US, "%.4f $", it)}" } ?: ""))
+        val providerCost = formatInlineCost(UsageCostTotals.of(list))
+        line(
+          provider.label,
+          listOfNotNull(
+            "${list.size} richieste",
+            "${list.sumOf { it.tokens }} token",
+            providerCost.takeIf { it.isNotEmpty() },
+          ).joinToString(" · "),
+        )
         list.groupBy { it.model }.entries.sortedByDescending { it.value.size }.take(5).forEach { (model, byModel) ->
-          line("  $model", "${byModel.size} · ${byModel.sumOf { it.tokens }} token" + (byModel.mapNotNull { it.audioSeconds }.sum().takeIf { it > 0 }?.let { " · ${it.toInt()} s audio" } ?: ""))
+          val modelCost = formatInlineCost(UsageCostTotals.of(byModel))
+          line(
+            "  $model",
+            listOfNotNull(
+              "${byModel.size}",
+              "${byModel.sumOf { it.tokens }} token",
+              byModel.mapNotNull { it.audioSeconds }.sum().takeIf { it > 0 }?.let { "${it.toInt()} s audio" },
+              modelCost.takeIf { it.isNotEmpty() },
+            ).joinToString(" · "),
+          )
         }
         list.lastOrNull { it.remainingRequests != null }?.let { line("  limite rimasto", "${it.remainingRequests} richieste" + (it.remainingTokens?.let { t -> ", $t token" } ?: "")) }
       }
       line("dettagli", "[[impostazioni:consumi]]")
     }
   }
+
+  private fun formatInlineCost(totals: UsageCostTotals): String = buildList {
+    if (totals.hasDeclared) add("dichiarato ${UsageCostTotals.formatUsd(totals.declaredUsd)}")
+    if (totals.hasEstimated) add("stimato ${UsageCostTotals.formatUsd(totals.estimatedUsd)}")
+    if (totals.unknownCount > 0) {
+      add(if (totals.unknownCount == 1) "1 costo non noto" else "${totals.unknownCount} costi non noti")
+    }
+    if (totals.uncertainCount > 0) {
+      add(if (totals.uncertainCount == 1) "1 da verificare" else "${totals.uncertainCount} da verificare")
+    }
+    if (totals.hasOnlyFree) add("gratuito")
+  }.joinToString(" · ")
 }
 
 /** Le app Pampa: installate o no, e se Aria ci parla gia'. */

@@ -370,6 +370,11 @@ abstract class DataStartupModule {
   @IntoSet
   abstract fun assistFilesCleanup(step: dev.pampa.pampai.core.assistant.assist.files.AssistFileCleanupStartupStep): DataStartupStep
 
+  /** F12.pampai.27a · I conti delle foto rimasti aperti da un processo morto, prima che nasca l'ospite delle altre app. */
+  @Binds
+  @IntoSet
+  abstract fun photoReconciliation(step: dev.pampa.pampai.core.assistant.assist.foto.RiconciliazioneFoto): DataStartupStep
+
   @Binds
   abstract fun marks(implementation: FileDataStartupMarks): DataStartupMarks
 }

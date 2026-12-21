@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.assist.transcribe
 
+import android.util.Log
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistBudgetStatus
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCaller
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCorrectHost
@@ -144,21 +145,26 @@ class PampaiCorrections internal constructor(
         val usage = turn?.usage ?: wire?.usage
         val limits = turn?.rateLimit ?: wire?.rateLimit
         val now = System.currentTimeMillis()
-        db().usageEvents().insert(UsageEventEntity(
-          atMillis = now, provider = id.id, model = model, kind = "CORRECT", callerApp = caller.packageName,
-          promptTokens = usage?.promptTokens, completionTokens = usage?.completionTokens,
-          // Il totale dato a Notes è una spesa. Il listino di un modello gratuito non è un addebito.
-          costUsd = usage?.costUsd?.takeIf { it.isFinite() && it >= 0.0 },
-          durationMillis = (now - start).coerceAtLeast(0), conversationId = null,
-          error = when {
-            turn != null -> null
-            failure != null -> failure
-            wire?.httpStatus == 400 -> "BAD_REQUEST"
-            else -> "INTERRUPTED"
-          },
-          rateLimited = error is AiError.RateLimited, remainingRequests = limits?.remainingRequests,
-          remainingTokens = limits?.remainingTokens,
-        ))
+        try {
+          db().usageEvents().insert(UsageEventEntity(
+            atMillis = now, provider = id.id, model = model, kind = "CORRECT", callerApp = caller.packageName,
+            promptTokens = usage?.promptTokens, completionTokens = usage?.completionTokens,
+            // Il totale dato a Notes è una spesa. Il listino di un modello gratuito non è un addebito.
+            costUsd = usage?.costUsd?.takeIf { it.isFinite() && it >= 0.0 },
+            durationMillis = (now - start).coerceAtLeast(0), conversationId = null,
+            error = when {
+              turn != null -> null
+              failure != null -> failure
+              wire?.httpStatus == 400 -> "BAD_REQUEST"
+              else -> "INTERRUPTED"
+            },
+            rateLimited = error is AiError.RateLimited, remainingRequests = limits?.remainingRequests,
+            remainingTokens = limits?.remainingTokens,
+          ))
+        } catch (e: Exception) {
+          // La correzione arrivata, o il suo errore vero, vale più della riga dei consumi. Solo il tipo, mai un testo.
+          Log.w("Correzioni", "consumo non scritto: ${e.javaClass.simpleName}")
+        }
       }
     }
   }
