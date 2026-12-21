@@ -15,11 +15,12 @@ Nessun dispositivo, nessuna chiave vera, nessun invio di rete reale, nessun push
 
 | Controllo | Esito |
 |---|---|
-| Suite completa su `8543a967`, dagli XML freschi (`f27a-t5-suite-finale5`, `--rerun` dopo ciascuno dei tre task, exit 0, 7m 05s) | `app` 211 (26 file), `core-assistant` 1.861 (202 file, **5 saltate** R39.1/R40 in `OspiteFotoTest`), `feature-assistant` 1.003 (125 file) — **3.075 prove totali, 0 rosse, 0 errori, 5 saltate** |
-| `lintDebug` su `8543a967`, dagli XML freschi (`f27a-t5-lint-finale`, exit 0, 1m 14s) | **0 errori, 0 avvisi nuovi nei file toccati**. Totali identici alla tappa 4: `app` 41 avvisi e 1 suggerimento, `core-assistant` 46 avvisi, `feature-assistant` 39 avvisi e 2 suggerimenti (i 4 segnalati in `PampaiRoot.kt:186,210,538` e `SettingsRoute.kt:247` sono righe preesistenti non toccate) |
-| Invarianti (`git diff --check 6c965942..HEAD`, `engine/`, `core-assistant/schemas/`, `DataStartupWiringTest`, `strictToolExecution`) | Puliti e invariati: 0 file toccati in `engine/`, 0 cambi in `core-assistant/schemas/` (Room resta v18), `DataStartupWiringTest` verde, nessun percorso orchestratore alterato |
+| Suite completa su `ad3fec9b`, dagli XML freschi (`f27a-t5-rev1-suite`, `--rerun` dopo ciascuno dei tre task, exit 0, 5m 41s) | `app` 212 (26 file), `core-assistant` 1.861 (202 file, **5 saltate** R39.1/R40 in `OspiteFotoTest`), `feature-assistant` 1.006 (125 file) — **3.079 prove totali, 0 rosse, 0 errori, 5 saltate** |
+| `lintDebug` su `ad3fec9b`, dagli XML freschi (`f27a-t5-rev1-lint`, exit 0, 3m 03s) | **0 errori, 0 avvisi nuovi nei file toccati**. Totali identici alla tappa 4: `app` 41 avvisi, `core-assistant` 46 avvisi, `feature-assistant` 39 avvisi (i 4 segnalati in `PampaiRoot.kt:186,210,538` e `SettingsRoute.kt:248` sono righe preesistenti non toccate) |
+| Revisione indipendente (2º giro, Gemini 4 Neon `xhigh` su `ad3fec9b`) | **REGGE**: tutti i 6 rilievi e tutte e 6 le prove deboli della 1ª revisione chiusi; 0 bloccanti, 0 importanti, 1 nota minore (`store.fingerprint` da spostare dentro `KeyStoreWriteLock.mutex` in `PhotoEditSettings.kt`, inclusa nella Tappa 6) |
+| Invarianti (`git diff --check 6c965942..ad3fec9b`, `engine/`, `core-assistant/schemas/`, `DataStartupWiringTest`, `strictToolExecution`) | Puliti e invariati: 0 file toccati in `engine/`, 0 cambi in `core-assistant/schemas/` (Room resta v18), `DataStartupWiringTest` verde, nessun percorso orchestratore alterato |
 
-Non fatti: `assembleProva`, `assembleDebug`, `verificaMetodiDexDebug`, prove su telefono o tablet reali, invii veri.
+Non fatti: `assembleProva`, `assembleDebug`, `verificaMetodiDexDebug`, prove su telefono o tablet reali, invii veri (rimandati a Tappa 6 e al collaudo post-R39.1).
 
 ### Commit
 
@@ -32,6 +33,8 @@ Non fatti: `assembleProva`, `assembleDebug`, `verificaMetodiDexDebug`, prove su 
 | `10f4cbfc` | Sezione «Modifica delle foto» in `AssistAppsViewModel` e `AssistAppsRoute` (consensi con avviso revoca live, notifiche `ON_RESUME`, tetto giornaliero in `RegoleFoto`, lista sì H4 foto con «Chiedi di nuovo» singolo) + prove `siH4PersistenteSeparatoDaNotes` e `telefonoTabletETestoGrande` (`PhotoEditAppsAndLayoutTest`) |
 | `076b3fa1` | Pulizia dispatcher/teardown nelle nuove prove UI (`UsageAmountsTest` senza `Dispatchers.setMain` sotto `createAndroidComposeRule`, `ViewModelStore.clear()` prima di `db.close()` in `PhotoEditSettingsTest`) |
 | `8543a967` | Fix della corsa di teardown preesistente in `TakenBackTest` e `EmptyPageTest` (`cancelAndJoin()` su `runtime.scope` prima di `db.close()`) che causava `UncaughtExceptionsBeforeTest` nei test Compose eseguiti sullo stesso worker JVM |
+| `0d1ab0b7` | Primo rapporto della Tappa 5 |
+| `ad3fec9b` | Chiusura dei 6 rilievi della 1ª revisione (`PhotoNotifications` con `RequestMultiplePermissions` + `rememberSaveable` + sollevamento fuori `LazyColumn`; `PhotoEditSettings` 429 azzerato al cambio chiave e senza falso positivo su cooldown 200 OK + tie-breaker `id DESC` in `latestPhotoUsage`; scrittura atomica `setBillingAndPhotoEditModel` su `viewModelScope` + `NonCancellable`; `glass = false` in `AssistAppsRoute`; dedup frase fatturazione in `PhotoEditModels`; no-op chip già attivo) e rafforzamento di tutte e 6 le prove deboli (+4 prove mirate, tutte viste rosse in `f27a-t5-rev1-red3`) |
 
 ### Com'è fatto
 
