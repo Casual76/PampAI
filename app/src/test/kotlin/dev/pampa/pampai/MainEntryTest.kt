@@ -235,4 +235,106 @@ class MainEntryTest {
     reborn.created(MainActivity.entryOf(fromSystem()))
     assertNull("la condivisione riparte da sola", reborn.pending.value?.sharedText)
   }
+
+  private fun shared() = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "testo condiviso finto")
+  private fun voice() = Intent(Intent.ACTION_VIEW).putExtra(MainActivity.EXTRA_VOICE, true).putExtra(MainActivity.EXTRA_NEW, true)
+
+  /** Lo stato come lo ritrova un processo nuovo: stesse chiavi, valori di prima. */
+  private fun afterProcessDeath(state: androidx.lifecycle.SavedStateHandle) =
+    androidx.lifecycle.SavedStateHandle(state.keys().associateWith { "processo precedente" })
+
+  @Test fun replayIsStateOrRecents() {
+    val recents = shared().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+    assertFalse("primo avvio", MainActivity.isReplay(null, shared().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)))
+    assertFalse(MainActivity.isReplay(null, null))
+    assertTrue("stato salvato", MainActivity.isReplay(Bundle(), shared()))
+    assertTrue("dalle recenti, senza stato", MainActivity.isReplay(null, recents))
+  }
+
+  /** Dalle app recenti lo stato salvato può mancare: resta solo il segno sull'intent. */
+  @Test fun recentsWithoutStateDoNotReplay() {
+    listOf(shared(), voice()).forEach { intent ->
+      val task = EntryHolderViewModel(androidx.lifecycle.SavedStateHandle())
+      task.created(MainActivity.entryOf(intent), replayed = true)
+      val entry = task.pending.value!!
+      assertTrue("una chat nuova", entry.newChat)
+      assertFalse(entry.voice)
+      assertNull(entry.sharedText)
+    }
+  }
+
+  /** Android può distruggere solo l'Activity: stesso processo, intent di nuovo intero. */
+  @Test fun destroyedActivityInSameProcessDoesNotReplay() {
+    listOf(shared(), voice()).forEach { intent ->
+      val state = androidx.lifecycle.SavedStateHandle()
+      val first = EntryHolderViewModel(state)
+      first.created(MainActivity.entryOf(Intent(intent)))
+      first.consume(first.pending.value!!.stamp)
+      val back = EntryHolderViewModel(state)
+      back.created(MainActivity.entryOf(Intent(intent)), replayed = true)
+      assertNull("la chat resta quella di prima", back.pending.value)
+    }
+  }
+
+  /** Processo chiuso prima che le pagine usassero la richiesta: la condivisione non si perde, il microfono non si apre. */
+  @Test fun unusedEntryIsServedOnceButNeverTheMicrophone() {
+    val state = androidx.lifecycle.SavedStateHandle()
+    EntryHolderViewModel(state).created(MainActivity.entryOf(shared()))
+    val restarted = afterProcessDeath(state)
+    val reborn = EntryHolderViewModel(restarted)
+    reborn.created(MainActivity.entryOf(shared()), replayed = true)
+    assertEquals("testo condiviso finto", reborn.pending.value?.sharedText)
+    reborn.consume(reborn.pending.value!!.stamp)
+    val third = EntryHolderViewModel(afterProcessDeath(restarted))
+    third.created(MainActivity.entryOf(shared()), replayed = true)
+    assertNull("una volta sola", third.pending.value?.sharedText)
+
+    val spoken = androidx.lifecycle.SavedStateHandle()
+    EntryHolderViewModel(spoken).created(MainActivity.entryOf(voice()))
+    val later = EntryHolderViewModel(afterProcessDeath(spoken))
+    later.created(MainActivity.entryOf(voice()), replayed = true)
+    assertFalse(later.pending.value!!.voice)
+  }
+
+  /** Avviso toccato con l'app chiusa dal sistema: prima l'intent vecchio, poi quello nuovo, che vince. */
+  @Test fun newIntentAfterRestartWins() {
+    val state = androidx.lifecycle.SavedStateHandle()
+    val first = EntryHolderViewModel(state)
+    first.created(MainActivity.entryOf(voice()))
+    first.consume(first.pending.value!!.stamp)
+    val reborn = EntryHolderViewModel(afterProcessDeath(state))
+    reborn.created(MainActivity.entryOf(voice()), replayed = true)
+    reborn.accept(MainActivity.entryOf(Intent(Intent.ACTION_MAIN).putExtra(
+      dev.pampa.pampai.core.assistant.service.AssistantNotifications.EXTRA_CONVERSATION, 34L)))
+    assertEquals(34L, reborn.pending.value?.conversationId)
+    reborn.consume(reborn.pending.value!!.stamp)
+    reborn.accept(MainActivity.entryOf(voice()))
+    assertTrue("una scorciatoia nuova apre il microfono", reborn.pending.value!!.voice)
+  }
+
+  /** Un intent nuovo arrivato dopo e mai usato non fa ripartire, al giro dopo, quello vecchio già servito. */
+  @Test fun unusedNewIntentDoesNotReviveTheOldOne() {
+    val state = androidx.lifecycle.SavedStateHandle()
+    val first = EntryHolderViewModel(state)
+    first.created(MainActivity.entryOf(shared()))
+    first.accept(MainActivity.entryOf(Intent().putExtra(MainActivity.EXTRA_NEW, true)))
+    val reborn = EntryHolderViewModel(afterProcessDeath(state))
+    reborn.created(MainActivity.entryOf(shared()), replayed = true)
+    assertNull(reborn.pending.value?.sharedText)
+  }
+
+  /** Il biglietto del passaggio è già speso: riaprendo dalle recenti si parte da una chat nuova, non dalla home o da quella chat. */
+  @Test fun replayedGateIntentStartsNewChat() {
+    val intent = gateIntent("chat-weather-44", "dev.pampa.fluidweather")
+    val state = androidx.lifecycle.SavedStateHandle()
+    val first = EntryHolderViewModel(state)
+    first.created(MainActivity.entryOf(Intent(intent)))
+    assertEquals("chat-weather-44", first.pending.value?.assistChatId)
+    first.consume(first.pending.value!!.stamp)
+    val reborn = EntryHolderViewModel(afterProcessDeath(state))
+    reborn.created(MainActivity.entryOf(Intent(intent)), replayed = true)
+    assertNull(reborn.pending.value!!.assistChatId)
+    assertFalse(reborn.pending.value!!.home)
+    assertTrue(reborn.pending.value!!.newChat)
+  }
 }
