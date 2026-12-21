@@ -80,7 +80,7 @@ class FusoOrarioTool : AiTool<PampaiToolContext> {
     val nowHere = ZonedDateTime.ofInstant(java.time.Instant.ofEpochMilli(ctx.now()), ctx.zone)
     val nowThere = nowHere.withZoneSameInstant(zone)
     val offset = (nowThere.offset.totalSeconds - nowHere.offset.totalSeconds) / 3600.0
-    val time = Dates.parseTime(args.str("ora"))
+    val time = args.str("ora")?.let { Dates.parseTime(it) ?: return ToolOutput.error("ora non capita: usa \"18:30\"") }
     val fromThere = (args["da_li"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
     return ToolText.output {
       line("luogo", "$place (${zone.id})")

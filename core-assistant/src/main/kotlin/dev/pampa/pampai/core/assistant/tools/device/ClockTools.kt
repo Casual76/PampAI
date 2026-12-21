@@ -163,7 +163,7 @@ class SvegliaDisattivaTool : AiTool<PampaiToolContext> {
   override val needsConfirmation = true
 
   override suspend fun describe(args: JsonObject, ctx: PampaiToolContext): ConfirmationText? {
-    val time = Dates.parseTime(args.str("ora"))
+    val time = args.str("ora")?.let { Dates.parseTime(it) ?: return null }
     val label = args.str("etichetta")
     return ConfirmationText(
       when {
@@ -177,9 +177,9 @@ class SvegliaDisattivaTool : AiTool<PampaiToolContext> {
   }
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
+    val time = args.str("ora")?.let { Dates.parseTime(it) ?: return ToolOutput.error("ora non capita: usa \"7\", \"6:30\", \"6 e mezza\"") }
     val confirmation = describe(args, ctx)!!
     ctx.confirm(name, confirmation.title, confirmation.detail)?.let { return it }
-    val time = Dates.parseTime(args.str("ora"))
     val label = args.str("etichetta")
     val intent = Intent(AlarmClock.ACTION_DISMISS_ALARM).putExtra(AlarmClock.EXTRA_SKIP_UI, true)
     when {
