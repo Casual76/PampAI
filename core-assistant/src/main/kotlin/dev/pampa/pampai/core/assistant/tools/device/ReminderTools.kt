@@ -89,7 +89,8 @@ class PromemoriaEliminaTool : AiTool<PampaiToolContext> {
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     val target = find(args, ctx) ?: return ToolOutput.error("promemoria non trovato: chiedi promemoria_elenco per gli id")
     val confirmation = describe(args, ctx)!!
-    ctx.confirm(name, confirmation.title, confirmation.detail)?.let { return it }
+    // I promemoria di PampAI restano permessi anche con "Azioni di Aria" spento: qui serve solo il si'.
+    ctx.confirmSafety(name, confirmation.title, confirmation.detail)?.let { return it }
     ctx.reminders.remove(target.id)
     return ToolText.output { line("fatto", "promemoria \"${target.text}\" cancellato") }
   }

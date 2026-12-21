@@ -171,6 +171,7 @@ class ChiamaTool : AiTool<PampaiToolContext> {
   }
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
+    ctx.requireActions()?.let { return it }
     if (args.str("contatto") != null) Device.permission(ctx, "leggere i contatti", Manifest.permission.READ_CONTACTS)?.let { return it }
     val (number, whoOrError) = Contacts.resolveNumber(ctx, args.str("contatto"), args.str("numero"))
     number ?: return ToolOutput.error(whoOrError ?: "numero non trovato")
@@ -198,6 +199,7 @@ class MessaggioPreparaTool : AiTool<PampaiToolContext> {
   override val isAction = true
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
+    ctx.requireActions()?.let { return it }
     if (args.str("contatto") != null) Device.permission(ctx, "leggere i contatti", Manifest.permission.READ_CONTACTS)?.let { return it }
     val text = args.str("testo") ?: return ToolOutput.error("manca il testo")
     val channel = args.str("canale") ?: "sms"
@@ -234,6 +236,7 @@ class EmailPreparaTool : AiTool<PampaiToolContext> {
   override val isAction = true
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
+    ctx.requireActions()?.let { return it }
     val text = args.str("testo") ?: return ToolOutput.error("manca il testo")
     var to = args.str("a")
     if (to != null && !to.contains("@")) {
@@ -257,6 +260,7 @@ class CondividiTool : AiTool<PampaiToolContext> {
   override val isAction = true
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
+    ctx.requireActions()?.let { return it }
     val text = args.str("testo") ?: return ToolOutput.error("manca il testo")
     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
     args.str("titolo")?.let { send.putExtra(Intent.EXTRA_SUBJECT, it) }

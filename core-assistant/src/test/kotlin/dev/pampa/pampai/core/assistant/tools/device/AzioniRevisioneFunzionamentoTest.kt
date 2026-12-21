@@ -192,7 +192,7 @@ class AzioniRevisioneFunzionamentoTest {
     assertTrue("promemoria chiesto per il 23 dicembre, messo: $at", at?.toLocalDate() == java.time.LocalDate.of(2026, 12, 23))
   }
 
-  /** L · «Azioni di Aria» spento: niente deve partire sul telefono ne' nelle altre app. */
+  /** L · «Azioni di Aria» spento: niente parte nelle altre app. I promemoria di PampAI restano permessi (scelta di Alessio). */
   @Test fun actionsSwitchOffStopsActions() = runBlocking {
     val reminders = mockk<dev.pampa.pampai.core.assistant.reminders.ReminderRepository>(relaxed = true)
     var added = 0
@@ -215,6 +215,6 @@ class AzioniRevisioneFunzionamentoTest {
     if (added > 0) done += "promemoria creato"
     MessaggioPreparaTool().run(buildJsonObject { put("contatto", "Prova Finta"); put("testo", "arrivo"); put("canale", "whatsapp") }, ctx)
     shadowOf(app).nextStartedActivity?.let { done += "WhatsApp aperta su ${it.data}" }
-    assertEquals("partite con le azioni spente", emptyList<String>(), done)
+    assertEquals("partite con le azioni spente", listOf("promemoria creato"), done)
   }
 }

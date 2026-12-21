@@ -201,6 +201,7 @@ class SvegliaPosticipaTool : AiTool<PampaiToolContext> {
   override val isAction = true
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
+    ctx.requireActions()?.let { return it }
     val minutes = args.int("minuti") ?: 10
     val intent = Intent(AlarmClock.ACTION_SNOOZE_ALARM).putExtra(AlarmClock.EXTRA_ALARM_SNOOZE_DURATION, minutes).putExtra(AlarmClock.EXTRA_SKIP_UI, true)
     if (!Device.launch(ctx, intent)) return ToolOutput.error("l'app Orologio non accetta il posticipo da fuori")

@@ -195,6 +195,7 @@ class EventoCreaTool : AiTool<PampaiToolContext> {
   }
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
+    ctx.requireActions()?.let { return it }
     Device.permission(ctx, "scrivere nel calendario", Manifest.permission.WRITE_CALENDAR, Manifest.permission.READ_CALENDAR)?.let { return it }
     val title = args.str("titolo") ?: return ToolOutput.error("manca il titolo")
     val (start, end, allDay) = when (val plan = plan(args, ctx)) {
@@ -388,6 +389,7 @@ class EventoModificaTool : AiTool<PampaiToolContext> {
   override suspend fun describe(args: JsonObject, ctx: PampaiToolContext): ConfirmationText? = (plan(args, ctx) as? Plan.Ready)?.confirmation
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
+    ctx.requireActions()?.let { return it }
     Device.permission(ctx, "scrivere nel calendario", Manifest.permission.WRITE_CALENDAR, Manifest.permission.READ_CALENDAR)?.let { return it }
     val plan = when (val plan = plan(args, ctx)) {
       is Plan.Refused -> return ToolOutput.error(plan.why)
@@ -440,6 +442,7 @@ class EventoEliminaTool : AiTool<PampaiToolContext> {
   override suspend fun describe(args: JsonObject, ctx: PampaiToolContext): ConfirmationText? = confirmation(CalendarSeries.target(args, ctx), ctx)
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
+    ctx.requireActions()?.let { return it }
     Device.permission(ctx, "scrivere nel calendario", Manifest.permission.WRITE_CALENDAR, Manifest.permission.READ_CALENDAR)?.let { return it }
     val target = CalendarSeries.target(args, ctx)
     if (target is CalendarTarget.Refused) return ToolOutput.error(target.why)
