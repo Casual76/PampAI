@@ -183,3 +183,109 @@ Nessuno. `engine/` resta intatto su `d5aacc8d`.
 
 - Coda `gradle-slots` libera (Posto 1 e Posto 2 liberi, coda vuota).
 - Nessun dispositivo o emulatore acquisito; nessun PNG/dump temporaneo nel repository; nessun push effettuato.
+
+---
+
+## Tappa 3 (`:feature-assistant` + verifica finale 3 moduli) — Striscia «Oggi» in `ChatEmptyPage`, Impostazioni «Oggi» e ritocchi Tappa 2
+
+### 1. Commit
+
+| Commit | Contenuto |
+|--------|-----------|
+| `9176ed4a` | `feat(F12.7b): striscia Oggi in ChatEmptyPage, interruttori Impostazioni e ritocchi Tappa 2` |
+| *(commit del presente aggiornamento)* | `docs(F12.7b): aggiungi report Tappa 3 e verifica finale in F7b-report.md` |
+
+### 2. File creati e modificati
+
+**Nuovi (produzione, `:feature-assistant`):**
+- `feature-assistant/src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/TodayStrip.kt` — striscia adattiva «Oggi» (`TODAY_STRIP_TAG = "today-strip"`, `todayTileTag(section) = "today-tile-$section"`): intestazione `FluidSectionHeader("Oggi")` (`semantics { heading() }`), impilamento verticale a `fontScale >= 1.5f`, griglia a 2 colonne su schermi larghi (`>= 540.dp`, 2–4 tessere) e fila orizzontale scorrevole su telefono (~`224.dp`), `FluidCard(glass = true, onClick = ..., animateContent = !reducedMotion, animatePress = !reducedMotion)` senza `contentDescription` esterna né sui glifi/`FluidLiveDot` interni e con `CustomAccessibilityAction("Chiedi ad Aria: ${tile.openPrompt}")`; rese compatte dedicate per `WeatherNow`, `BusDepartures` (con `FluidStatusBadge(dep.line, color)` WCAG-safe e `FluidLiveDot(contentDescription = null)` + `"In tempo reale"`), `CalendarDay` e `SchoolAgenda`, più ripiego pulito `SmartCardBody(..., compact = true)`.
+
+**Modificati (produzione, `:feature-assistant`):**
+- `feature-assistant/src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/ChatViewModel.kt` — iniezione pigra `todayBriefing: dagger.Lazy<TodayBriefing>? = null` nel costruttore Hilt (e costruttore interno di test), esposizione `today: StateFlow<TodaySnapshot>` e `todaySections: StateFlow<Set<String>>`, metodo `refreshToday(locked, temporary, force)` con contatore generazionale `AtomicLong`, cancellazione del `Job` in volo, guardia sia sui parametri sia su `temporaryNext.value || state.value.conversation?.temporary == true` (0 chiamate su `locked || temporary`, nessuna corsa stale), e azzeramento immediato in `newTemporaryConversation()`.
+- `feature-assistant/src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/ChatRoute.kt` — integrazione in `ChatEmptyPage`: raccolta `today`/`todaySections`, `LaunchedEffect(locked, state.temporary, todaySections, domains, state.conversation?.id, resumeTick)` con refresh su `ON_RESUME` successivi al primo montaggio, `showToday = state.conversation == null && !state.temporary && !locked && today.tiles.isNotEmpty()`, `EmptyGreeting(hasRecent = showRecent || showToday)` così la striscia resta sempre sopra il bordo anche senza chat recenti, e `TodayStrip` tra `EmptyGreeting` e `notice`/`RecentChats`.
+- `feature-assistant/src/main/kotlin/dev/pampa/pampai/feature/assistant/settings/AssistantSettingsViewModel.kt` — `todayLock = Mutex()` e `setTodaySection(section, enabled): Job` serializzato su `PampaiSettingsStore` (ignora sezioni fuori da `TODAY_SECTIONS`).
+- `feature-assistant/src/main/kotlin/dev/pampa/pampai/feature/assistant/settings/AssistantSettingsItems.kt` — aggiunta in `SettingsPage.ACTIONS` (dopo `aria-actions-note`) di `today-settings-header` («Schermata iniziale · Oggi»), `today-settings` (`TodaySettingsGroup` in `FluidListGroup(glass = true)` con 4 `FluidToggleRow` nell'ordine `TODAY_SECTIONS`, tag `today-toggle-<section>`) e `today-settings-note` (`TODAY_SETTINGS_FOOTNOTE`).
+- `feature-assistant/src/main/kotlin/dev/pampa/pampai/feature/assistant/settings/SettingsDirectory.kt` — aggiunta `TODAY_SETTINGS_WORDS` (`"oggi schermata iniziale meteo trasporti calendario scuola home riepilogo"`) alla voce `"azioni"` e aggiornamento conciso del sommario.
+- `feature-assistant/src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/cards/DeviceAndMediaSmartCards.kt` — ritocco Tappa 2: in `FileConvertedCardBody` rimossa `sizeText` dal sottotitolo (resta solo nel `FluidStatusBadge`, `operationId` nel sottotitolo) così TalkBack legge la dimensione una sola volta.
+- `feature-assistant/src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/cards/SmartCardView.kt` — ritocco Tappa 2: in `formatTimerEndBadge`, quando `endZdt.year != nowZdt.year` e lo scarto supera 180 giorni, usa `"d MMM yyyy"` mantenendo `"d MMM"` a cavallo del 31 dic / 1 gen.
+
+**Nuovi e aggiornati (prove, `:feature-assistant`):**
+- `feature-assistant/src/test/kotlin/dev/pampa/pampai/feature/assistant/chat/TodayStripTest.kt` (7 test) — default (`meteo`+`trasporti`, mai `calendario`/`scuola`), `TodaySettingsGroup` + persistenza reale `PampaiSettingsStore` + ricerca `SettingsDirectory`, `locked = true` e `temporary = true` via UI `ChatEmptyPage` con 0 chiamate e blocco corse in volo (`NonCancellable`), tocco + TalkBack fuso (`useUnmergedTree = false`) + `CustomAccessibilityAction`, scala 200% + movimento ridotto + `EmptyGreeting` visibile senza chat recenti, tablet `w840dp` e 0 dipendenze/chiamate `AiOrchestrator`/`ProviderFactory`.
+- `feature-assistant/src/test/kotlin/dev/pampa/pampai/feature/assistant/chat/ChatVmFixture.kt` — parametri opzionali retrocompatibili `todayBriefing`, `registryHolder`, `pampaiStoreOverride`.
+- `feature-assistant/src/test/kotlin/dev/pampa/pampai/feature/assistant/chat/cards/SmartCardsUiTest.kt` — ritocco Tappa 2: `"Fine alle"` → `"Fine"` (zero fragilità 23:50–23:59), asserzioni deterministiche su `formatTimerEndBadge` (stesso giorno, mezzanotte, Capodanno, anno precedente >180 giorni) e verifica unicità dimensione TalkBack su `FileConverted`.
+
+### 3. Percorso TDD e verifiche finali complete su `9176ed4a`
+
+1. **Baseline rossa TDD (`f12-7b-t3-red2`, exit 1, 160 s):** su stub iniziali **21 test eseguiti, 9 falliti** — **7/7** `TodayStripTest` falliti + **2/2** nuove asserzioni `SmartCardsUiTest` (`over180DaysPrevYear` e unicità dimensione `FileConverted`) fallite.
+2. **Passaggio a verde mirato (`f12-7b-t3-green2`, exit 0, 53 s) e pre-commit (`f12-7b-t3-precommit2`, exit 0, 136 s):** **21/21 PASS** (`TodayStripTest` 7/7 + `SmartCardsUiTest` 14/14). Durante il rafforzamento del test `temporary = true` via UI `ChatEmptyPage` (`f12-7b-t3-precommit`), è emersa e chiusa subito una corsa reale sul fotogramma 0 prima della prima emissione di `ChatViewModel.state` (`refreshToday` ora controlla anche `temporaryNext.value` e `state.value.conversation?.temporary`).
+3. **Suite completa sui 3 moduli (`--rerun` su ciascun task, XML freschi):**
+
+| Verifica | Lotto `gradle-slots` | Esito XML / Report |
+|---|---|---|
+| `:app:testDebugUnitTest --rerun` | `f12-7b-t3-full-tests` | **PASS** — **25 suite XML, 202 test, 0 fallimenti, 0 errori, 0 saltati** |
+| — di cui `DataStartupWiringTest` | `f12-7b-t3-full-tests` | **9/9** (0 fallimenti, 0 errori, 0 saltati) |
+| `:core-assistant:testDebugUnitTest --rerun` | `f12-7b-t3-full-tests` | **PASS** — **196 suite XML, 1.752 test, 0 fallimenti, 0 errori, 0 saltati** |
+| — di cui `PromptTokenBudgetTest` / `StrictToolExecutionTest` | `f12-7b-t3-full-tests` | **2/2** e **5/5** (0 fallimenti, 0 errori, 0 saltati) |
+| — di cui `SmartCardCatalogTest` / `LocalToolCardsTest` / `TodayBriefingTest` | `f12-7b-t3-full-tests` | **6/6**, **9/9**, **10/10** |
+| `:feature-assistant:testDebugUnitTest --rerun` | `f12-7b-t3-full-tests` | **PASS** — **124 suite XML, 1.017 test, 0 fallimenti, 0 errori, 0 saltati** |
+| — di cui `TodayStripTest` / `SmartCardsUiTest` / `EmptyPageTest` | `f12-7b-t3-full-tests` | **7/7**, **14/14**, **73/73** |
+| — di cui `AnswerOrderTest` / `FollowUpSettingsTest` / `SettingsHubTest` | `f12-7b-t3-full-tests` | **6/6**, **3/3**, **6/6** |
+| **Totale 3 moduli** | `f12-7b-t3-full-tests` (377 s) | **PASS** — **345 suite XML, 2.971 test, 0 fallimenti, 0 errori, 0 saltati** |
+
+4. **Lint completo sui 3 moduli (`f12-7b-t3-full-lint`, exit 0, 48 s):**
+
+| Modulo | Errori | Avvisi totali (preesistenti) | Avvisi nuovi sui file di `.7b` |
+|---|---:|---:|---:|
+| `:app:lintDebug` | **0** | 41 (+ 1 hint) | **0** |
+| `:core-assistant:lintDebug` | **0** | 46 | **0** |
+| `:feature-assistant:lintDebug` | **0** | 39 (+ 2 hint) | **0** |
+
+5. **APK `debug` + `prova` (R8 + `lintVitalProva`) e verifica metodi DEX (`f12-7b-t3-apk-dex`, exit 0, 438 s):**
+
+| Artefatto / Verifica | Risultato |
+|---|---|
+| `D:\pampai-build\f12-7b\app\outputs\apk\debug\app-debug.apk` | **187.944.621 byte** · SHA-256 `A17EA0DE167B6123038227B9905BD19EDE6106180C327D2EB85230B1209BD015` |
+| `D:\pampai-build\f12-7b\app\outputs\apk\prova\app-prova.apk` | **66.016.378 byte** · SHA-256 `32DEAA584765AD9882007A34F803B8484CD7BC216B6A169BED1CADA84D7DE3B6` · `jarsigner -verify`: **`jar verified.`** · `lintVitalProva`: **PASS** |
+| `verificaMetodiDexDebug` (`debug.txt`) | Metodo più grande totale: **28.949** unità (`FPREngine.<clinit>`, soglia **60.000**); più grande `dev.pampa.*`: **11.529** unità (`PampaiDatabase_Impl.onValidateSchema`, soglia **20.000**) |
+| `verificaMetodiDexProva` (`prova.txt`) | Metodo più grande totale: **11.580** unità (`AiOrchestrator.askInternal`, soglia **60.000**); più grande `dev.pampa.*`: **6.334** unità (`ResearchRunner.runTranche`, soglia **20.000**) |
+
+### 4. Fallimenti incontrati e correzioni
+
+- **`f12-7b-t3-red` (exit 1, 12 s):** lanciato con CWD fuori dal worktree (`C:\VibeCoded Projects\PampAI`) → `this and base files have different roots`. Rilanciato dal worktree `D:\t3-worktrees\pampai\f12-7b` in `f12-7b-t3-red2`.
+- **`f12-7b-t3-green` (exit 1, 151 s):** 106/108 verdi; due dettagli nei nuovi test: (1) `2_097_152L` formattato decimale SI è `2,1 MB` (`formatByteSize`), corretto il matcher in `SmartCardsUiTest`; (2) al 200% dentro `verticalScroll` su `h860dp` le tessere fuori viewport avevano `boundsInRoot` ritagliato a zero, verificato ora con coordinate non ritagliate (`positionInRoot`/`size`) + `performScrollTo()` in `TodayStripTest`.
+- **`f12-7b-t3-precommit` (exit 1, 135 s):** estendendo `TodayStripTest` al montaggio UI di `ChatEmptyPage` con `temporary = true`, è emerso che al frame 0 `ChatViewModel.state` emette `ChatUiState(temporary = false)` prima di riflettere `temporaryNext.value = true`. Chiuso in `ChatViewModel.refreshToday` controllando `temporary || temporaryNext.value || state.value.conversation?.temporary == true` + azzeramento in `newTemporaryConversation()`; subito verde in `f12-7b-t3-precommit2`.
+
+### 5. Scostamenti motivati
+
+- **Soglia griglia tablet in `TodayStrip.kt` (`maxWidth >= 540.dp`):** `ChatRoute` racchiude il corpo in `PampaiReadingWidth = 600.dp` con `horizontalPadding = 24.dp`, quindi su tablet `w840dp` la larghezza interna disponibile è ~`552.dp`–`600.dp`. La soglia `540.dp` garantisce la griglia pulita a 2 colonne sia dentro `FluidScreen` sia a schermo intero, lasciando la fila orizzontale scorrevole (`224.dp`) su tutti i telefoni (`<= 420.dp`).
+- **Refresh su `ON_RESUME` successivi al primo montaggio in `ChatEmptyPage`:** un `resumeTick` incrementato dal secondo `ON_RESUME` consente di recepire subito un permesso Calendario appena concesso o un cambio di consenso ClasseViva al ritorno dalle Impostazioni di sistema, senza mai duplicare la lettura al primo montaggio (e con cache 5 min in `TodayBriefing` a costo zero se nulla è cambiato).
+
+### 6. Difetti dell'engine trovati
+
+Nessuno. `engine/` resta intatto su `d5aacc8d`.
+
+### 7. Dove attaccare per primi in revisione (Tappa 3)
+
+1. **`ChatViewModel.refreshToday` e `newTemporaryConversation` (`ChatViewModel.kt:380-425, 1851-1855`):** verificare la protezione contro le corse (`todayGeneration` + cancellazione `todayJob`), il controllo `temporary || temporaryNext.value || state.value.conversation?.temporary == true` sul frame 0 e l'iniezione pigra `dagger.Lazy<TodayBriefing>? = null`.
+2. **`ChatEmptyPage` (`ChatRoute.kt:880-924`):** verificare `showToday`, il passaggio `hasRecent = showRecent || showToday` a `EmptyGreeting`, la chiave di `LaunchedEffect` e il comportamento di `resumedOnce`/`resumeTick` su `ON_RESUME`.
+3. **`TodayStrip.kt`:** verificare conformità Fluid Engine (solo `glass = true` su `FluidCard` esterna, zero `RoundedCornerShape`/`fontSize` manuali, `FluidStatusBadge(dep.line, color)` WCAG-safe, `LocalFluidMotionPolicy`), TalkBack fuso senza `contentDescription` oscuranti e layout a 200% / tablet / telefono stretto.
+4. **Impostazioni «Oggi» (`AssistantSettingsViewModel.kt`, `AssistantSettingsItems.kt`, `SettingsDirectory.kt`):** verificare serializzazione `todayLock = Mutex()`, filtro `section in TODAY_SECTIONS`, ordine/testi/tag delle 4 `FluidToggleRow` e copertura ricerca `TODAY_SETTINGS_WORDS`.
+5. **Ritocchi Tappa 2 (`DeviceAndMediaSmartCards.kt`, `SmartCardView.kt`, `SmartCardsUiTest.kt`):** verificare assenza di ripetizione `sizeText` in `FileConvertedCardBody` e soglia `> 180` giorni su anno diverso in `formatTimerEndBadge`.
+
+---
+
+## Riepilogo finale del ramo `f12/7b-schede-oggi`
+
+- **Base:** `dabab407` → **Ultimo commit di codice:** `9176ed4a` (10 commit totali di produzione/docs prima del presente aggiornamento).
+- **Invarianti verificati dopo l'ultimo commit di codice (`9176ed4a`):**
+  - `git diff --check dabab407..HEAD`: **exit 0** (0 problemi);
+  - `engine/`: **0 file modificati**, HEAD **`d5aacc8d`** pulita;
+  - `core-assistant/schemas/`: **0 file modificati** (Room ferma a **v17**);
+  - Manifest `:app`: **0 file manifest toccati**, **0 nuovi permessi** Android (25 permessi invariati in `debug` e `prova`);
+  - File `.27a` e `SettingsRoute.kt`: **0 file toccati**;
+  - `:core-assistant`: **0 dipendenze Compose/UI**; `strictToolExecution = true` invariato; 0 testi nuovi nel prompt;
+  - `DataStartupWiringTest`: **9/9 PASS**; `PromptTokenBudgetTest`: **2/2 PASS**; `StrictToolExecutionTest`: **5/5 PASS**;
+  - Suite completa 3 moduli (`--rerun`): **345 XML, 2.971 test, 0 fallimenti, 0 errori, 0 saltati**;
+  - Lint 3 moduli + `lintVitalProva`: **0 errori, 0 avvisi nuovi**;
+  - APK `debug` + `prova` (R8) + `verificaMetodiDex*`: **tutti verdi** ben sotto le soglie;
+  - **Risorse restituite:** Posto 1 e Posto 2 di `gradle-slots` liberi, coda vuota, nessun dispositivo toccato, nessun push effettuato.
