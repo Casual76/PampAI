@@ -125,6 +125,8 @@ class AzioniRevisioneFunzionamentoTest {
     calendar = Calendar()
     ShadowContentResolver.registerProviderInternal(CalendarContract.AUTHORITY, calendar)
     ShadowContentResolver.registerProviderInternal(ContactsContract.AUTHORITY, PhoneBook())
+    // Il telefono di chi scrive ha una SIM italiana.
+    shadowOf(app.getSystemService(android.telephony.TelephonyManager::class.java)).setSimCountryIso("it")
   }
 
   /** D · «Togli la lezione di domani»: una lezione che si ripete ogni settimana. */
