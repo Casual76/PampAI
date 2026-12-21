@@ -91,7 +91,9 @@ object SmartCardSelector {
     val directMatches = sources.apps.filter { it.toolName == receipt.toolName }
     val exact = directMatches.firstOrNull { rawCard.open != null && it.uri == rawCard.open } ?: directMatches.firstOrNull()
     if (exact != null) {
-      fromSystem(exact.system)?.let { return it }
+      if (exact.system != null) {
+        return fromSystem(exact.system) ?: VerifiedApp(null, null, null)
+      }
       val pkg = exact.appPackage?.takeIf(SafeSourceUri::isPackageName)
       if (pkg != null) {
         return VerifiedApp(pkg, AnswerSources.clean(exact.appLabel, AnswerSources.MAX_LABEL) ?: pkg, null)
@@ -101,20 +103,20 @@ object SmartCardSelector {
     // 2. Fonti di sistema fisse (Calendario, Orologio, Fluidify), come in AnswerSources.appSourcesOf.
     systemFromReceipt(receipt)?.let { return it }
 
-    // 3. App del ponte gia' deduplicata in AnswerSourceCollector sotto un altro tool della stessa app.
+    // 3. App del ponte gia' deduplicata in AnswerSourceCollector sotto un altro tool della stessa app:
+    //    solo corrispondenza verificata su operation.source oppure su URI open univoco.
     val bridgeApps = sources.apps.filter { it.system == null && SafeSourceUri.isPackageName(it.appPackage) }
-    rawCard.open?.let { open ->
-      bridgeApps.firstOrNull { it.uri == open }?.let { matched ->
-        val pkg = matched.appPackage!!
-        return VerifiedApp(pkg, AnswerSources.clean(matched.appLabel, AnswerSources.MAX_LABEL) ?: pkg, null)
+    val opSource = receipt.result.operation?.source?.takeIf(SafeSourceUri::isPackageName)
+    if (opSource != null) {
+      bridgeApps.firstOrNull { it.appPackage == opSource }?.let { matched ->
+        return VerifiedApp(opSource, AnswerSources.clean(matched.appLabel, AnswerSources.MAX_LABEL) ?: opSource, null)
       }
     }
-    if ('_' in receipt.toolName) {
-      val prefix = receipt.toolName.substringBefore('_')
-      val byDomain = bridgeApps.filter { '_' in it.toolName && it.toolName.substringBefore('_') == prefix }
-      val uniquePkg = byDomain.mapNotNull { it.appPackage }.distinct().singleOrNull()
+    rawCard.open?.let { open ->
+      val matchingByUri = bridgeApps.filter { it.uri == open }
+      val uniquePkg = matchingByUri.mapNotNull { it.appPackage }.distinct().singleOrNull()
       if (uniquePkg != null) {
-        val label = byDomain.firstOrNull { it.appPackage == uniquePkg }?.appLabel
+        val label = matchingByUri.firstOrNull { it.appPackage == uniquePkg }?.appLabel
         return VerifiedApp(uniquePkg, AnswerSources.clean(label, AnswerSources.MAX_LABEL) ?: uniquePkg, null)
       }
     }

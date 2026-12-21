@@ -294,31 +294,42 @@ class EventoEliminaTool : AiTool<PampaiToolContext> {
 
 fun calendarTools(): List<AiTool<PampaiToolContext>> = listOf(EventiCalendarioTool(), EventoCreaTool(), EventoModificaTool(), EventoEliminaTool())
 
-/** F12.pampai.7b · Scheda `calendar/day` v1 validata (fino a 12 eventi). */
-internal fun buildCalendarDayCard(date: LocalDate, events: List<CalendarEvent>, zone: ZoneId): ToolCard? = ToolCard(
-  domain = "calendar",
-  view = "day",
-  version = 1,
-  fields = buildJsonObject {
-    put("date", date.toString())
-    put("events", buildJsonArray {
-      events.take(12).forEach { e ->
-        add(buildJsonObject {
-          put("title", AnswerSources.clean(e.title, 160) ?: "(senza titolo)")
-          if (!e.allDay) {
-            val begin = Instant.ofEpochMilli(e.begin).atZone(zone)
-            put("time", "%02d:%02d".format(Locale.ROOT, begin.hour, begin.minute))
-            if (e.end > e.begin) {
-              val end = Instant.ofEpochMilli(e.end).atZone(zone)
-              put("endTime", "%02d:%02d".format(Locale.ROOT, end.hour, end.minute))
+/** F12.pampai.7b · Scheda `calendar/day` v1 validata (fino a 12 eventi, con `allDay` filtrati in UTC sul giorno). */
+internal fun buildCalendarDayCard(date: LocalDate, events: List<CalendarEvent>, zone: ZoneId): ToolCard? {
+  val forDay = events.filter { e ->
+    if (!e.allDay) {
+      true
+    } else {
+      val startDay = Instant.ofEpochMilli(e.begin).atZone(ZoneOffset.UTC).toLocalDate()
+      val endDay = Instant.ofEpochMilli((e.end - 1L).coerceAtLeast(e.begin)).atZone(ZoneOffset.UTC).toLocalDate()
+      date in startDay..endDay
+    }
+  }
+  return ToolCard(
+    domain = "calendar",
+    view = "day",
+    version = 1,
+    fields = buildJsonObject {
+      put("date", date.toString())
+      put("events", buildJsonArray {
+        forDay.take(12).forEach { e ->
+          add(buildJsonObject {
+            put("title", AnswerSources.clean(e.title, 160) ?: "(senza titolo)")
+            if (!e.allDay) {
+              val begin = Instant.ofEpochMilli(e.begin).atZone(zone)
+              put("time", "%02d:%02d".format(Locale.ROOT, begin.hour, begin.minute))
+              if (e.end > e.begin) {
+                val end = Instant.ofEpochMilli(e.end).atZone(zone)
+                put("endTime", "%02d:%02d".format(Locale.ROOT, end.hour, end.minute))
+              }
             }
-          }
-          AnswerSources.clean(e.location, 160)?.let { put("place", it) }
-        })
-      }
-    })
-  },
-).validated()
+            AnswerSources.clean(e.location, 160)?.let { put("place", it) }
+          })
+        }
+      })
+    },
+  ).validated()
+}
 
 /** F12.pampai.7b · Scheda `calendar/event` v1 validata per un singolo evento. */
 internal fun buildCalendarEventCard(event: CalendarEvent, zone: ZoneId): ToolCard? {

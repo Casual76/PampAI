@@ -61,6 +61,7 @@ data class ResearchTask(val intent: ResearchIntent, val reads: List<ResearchRead
     }
     throw ResearchUnavailable("TRANCHE_LIMIT")
   }
+  internal suspend fun policyEpoch(): Long = profile.foundation.policyEpoch()
   suspend fun profileBlock(query: ProfileQuery?): String = query?.let { q -> profile.promptBlock(q, authorizedReads()) } ?: ""
   suspend fun captureTurn(question: String, query: ProfileQuery?, includeProfile: Boolean): TurnPrivacy {
     val planned = ResearchQuestionPlanner.profileQuery(question)

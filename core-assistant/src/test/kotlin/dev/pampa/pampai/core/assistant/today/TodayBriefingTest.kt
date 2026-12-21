@@ -51,9 +51,13 @@ import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.core.assistant.tools.device.CalendarEvent
 import dev.pampa.pampai.core.assistant.variant.PampaiVariant
+import dev.pampa.pampai.core.assistant.research.TurnPrivacyInvalidated
 import io.mockk.coEvery
 import io.mockk.mockk
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -65,13 +69,17 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import java.util.UUID
 
@@ -136,6 +144,8 @@ class TodayBriefingTest {
     schema: JsonObject = Schema.obj(emptyMap()),
     action: Boolean = false,
     needsConfirmation: Boolean = false,
+    longRunning: Boolean = false,
+    groupAction: Boolean = false,
     bridge: BridgeCalls,
   ): RemoteToolSet<PampaiToolContext> {
     val catalog = RemoteCatalog(
@@ -149,8 +159,8 @@ class TodayBriefingTest {
       hint = null,
       vocabulary = emptyList(),
       categories = emptyList(),
-      groups = listOf(RemoteGroupInfo("g", "g", "g", null, null, true, false)),
-      tools = listOf(RemoteToolInfo(toolName, "g", toolName, schema, needsConfirmation, false, action)),
+      groups = listOf(RemoteGroupInfo("g", "g", "g", null, null, true, groupAction)),
+      tools = listOf(RemoteToolInfo(toolName, "g", toolName, schema, needsConfirmation, longRunning, action)),
     )
     return RemoteToolSet.of(bridge, catalog, host)
   }
@@ -174,6 +184,7 @@ class TodayBriefingTest {
     val leases = mutableMapOf<String, JsonObject>()
     val pkg = "dev.antigravity.classevivaexpressive"
     val authority = "$pkg.ai.tools"
+    var activeStudent = "studente-prova"
 
     val transport = object : ResearchTransport {
       override suspend fun hosts() = listOf(RemoteHost(pkg, authority, "cv"))
@@ -192,7 +203,7 @@ class TodayBriefingTest {
             put("capability", cap)
             put("lease", lease)
             put("account", "account-prova")
-            put("student", "studente-prova")
+            put("student", activeStudent)
             put("scope", leases[lease]!!)
             put("checkedAtMillis", clock.wall())
             put("expiresAtMillis", caps[cap]!!)
@@ -213,7 +224,7 @@ class TodayBriefingTest {
               put("capability", cap)
               put("ttlMillis", 60_000)
               put("account", "account-prova")
-              put("student", "studente-prova")
+              put("student", activeStudent)
               put("readTools", JsonArray(listOf(JsonPrimitive("registro_dati"))))
             }))
           }
@@ -471,10 +482,16 @@ class TodayBriefingTest {
     assertEquals(0, weatherBridge.calls.size)
     assertEquals(0, calendarCalls)
 
-    // Controllo positivo: sbloccato e non temporaneo carica regolarmente
+    // Controllo positivo: sbloccato e non temporaneo carica regolarmente e scalda la cache
     val normal = briefing.load(locked = false, temporary = false)
     assertEquals(1, normal.tiles.size)
     assertEquals(1, weatherBridge.calls.size)
+
+    // Anche a cache calda, locked e temporary non devono mai restituire tessere ne' chiamare strumenti
+    assertEquals(TodaySnapshot.EMPTY, briefing.load(locked = true, temporary = false))
+    assertEquals(TodaySnapshot.EMPTY, briefing.load(locked = false, temporary = true))
+    assertEquals(1, weatherBridge.calls.size)
+    assertEquals(1, calendarCalls)
   }
 
   @Test
@@ -620,5 +637,251 @@ class TodayBriefingTest {
     val snapshot2 = briefing.load(locked = false, temporary = false, force = true)
     assertEquals(listOf("meteo"), snapshot2.tiles.map { it.section })
     assertEquals("uno strumento needsConfirmation = true non deve mai essere chiamato", 0, busConfirmBridge.calls.size)
+
+    // Anche longRunning = true o un gruppo con action = true non devono mai partire
+    val busLongBridge = RecordingBridge { _, _ ->
+      RemoteResult.Done("bus", false, emptyList(), ToolResultDetails(ToolOutcome.COMPLETED, card = busCard))
+    }
+    registry.setRemote(listOf(
+      remoteSet("dev.pampa.fluidweather", "meteo", "Fluid Weather", "adesso", bridge = weatherBridge),
+      remoteSet("dev.antigravity.fluidtransit", "bus", "Fluid Transit", "prossimi_passaggi", longRunning = true, bridge = busLongBridge),
+    ))
+    assertEquals(listOf("meteo"), briefing.load(locked = false, temporary = false, force = true).tiles.map { it.section })
+    assertEquals("longRunning = true non deve mai essere chiamato", 0, busLongBridge.calls.size)
+
+    val busGroupActionBridge = RecordingBridge { _, _ ->
+      RemoteResult.Done("bus", false, emptyList(), ToolResultDetails(ToolOutcome.COMPLETED, card = busCard))
+    }
+    registry.setRemote(listOf(
+      remoteSet("dev.pampa.fluidweather", "meteo", "Fluid Weather", "adesso", bridge = weatherBridge),
+      remoteSet("dev.antigravity.fluidtransit", "bus", "Fluid Transit", "prossimi_passaggi", groupAction = true, bridge = busGroupActionBridge),
+    ))
+    assertEquals(listOf("meteo"), briefing.load(locked = false, temporary = false, force = true).tiles.map { it.section })
+    assertEquals("gruppo con action = true non deve mai essere chiamato", 0, busGroupActionBridge.calls.size)
+  }
+
+  @Test
+  fun remoteResultErrorAndUncertainOutcomeDoNotPoisonCacheAndRejectCard() = runBlocking {
+    var mode = "error"
+    val weatherBridge = RecordingBridge { _, _ ->
+      RemoteResult.Done("meteo", false, emptyList(), ToolResultDetails(ToolOutcome.COMPLETED, card = weatherCard))
+    }
+    val busBridge = RecordingBridge { _, _ ->
+      when (mode) {
+        "error" -> RemoteResult.Error("app bus non raggiungibile")
+        "uncertain_with_card" -> RemoteResult.Done("bus", false, emptyList(), ToolResultDetails(ToolOutcome.UNCERTAIN, card = busCard))
+        else -> RemoteResult.Done("bus", false, emptyList(), ToolResultDetails(ToolOutcome.COMPLETED, card = busCard))
+      }
+    }
+    val registry = RegistryHolder(PampaiVariant.Release)
+    registry.setRemote(listOf(
+      remoteSet("dev.pampa.fluidweather", "meteo", "Fluid Weather", "adesso", bridge = weatherBridge),
+      remoteSet("dev.antigravity.fluidtransit", "bus", "Fluid Transit", "prossimi_passaggi",
+        schema = Schema.obj(mapOf("quanti" to Schema.int("quanti"))), bridge = busBridge),
+    ))
+    val briefing = TodayBriefing(
+      context = context,
+      pampaiSettings = settingsStore { DEFAULT_TODAY_SECTIONS },
+      registryHolder = registry,
+      researchForeground = unusedForeground(),
+      clock = { baseMillis },
+      zone = { zone },
+      calendarReader = { _, _, _ -> emptyList() },
+      hasCalendarPermission = { false },
+    )
+
+    // 1. RemoteResult.Error (produce ToolOutcome.UNCERTAIN in RemoteTool.run) non deve avvelenare la cache
+    val first = briefing.load(locked = false, temporary = false)
+    assertEquals(listOf("meteo"), first.tiles.map { it.section })
+
+    // 2. Anche un UNCERTAIN che porta una card deve essere scartato e trattato come fallimento (niente cache)
+    mode = "uncertain_with_card"
+    val second = briefing.load(locked = false, temporary = false)
+    assertEquals(listOf("meteo"), second.tiles.map { it.section })
+    assertEquals("RemoteResult.Error non doveva mettere in cache lo snapshot incompleto", 2, busBridge.calls.size)
+
+    // 3. Quando bus torna COMPLETED, compare subito senza aspettare il TTL di 5 minuti
+    mode = "ok"
+    val third = briefing.load(locked = false, temporary = false)
+    assertEquals(listOf("meteo", "trasporti"), third.tiles.map { it.section })
+    assertEquals(3, busBridge.calls.size)
+  }
+
+  @Test
+  fun schoolPropagatesCancellationHandlesAmbiguityIsolatesSiblingAndInvalidatesCacheOnGrant() = runBlocking {
+    // 1. Cancellazione coroutine durante fg.select deve propagarsi (mai inghiottita)
+    SchoolPrivacyFixture(context, schoolCard).use { f ->
+      val registry = RegistryHolder(PampaiVariant.Release)
+      registry.setRemote(listOf(f.mountedCvSet(host)))
+      val enteredSelect = CompletableDeferred<Unit>()
+      val fgMock = mockk<ResearchForeground>()
+      f.sources.connect(f.agendaRead)
+      val realTurn = f.foreground.captureTurn("che compiti ho per domani?", query = null, includeProfile = false)
+      coEvery { fgMock.policyEpoch() } returns 1L
+      coEvery { fgMock.captureTurn(any(), any(), any()) } returns realTurn
+      coEvery { fgMock.select(any(), any()) } coAnswers {
+        enteredSelect.complete(Unit)
+        delay(60_000L)
+        null
+      }
+      val briefing = TodayBriefing(
+        context = context,
+        pampaiSettings = settingsStore { setOf("scuola") },
+        registryHolder = registry,
+        researchForeground = Lazy { fgMock },
+        clock = { baseMillis },
+        zone = { zone },
+        calendarReader = { _, _, _ -> emptyList() },
+        hasCalendarPermission = { false },
+      )
+      var cancelled = false
+      val job = launch {
+        try {
+          briefing.load(locked = false, temporary = false)
+        } catch (_: CancellationException) {
+          cancelled = true
+        }
+      }
+      enteredSelect.await()
+      job.cancel()
+      job.join()
+      assertTrue("CancellationException in fg.select deve propagarsi", cancelled)
+    }
+
+    // 2. Ambito ClasseViva ambiguo (2 studenti) -> nessuna tessera e 0 source_read
+    SchoolPrivacyFixture(context, schoolCard).use { f ->
+      val registry = RegistryHolder(PampaiVariant.Release)
+      registry.setRemote(listOf(f.mountedCvSet(host)))
+      f.sources.connect(f.agendaRead)
+      f.activeStudent = "studente-2"
+      val secondStudentRead = ResearchRead(
+        SourceSelection(f.pkg, f.authority, "cv", "account-prova", "studente-2", "2026-2027", "agenda"),
+        "registro_dati",
+        buildJsonObject {
+          put("account", "account-prova")
+          put("studente", "studente-2")
+          put("anno", "2026-2027")
+          put("sezione", "agenda")
+        },
+      )
+      f.sources.connect(secondStudentRead)
+      val briefing = TodayBriefing(
+        context = context,
+        pampaiSettings = settingsStore { setOf("scuola") },
+        registryHolder = registry,
+        researchForeground = Lazy { f.foreground },
+        clock = { baseMillis },
+        zone = { zone },
+        calendarReader = { _, _, _ -> emptyList() },
+        hasCalendarPermission = { false },
+      )
+      assertTrue("ambito ambiguo non deve esporre tessere scuola", briefing.load(locked = false, temporary = false).isEmpty)
+      assertEquals(0, f.transportCalls.count { it.first == "source_read" })
+    }
+
+    // 3. TurnPrivacyInvalidated su scuola in parallelo a meteo isola il fallimento senza cancellare meteo,
+    //    e concedere ClasseViva su cache calda (meteo gia' in cache) la invalida subito tramite policyEpoch!
+    SchoolPrivacyFixture(context, schoolCard).use { f ->
+      val weatherBridge = RecordingBridge { _, _ ->
+        RemoteResult.Done("meteo", false, emptyList(), ToolResultDetails(ToolOutcome.COMPLETED, card = weatherCard))
+      }
+      val registry = RegistryHolder(PampaiVariant.Release)
+      registry.setRemote(listOf(
+        remoteSet("dev.pampa.fluidweather", "meteo", "Fluid Weather", "adesso", bridge = weatherBridge),
+        f.mountedCvSet(host),
+      ))
+      val briefing = TodayBriefing(
+        context = context,
+        pampaiSettings = settingsStore { setOf("meteo", "scuola") },
+        registryHolder = registry,
+        researchForeground = Lazy { f.foreground },
+        clock = { baseMillis },
+        zone = { zone },
+        calendarReader = { _, _, _ -> emptyList() },
+        hasCalendarPermission = { false },
+      )
+      // Prima senza consenso ClasseViva -> solo meteo (in cache)
+      val beforeGrant = briefing.load(locked = false, temporary = false)
+      assertEquals(listOf("meteo"), beforeGrant.tiles.map { it.section })
+      // Concediamo il consenso entro 5 minuti (stessi connectedPackages, force = false): policyEpoch cambia -> invalida cache!
+      f.sources.connect(f.agendaRead)
+      val afterGrant = briefing.load(locked = false, temporary = false, force = false)
+      assertEquals(listOf("meteo", "scuola"), afterGrant.tiles.map { it.section })
+
+      // TurnPrivacyInvalidated in parallelo a meteo non cancella meteo
+      val fgInvalid = mockk<ResearchForeground>()
+      coEvery { fgInvalid.policyEpoch() } returns 99L
+      coEvery { fgInvalid.captureTurn(any(), any(), any()) } throws TurnPrivacyInvalidated()
+      val briefingIsolated = TodayBriefing(
+        context = context,
+        pampaiSettings = settingsStore { setOf("meteo", "scuola") },
+        registryHolder = registry,
+        researchForeground = Lazy { fgInvalid },
+        clock = { baseMillis },
+        zone = { zone },
+        calendarReader = { _, _, _ -> emptyList() },
+        hasCalendarPermission = { false },
+      )
+      val isolated = briefingIsolated.load(locked = false, temporary = false)
+      assertEquals(listOf("meteo"), isolated.tiles.map { it.section })
+
+      // 4. Un set cv non avvolto da SourceBridgeCalls (che non attiva TurnPrivacy.read -> privateTurn = false)
+      //    non deve mai produrre ne' mettere in cache una tessera scuola!
+      val rawCvBridge = RecordingBridge { _, _ ->
+        RemoteResult.Done("compiti", false, emptyList(), ToolResultDetails(ToolOutcome.COMPLETED, card = schoolCard))
+      }
+      val rawRegistry = RegistryHolder(PampaiVariant.Release)
+      rawRegistry.setRemote(listOf(
+        remoteSet(f.pkg, "cv", "ClasseViva", "registro_dati", bridge = rawCvBridge),
+      ))
+      val rawBriefing = TodayBriefing(
+        context = context,
+        pampaiSettings = settingsStore { setOf("scuola") },
+        registryHolder = rawRegistry,
+        researchForeground = Lazy { f.foreground },
+        clock = { baseMillis },
+        zone = { zone },
+        calendarReader = { _, _, _ -> emptyList() },
+        hasCalendarPermission = { false },
+      )
+      assertTrue("senza passaggio reale in TurnPrivacy.read (privateTurn=false) la tessera scuola va scartata",
+        rawBriefing.load(locked = false, temporary = false).isEmpty)
+    }
+  }
+
+  @Test
+  fun calendarAllDayUtcWorksInNegativeTimezoneAfter19Local() = runBlocking {
+    val nyZone = ZoneId.of("America/New_York") // UTC-5 a dicembre
+    // 2026-12-21 20:30 ora locale NY = 2026-12-22 01:30 UTC (oltre la fine UTC del 2026-12-21!)
+    val nyEvening = LocalDateTime.of(2026, 12, 21, 20, 30).atZone(nyZone).toInstant().toEpochMilli()
+    val allDayStartUtc = LocalDate.of(2026, 12, 21).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+    val allDayEndUtc = LocalDate.of(2026, 12, 22).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+    val allDayEvent = CalendarEvent(7L, "Solstizio d'inverno", allDayStartUtc, allDayEndUtc, allDay = true, location = null, calendar = "Personale")
+    var capturedFrom = Long.MAX_VALUE
+    var capturedTo = Long.MIN_VALUE
+    val briefing = TodayBriefing(
+      context = context,
+      pampaiSettings = settingsStore { setOf("calendario") },
+      registryHolder = RegistryHolder(PampaiVariant.Release),
+      researchForeground = unusedForeground(),
+      clock = { nyEvening },
+      zone = { nyZone },
+      calendarReader = { _, from, to ->
+        capturedFrom = from
+        capturedTo = to
+        // Simula il filtro temporale reale di CalendarContract.Instances: [from, to] interseca [begin, end)
+        listOf(allDayEvent).filter { it.begin <= to && it.end > from }
+      },
+      hasCalendarPermission = { true },
+    )
+
+    val snapshot = briefing.load(locked = false, temporary = false)
+    assertTrue("queryFrom deve includere l'inizio UTC di oggi", capturedFrom <= allDayStartUtc)
+    assertTrue("queryTo deve coprire la fine locale", capturedTo >= nyEvening)
+    assertEquals(listOf("calendario"), snapshot.tiles.map { it.section })
+    val day = snapshot.tiles.single().card as SmartCard.CalendarDay
+    assertEquals("2026-12-21", day.date)
+    assertEquals("Solstizio d'inverno", day.events.single().title)
+    assertNull(day.events.single().time)
   }
 }

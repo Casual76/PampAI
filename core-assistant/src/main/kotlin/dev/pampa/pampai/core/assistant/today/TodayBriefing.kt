@@ -8,9 +8,12 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.antigravity.fluidengine.ai.bridge.RemoteTool
 import dev.antigravity.fluidengine.ai.bridge.RemoteToolSet
 import dev.antigravity.fluidengine.ai.tools.ToolOutcome
+import dev.pampa.pampai.core.assistant.bridge.ProvaWrites
+import dev.pampa.pampai.core.assistant.bridge.SourceBridgePolicy
 import dev.pampa.pampai.core.assistant.cards.SmartCard
 import dev.pampa.pampai.core.assistant.cards.SmartCardCatalog
 import dev.pampa.pampai.core.assistant.research.ResearchForeground
+import dev.pampa.pampai.core.assistant.research.ResearchUnavailable
 import dev.pampa.pampai.core.assistant.research.TurnPrivacy
 import dev.pampa.pampai.core.assistant.research.TurnPrivacyInvalidated
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
@@ -112,6 +115,7 @@ class TodayBriefing internal constructor(
     val connectedPackages: Set<String>,
     val todayIsoDate: String,
     val calendarPermissionGranted: Boolean,
+    val schoolPolicyEpoch: Long?,
   )
 
   private data class CacheEntry(
@@ -132,20 +136,32 @@ class TodayBriefing internal constructor(
 
   suspend fun load(locked: Boolean, temporary: Boolean, force: Boolean = false): TodaySnapshot {
     if (locked || temporary) return TodaySnapshot.EMPTY
-    val sections = pampaiSettings.current().todaySections
-    if (sections.isEmpty()) return TodaySnapshot.EMPTY
 
     return mutex.withLock {
+      val sections = pampaiSettings.current().todaySections
+      if (sections.isEmpty()) return@withLock TodaySnapshot.EMPTY
       val now = clock()
       val currentZone = zone()
       val today = Instant.ofEpochMilli(now).atZone(currentZone).toLocalDate()
       val catalog = registryHolder.catalog.value
       val calendarAllowed = SECTION_CALENDAR in sections && hasCalendarPermission(context)
+      val schoolPolicyEpoch = if (SECTION_SCHOOL in sections && catalog.rawSets.any { it.catalog.domain == "cv" }) {
+        try {
+          researchForeground.get().policyEpoch()
+        } catch (e: CancellationException) {
+          throw e
+        } catch (_: Exception) {
+          null
+        }
+      } else {
+        null
+      }
       val key = CacheKey(
         sections = sections.toSet(),
         connectedPackages = catalog.connectedPackages.toSet(),
         todayIsoDate = today.toString(),
         calendarPermissionGranted = calendarAllowed,
+        schoolPolicyEpoch = schoolPolicyEpoch,
       )
 
       if (!force) {
@@ -173,7 +189,7 @@ class TodayBriefing internal constructor(
               SECTION_WEATHER -> loadWeather(catalog, toolCtx, now)
               SECTION_BUS -> loadBus(catalog, toolCtx, now)
               SECTION_CALENDAR -> loadCalendar(calendarAllowed, now, today, currentZone)
-              SECTION_SCHOOL -> loadSchool(catalog, toolCtx, now, today)
+              SECTION_SCHOOL -> loadSchool(catalog, toolCtx, now)
               else -> SourceOutcome(section, null, failed = false)
             }
           }
@@ -250,7 +266,9 @@ class TodayBriefing internal constructor(
       val output = withTimeoutOrNull(SOURCE_TIMEOUT_MILLIS) { tool.run(args, toolCtx) }
         ?: return SourceOutcome(section, null, failed = true)
       val result = output.result ?: return SourceOutcome(section, null, failed = true)
-      if (result.outcome == ToolOutcome.ERROR) return SourceOutcome(section, null, failed = true)
+      if (result.outcome !in ACCEPTED_OUTCOMES || result.error != null) {
+        return SourceOutcome(section, null, failed = true)
+      }
       val rawCard = result.card?.validated() ?: return SourceOutcome(section, null, failed = false)
       val parsed = SmartCardCatalog.parse(rawCard, now)?.let(accept)
         ?: return SourceOutcome(section, null, failed = false)
@@ -270,9 +288,13 @@ class TodayBriefing internal constructor(
     currentZone: ZoneId,
   ): SourceOutcome {
     if (!permissionGranted) return SourceOutcome(SECTION_CALENDAR, null, failed = false)
-    val endOfDay = today.plusDays(1).atStartOfDay(currentZone).toInstant().toEpochMilli() - 1L
+    val localEnd = today.plusDays(1).atStartOfDay(currentZone).toInstant().toEpochMilli() - 1L
+    val utcStart = today.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+    val utcEnd = today.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() - 1L
+    val queryFrom = minOf(now, utcStart)
+    val queryTo = maxOf(localEnd, utcEnd)
     return try {
-      val rawEvents = withTimeoutOrNull(SOURCE_TIMEOUT_MILLIS) { calendarReader(context, now, endOfDay) }
+      val rawEvents = withTimeoutOrNull(SOURCE_TIMEOUT_MILLIS) { calendarReader(context, queryFrom, queryTo) }
         ?: return SourceOutcome(SECTION_CALENDAR, null, failed = true)
       val upcoming = rawEvents.filter { event ->
         if (event.allDay) {
@@ -312,13 +334,11 @@ class TodayBriefing internal constructor(
     catalog: MountedCatalog,
     toolCtx: PampaiToolContext,
     now: Long,
-    today: LocalDate,
   ): SourceOutcome {
     val set = catalog.rawSets.firstOrNull { it.catalog.domain == "cv" }
       ?: return SourceOutcome(SECTION_SCHOOL, null, failed = false)
     val registroTool = findReadOnlyTool(set, "registro_dati")
-    val compitiTool = findReadOnlyTool(set, "compiti")
-    if (registroTool == null && compitiTool == null) return SourceOutcome(SECTION_SCHOOL, null, failed = false)
+      ?: return SourceOutcome(SECTION_SCHOOL, null, failed = false)
 
     return try {
       val fg = researchForeground.get()
@@ -326,34 +346,26 @@ class TodayBriefing internal constructor(
       if (!turn.requiresPrivacyFence) return SourceOutcome(SECTION_SCHOOL, null, failed = false)
 
       withContext(turn) {
-        val authorizedRead = if (registroTool != null) {
-          runCatching { fg.select(SCHOOL_TURN_QUESTION, null) }.getOrNull()?.reads?.singleOrNull { r ->
-            r.selection.packageName == set.catalog.packageName &&
-              r.selection.authority == set.catalog.authority &&
-              r.selection.domain == "cv" &&
-              r.selection.area == "agenda" &&
-              r.tool == "registro_dati"
-          }
-        } else {
+        val selected = try {
+          fg.select(SCHOOL_TURN_QUESTION, null)
+        } catch (_: ResearchUnavailable) {
           null
         }
+        val authorizedRead = selected?.reads?.singleOrNull { r ->
+          r.selection.packageName == set.catalog.packageName &&
+            r.selection.authority == set.catalog.authority &&
+            r.selection.domain == "cv" &&
+            r.selection.area == "agenda" &&
+            r.tool == "registro_dati"
+        } ?: return@withContext SourceOutcome(SECTION_SCHOOL, null, failed = false)
 
-        val invocation = when {
-          registroTool != null && authorizedRead != null -> registroTool to authorizedRead.arguments
-          compitiTool != null -> compitiTool to buildJsonObject {
-            put("da", today.toString())
-            put("a", today.plusDays(1).toString())
-          }
-          else -> return@withContext SourceOutcome(SECTION_SCHOOL, null, failed = false)
-        }
-
-        val (tool, args) = invocation
-        val output = withTimeoutOrNull(SOURCE_TIMEOUT_MILLIS) { tool.run(args, toolCtx) }
+        val output = withTimeoutOrNull(SOURCE_TIMEOUT_MILLIS) { registroTool.run(authorizedRead.arguments, toolCtx) }
           ?: return@withContext SourceOutcome(SECTION_SCHOOL, null, failed = true)
+        if (!turn.privateTurn) return@withContext SourceOutcome(SECTION_SCHOOL, null, failed = false)
         turn.check(refresh = false)
         val result = output.result ?: return@withContext SourceOutcome(SECTION_SCHOOL, null, failed = true)
-        if (result.outcome == ToolOutcome.ERROR) {
-          val deniedByPolicy = result.error?.code in PRIVACY_DENIAL_CODES
+        if (result.outcome !in ACCEPTED_OUTCOMES || result.error != null) {
+          val deniedByPolicy = result.outcome == ToolOutcome.ERROR && result.error?.code in PRIVACY_DENIAL_CODES
           return@withContext SourceOutcome(SECTION_SCHOOL, null, failed = !deniedByPolicy)
         }
         val rawCard = result.card?.validated() ?: return@withContext SourceOutcome(SECTION_SCHOOL, null, failed = false)
@@ -392,6 +404,8 @@ class TodayBriefing internal constructor(
       it.info.name == rawName || it.name == prefixed || it.name == rawName
     } ?: return null
     if (tool.isAction || tool.needsConfirmation || tool.longRunning) return null
+    if (ProvaWrites.groupWrites(set.catalog, tool.info.group)) return null
+    if (SourceBridgePolicy.actionFor("${set.catalog.domain}_${tool.info.name}", false)) return null
     return tool
   }
 
@@ -429,6 +443,8 @@ class TodayBriefing internal constructor(
     private const val PROMPT_CALENDAR = "Che impegni ho oggi?"
     private const val PROMPT_SCHOOL = "Che compiti ho per domani?"
     private const val SCHOOL_TURN_QUESTION = "che compiti ho per domani?"
+
+    private val ACCEPTED_OUTCOMES = setOf(ToolOutcome.COMPLETED, ToolOutcome.PARTIAL)
 
     private val PRIVACY_DENIAL_CODES = setOf(
       "TURN_READ_CONTEXT_REQUIRED",

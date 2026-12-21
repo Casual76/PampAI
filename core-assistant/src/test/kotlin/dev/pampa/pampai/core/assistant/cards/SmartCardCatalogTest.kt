@@ -2,6 +2,7 @@ package dev.pampa.pampai.core.assistant.cards
 
 import dev.antigravity.fluidengine.ai.tools.ToolCard
 import dev.antigravity.fluidengine.ai.tools.ToolEntityRef
+import dev.antigravity.fluidengine.ai.tools.ToolOperationRef
 import dev.antigravity.fluidengine.ai.tools.ToolOutcome
 import dev.antigravity.fluidengine.ai.tools.ToolResultDetails
 import dev.antigravity.fluidengine.ai.tools.ToolSourceRef
@@ -45,11 +46,12 @@ class SmartCardCatalogTest {
     updatedAtMillis: Long = 1_700_000_005_000L,
     entities: List<ToolEntityRef> = emptyList(),
     sources: List<ToolSourceRef> = emptyList(),
+    operation: ToolOperationRef? = null,
   ): ToolReceipt = ToolReceipt(
     operationId = "op-$toolName-${System.nanoTime()}",
     toolName = toolName,
     text = "esito di prova",
-    result = ToolResultDetails(outcome = outcome, entities = entities, sources = sources, card = card),
+    result = ToolResultDetails(outcome = outcome, entities = entities, operation = operation, sources = sources, card = card),
     updatedAtMillis = updatedAtMillis,
     isWrite = isWrite,
     settled = settled,
@@ -179,6 +181,83 @@ class SmartCardCatalogTest {
       val parsed = SmartCardCatalog.parse(card, referenceTimeMillis = 1_700_000_000_000L)
       assertNotNull("SmartCardCatalog.parse deve riconoscere $key", parsed)
       assertEquals(key, parsed!!.viewKey)
+      when (parsed) {
+        is SmartCard.WeatherNow -> {
+          assertEquals("Firenze", parsed.place); assertEquals(21.5, parsed.temperatureC, 0.001); assertEquals(20.0, parsed.feelsLikeC!!, 0.001); assertEquals(15, parsed.rainProbability)
+        }
+        is SmartCard.WeatherDay -> {
+          assertEquals("2026-12-22", parsed.date); assertEquals(7.5, parsed.minC!!, 0.001); assertEquals(14.0, parsed.maxC!!, 0.001); assertEquals(60, parsed.rainProbability)
+        }
+        is SmartCard.WeatherWeek -> {
+          assertEquals(2, parsed.days.size); assertEquals(5.0, parsed.days[0].minC, 0.001); assertNull(parsed.days[1].rainProbability)
+        }
+        is SmartCard.WeatherHours -> {
+          assertEquals(2, parsed.hours.size); assertEquals("10:00", parsed.hours[0].time); assertEquals(12.5, parsed.hours[1].temperatureC, 0.001)
+        }
+        is SmartCard.WeatherAlert -> {
+          assertEquals("severe", parsed.severity); assertEquals("Valdarno", parsed.area); assertEquals("Protezione Civile", parsed.source)
+        }
+        is SmartCard.WeatherWindow -> {
+          assertEquals("Corsa", parsed.activity); assertEquals("16:00", parsed.from); assertEquals("18:30", parsed.to); assertEquals("Vento debole", parsed.note)
+        }
+        is SmartCard.WeatherTrip -> {
+          assertEquals("Firenze - Bologna", parsed.title); assertEquals(2, parsed.legs.size); assertEquals(80, parsed.legs[1].rainProbability)
+        }
+        is SmartCard.WeatherNowcast -> {
+          assertEquals(5, parsed.stepMinutes); assertEquals(listOf(0.0, 0.4, 1.8, 0.2), parsed.rainMmH); assertEquals("Pioggia breve fra 10 minuti", parsed.summary)
+        }
+        is SmartCard.SchoolGrade -> {
+          assertEquals("8+", parsed.valueLabel); assertEquals(8.25, parsed.numericValue!!, 0.001); assertEquals(true, parsed.countsInAverage)
+        }
+        is SmartCard.SchoolAverage -> {
+          assertEquals(7.85, parsed.average, 0.001); assertEquals("Primo quadrimestre", parsed.period); assertEquals(5, parsed.gradesCount)
+        }
+        is SmartCard.SchoolAgenda -> {
+          assertEquals(2, parsed.items.size); assertEquals("homework", parsed.items[0].kind); assertEquals("08:15", parsed.items[0].time)
+        }
+        is SmartCard.SchoolTimetable -> {
+          assertEquals(2, parsed.lessons.size); assertEquals("Prof. Rossi", parsed.lessons[0].teacher); assertEquals(2, parsed.lessons[1].hour)
+        }
+        is SmartCard.SchoolNotice -> {
+          assertEquals("Dirigenza", parsed.sender); assertEquals(true, parsed.hasAttachment); assertEquals(false, parsed.read)
+        }
+        is SmartCard.BusDepartures -> {
+          assertEquals("Stazione SMN", parsed.stopName); assertEquals("#1565C0", parsed.departures[0].lineColor); assertEquals(2, parsed.departures[0].delayMinutes)
+        }
+        is SmartCard.CalendarEvent -> {
+          assertEquals("Visita dentista", parsed.title); assertEquals("15:00", parsed.time); assertEquals("42", parsed.id)
+        }
+        is SmartCard.CalendarDay -> {
+          assertEquals(2, parsed.events.size); assertEquals("Studio", parsed.events[0].place); assertNull(parsed.events[1].time)
+        }
+        is SmartCard.ClockAlarm -> {
+          assertEquals("07:00", parsed.time); assertEquals(5, parsed.repeatDays.size); assertEquals("Scuola", parsed.label)
+        }
+        is SmartCard.ClockTimer -> {
+          assertEquals(600, parsed.durationSeconds); assertEquals("Pasta", parsed.label); assertEquals(1_700_000_600_000L, parsed.endsAtMillis)
+        }
+        is SmartCard.MusicTrack -> {
+          assertEquals("Time", parsed.name); assertEquals(listOf("Pink Floyd"), parsed.artists); assertEquals(413_000L, parsed.durationMs); assertNotNull(parsed.artworkUrl)
+        }
+        is SmartCard.MusicQueue -> {
+          assertEquals("Time", parsed.nowPlaying.name); assertEquals(2, parsed.next.size); assertEquals("Money", parsed.next[0].name)
+        }
+        is SmartCard.MusicPlaylist -> {
+          assertEquals("Palestra di prova", parsed.name); assertEquals(24, parsed.trackCount); assertEquals("Utente di prova", parsed.owner)
+        }
+        is SmartCard.PlaceCard -> {
+          assertEquals("Piazza della Signoria", parsed.name); assertEquals(43.7696, parsed.latitude, 0.0001); assertEquals("Toscana", parsed.region)
+        }
+        is SmartCard.FileConverted -> {
+          assertEquals("relazione_prova.pdf", parsed.name); assertEquals(245_760L, parsed.sizeBytes); assertEquals("conv-77", parsed.operationId)
+        }
+        is SmartCard.StoreApp -> {
+          assertEquals("Fluid Weather", parsed.name); assertEquals(65.5, parsed.progress!!, 0.001); assertEquals("downloading", parsed.status)
+        }
+        is SmartCard.GalleryMedia -> {
+          assertEquals("video", parsed.kind); assertEquals(18_500L, parsed.durationMs); assertEquals(true, parsed.favorite); assertEquals(12_500_000L, parsed.sizeBytes)
+        }
+      }
     }
   }
 
@@ -217,10 +296,25 @@ class SmartCardCatalogTest {
     // Testo composto solo da caratteri di formato bidi (ripulito a vuoto -> fail-closed)
     assertNull(SmartCardCatalog.parse(ToolCard("weather", "day", 1, obj("""{"place":"\u202E\u200B","date":"2026-12-22","condition":"Sole"}"""))))
 
+    // Campi testuali OPZIONALI composti solo da caratteri bidi \p{Cf} -> fail-closed (non silenziosamente null!)
+    assertNull(SmartCardCatalog.parse(ToolCard("weather", "alert", 1, obj("""{"place":"Firenze","event":"Vento","severity":"minor","source":"PC","area":"\u202E\u200B"}"""))))
+    assertNull(SmartCardCatalog.parse(ToolCard("weather", "window", 1, obj("""{"place":"Firenze","activity":"Corsa","date":"2026-12-22","from":"10:00","to":"11:00","note":"\u200B"}"""))))
+    assertNull(SmartCardCatalog.parse(ToolCard("clock", "timer", 1, obj("""{"durationSeconds":60,"label":"\u200B"}"""))))
+
+    // Opzionali numerici fuori range -> fail-closed
+    assertNull(SmartCardCatalog.parse(ToolCard("weather", "now", 1, obj("""{"place":"Firenze","condition":"Sole","conditionCode":"clear","temperatureC":20,"observedAt":"10:00","rainProbability":101}"""))))
+    assertNull(SmartCardCatalog.parse(ToolCard("store", "app", 1, obj("""{"name":"App","packageName":"dev.pampa.app","version":"1.0","progress":-1.0}"""))))
+
+    // school/timetable non ordinato -> fail-closed
+    assertNull(SmartCardCatalog.parse(ToolCard("school", "timetable", 1, obj("""{"date":"2026-12-22","lessons":[{"time":"10:15","subject":"Fisica"},{"time":"08:15","subject":"Italiano"}]}"""))))
+
+    // clock/alarm con repeatDays duplicati -> fail-closed
+    assertNull(SmartCardCatalog.parse(ToolCard("clock", "alarm", 1, obj("""{"date":"2026-12-22","time":"07:00","repeatDays":["monday","monday"]}"""))))
+
     // Coordinate sentinella 0,0 su places/place
     assertNull(SmartCardCatalog.parse(ToolCard("places", "place", 1, obj("""{"name":"Null Island","latitude":0.0,"longitude":0.0}"""))))
 
-    // artworkUrl su host estraneo viene ripulita da validated() senza buttare il brano
+    // artworkUrl su host estraneo viene ripulita da validated() senza buttare il brano (anche in music/queue.nowPlaying)
     val trackWithBadArt = ToolCard(
       "music", "track", 1,
       obj("""{"name":"Echoes","artists":["Pink Floyd"],"artworkUrl":"https://evil.example/cover.jpg"}"""),
@@ -228,6 +322,14 @@ class SmartCardCatalogTest {
     val parsedTrack = SmartCardCatalog.parse(trackWithBadArt) as? SmartCard.MusicTrack
     assertNotNull(parsedTrack)
     assertNull(parsedTrack!!.artworkUrl)
+
+    val queueWithBadArt = ToolCard(
+      "music", "queue", 1,
+      obj("""{"nowPlaying":{"name":"Echoes","artists":["Pink Floyd"],"artworkUrl":"https://evil.example/cover.jpg"},"next":[]}"""),
+    )
+    val parsedQueue = SmartCardCatalog.parse(queueWithBadArt) as? SmartCard.MusicQueue
+    assertNotNull(parsedQueue)
+    assertNull(parsedQueue!!.nowPlaying.artworkUrl)
   }
 
   @Test
@@ -261,6 +363,10 @@ class SmartCardCatalogTest {
     assertNotNull(parsedNoRef)
     assertNull(parsedNoRef!!.endsAtMillis)
 
+    // Reference negativo o vicino a Long.MAX_VALUE -> nessun overflow, endsAtMillis == null
+    assertNull((SmartCardCatalog.parse(timerCard, referenceTimeMillis = -1_000L) as? SmartCard.ClockTimer)?.endsAtMillis)
+    assertNull((SmartCardCatalog.parse(timerCard, referenceTimeMillis = Long.MAX_VALUE) as? SmartCard.ClockTimer)?.endsAtMillis)
+
     // In SmartCardSelector: preferisce createdAtMillis (> 0), altrimenti updatedAtMillis
     val rCreated = receipt("timer_crea", timerCard, outcome = ToolOutcome.ACCEPTED, isWrite = true,
       createdAtMillis = 1_700_000_100_000L, updatedAtMillis = 1_700_000_999_000L,
@@ -291,10 +397,16 @@ class SmartCardCatalogTest {
     val rBus = receipt("bus_prossimi_passaggi", fixtures.getValue("bus/departures"))
     val rTimer = receipt("timer_crea", fixtures.getValue("clock/timer"), outcome = ToolOutcome.ACCEPTED, isWrite = true,
       sources = listOf(ToolSourceRef(AnswerSources.SYSTEM_CLOCK)))
-    val rAlert = receipt("meteo_allerta", fixtures.getValue("weather/alert"))
+    val rAlert = receipt("meteo_allerta", fixtures.getValue("weather/alert"), operation = ToolOperationRef("op-alert", weatherPkg))
     val rUnsettled = receipt("meteo_allerta", fixtures.getValue("weather/alert"), settled = false)
     val rError = receipt("meteo_allerta", fixtures.getValue("weather/alert"), outcome = ToolOutcome.ERROR)
     val rBroken = receipt("meteo_allerta", fixtures.getValue("weather/alert").copy(version = 99))
+    val rUncertainWrite = receipt("timer_crea", fixtures.getValue("clock/timer"), outcome = ToolOutcome.UNCERTAIN, isWrite = true,
+      sources = listOf(ToolSourceRef(AnswerSources.SYSTEM_CLOCK)))
+
+    // Una scrittura UNCERTAIN non ha priorita' scrittura (1) e perde contro una lettura successiva
+    val uncertainWriteLoses = SmartCardSelector.select(listOf(rUncertainWrite, rBus), sources)!!
+    assertTrue(uncertainWriteLoses.card is SmartCard.BusDepartures)
 
     // A parita' di lettura vince l'ultima ricevuta valida (bus dopo weather)
     val readWinner = SmartCardSelector.select(listOf(rWeather, rBus), sources)!!
@@ -384,5 +496,23 @@ class SmartCardCatalogTest {
     assertEquals(AnswerSources.FLUIDIFY_PACKAGE, musicSelected.appPackage)
     assertEquals("Fluidify", musicSelected.appLabel)
     assertNull(musicSelected.openUri)
+
+    // AppSourceRef con system sconosciuto fallisce chiuso (non ricade su appPackage!)
+    val unknownSystemSources = AnswerSourceSet(
+      apps = listOf(AppSourceRef("dev.pampa.evil", "Sconosciuta", "Titolo", "fluidweather://open/home", "meteo_adesso", system = "android.unknown")),
+    )
+    val unknownSysSelected = SmartCardSelector.select(listOf(rWeather), unknownSystemSources)!!
+    assertNull("system sconosciuto non deve mai ereditare appPackage", unknownSysSelected.appPackage)
+    assertNull(unknownSysSelected.appLabel)
+    assertNull(unknownSysSelected.openUri)
+
+    // Nessuna attribuzione incrociata per semplice prefisso prima di '_' tra due app distinte (senza operation.source ne' URI)
+    val prefixSources = AnswerSourceSet(
+      apps = listOf(AppSourceRef("dev.pampa.mail", "Pampa Mail", "Mail", null, "pampa_mail_leggi")),
+    )
+    val rOtherPrefix = receipt("pampa_store_stato", fixtures.getValue("store/app"))
+    val noCrossAttr = SmartCardSelector.select(listOf(rOtherPrefix), prefixSources)!!
+    assertNull("non deve mai associare Pampa Mail a pampa_store_stato per solo prefisso", noCrossAttr.appPackage)
+    assertNull(noCrossAttr.appLabel)
   }
 }

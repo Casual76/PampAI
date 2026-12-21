@@ -54,6 +54,7 @@ import org.robolectric.shadows.ShadowContentResolver
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.ZonedDateTime
 
 /**
@@ -103,6 +104,7 @@ class LocalToolCardsTest {
       val location: String? = null,
       val calendarName: String = "Personale",
       val deleted: Int = 0,
+      val eventTimezone: String = "Europe/Rome",
     )
 
     val rows = mutableListOf<Row>()
@@ -123,6 +125,7 @@ class LocalToolCardsTest {
           end = values.getAsLong(CalendarContract.Events.DTEND) ?: 0L,
           allDay = values.getAsInteger(CalendarContract.Events.ALL_DAY) ?: 0,
           location = values.getAsString(CalendarContract.Events.EVENT_LOCATION),
+          eventTimezone = values.getAsString(CalendarContract.Events.EVENT_TIMEZONE) ?: "Europe/Rome",
         )
         return ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, id)
       }
@@ -179,7 +182,7 @@ class LocalToolCardsTest {
                 CalendarContract.Events.EVENT_LOCATION -> r.location
                 CalendarContract.Events.DELETED -> r.deleted
                 CalendarContract.Events.CALENDAR_ID -> "1"
-                CalendarContract.Events.EVENT_TIMEZONE -> "Europe/Rome"
+                CalendarContract.Events.EVENT_TIMEZONE -> r.eventTimezone
                 else -> null
               }
             })
@@ -364,5 +367,98 @@ class LocalToolCardsTest {
     assertNotNull(plCard)
     assertEquals("Palestra", plCard!!.name)
     assertEquals(2, plCard.trackCount)
+
+    // Casi limite musica: artista mancante/vuoto -> "Artista sconosciuto", durata <= 0 o > 24h omessa, coda > 9 -> next.size == 8
+    val oddTracks = (1..12).map { i ->
+      MusicItem("odd-$i", "Brano $i", if (i == 1) "   " else null, null, browsable = false, durationMillis = if (i == 1) 0L else 90_000_000L)
+    }
+    val oddFluidify = mockk<FluidifyClient> {
+      every { installed } returns true
+      coEvery { nowPlaying() } returns NowPlaying(oddTracks.first(), playing = true, positionMillis = 0L, durationMillis = 0L, shuffle = false, repeat = 0, queueSize = 12, queueIndex = 0)
+      coEvery { queue(any()) } returns oddTracks
+    }
+    val oddCtx = toolContext(oddFluidify)
+    val oddTrack = SmartCardCatalog.parse(MusicaAdessoTool().run(JsonObject(emptyMap()), oddCtx).result!!.card!!) as SmartCard.MusicTrack
+    assertEquals(listOf("Artista sconosciuto"), oddTrack.artists)
+    assertNull(oddTrack.durationMs)
+    val oddQueue = SmartCardCatalog.parse(MusicaCodaTool().run(JsonObject(emptyMap()), oddCtx).result!!.card!!) as SmartCard.MusicQueue
+    assertEquals(8, oddQueue.next.size)
+    assertEquals(listOf("Artista sconosciuto"), oddQueue.next.first().artists)
+  }
+
+  @Test
+  fun calendarAllDayUtcEmptyMultiDayAndVerifyEdgeCases() = runBlocking {
+    // 1. Giorno vuoto -> calendar/day con lista vuota
+    val emptyOut = EventiCalendarioTool().run(buildJsonObject { put("da", "oggi"); put("a", "oggi") }, toolContext())
+    val emptyDay = SmartCardCatalog.parse(emptyOut.result!!.card!!) as SmartCard.CalendarDay
+    assertEquals("2026-12-21", emptyDay.date)
+    assertTrue(emptyDay.events.isEmpty())
+
+    // 2. In Europe/Rome (UTC+1), CalendarContract.Instances su [00:00 locale, +1g] interseca anche un allDay di IERI
+    //    (finisce a 00:00 UTC = 01:00 locale): la scheda calendar/day di oggi DEVE escluderlo!
+    val yestUtcStart = LocalDate.of(2026, 12, 20).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+    val todayUtcStart = LocalDate.of(2026, 12, 21).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+    val tomorrowUtcStart = LocalDate.of(2026, 12, 22).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+    val dayAfterUtcStart = LocalDate.of(2026, 12, 23).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+    calendarProvider.rows += FakeCalendarProvider.Row(20L, "Festa di ieri", yestUtcStart, todayUtcStart, allDay = 1)
+    calendarProvider.rows += FakeCalendarProvider.Row(21L, "Festa di oggi", todayUtcStart, tomorrowUtcStart, allDay = 1)
+    val todayOut = EventiCalendarioTool().run(buildJsonObject { put("da", "oggi"); put("a", "oggi") }, toolContext())
+    val todayDay = SmartCardCatalog.parse(todayOut.result!!.card!!) as SmartCard.CalendarDay
+    assertEquals(listOf("Festa di oggi"), todayDay.events.map { it.title })
+    assertNull(todayDay.events.single().time)
+
+    // 3. Intervallo multi-giorno con > 1 evento -> card == null
+    val multiOut = EventiCalendarioTool().run(buildJsonObject { put("da", "oggi"); put("a", "domani") }, toolContext())
+    assertNull(multiOut.result?.card)
+
+    // 4. Evento allDay multi-giorno UTC (2 giorni) -> endDate = giorno successivo senza time
+    calendarProvider.rows.clear()
+    calendarProvider.rows += FakeCalendarProvider.Row(22L, "Gita 2 giorni", todayUtcStart, dayAfterUtcStart, allDay = 1)
+    val multiAllDay = EventiCalendarioTool().run(buildJsonObject { put("cerca", "Gita") }, toolContext())
+    val multiCard = SmartCardCatalog.parse(multiAllDay.result!!.card!!) as SmartCard.CalendarEvent
+    assertEquals("2026-12-21", multiCard.date)
+    assertEquals("2026-12-22", multiCard.endDate)
+    assertNull(multiCard.time)
+
+    // 5. EventoCreaTool allDay + CalendarReceipts.verify mismatch (UNCERTAIN -> card == null)
+    val createdAllDay = EventoCreaTool().run(buildJsonObject { put("titolo", "Vacanza"); put("inizio", "2026-12-24") }, toolContext())
+    val createdCard = SmartCardCatalog.parse(createdAllDay.result!!.card!!) as SmartCard.CalendarEvent
+    assertEquals("2026-12-24", createdCard.date)
+    assertNull(createdCard.time)
+
+    val mismatch = CalendarReceipts.verify(app, 22L, ContentValues().apply { put(CalendarContract.Events.TITLE, "Altro titolo") })
+    assertEquals(ToolOutcome.UNCERTAIN, mismatch.result?.outcome)
+    assertNull(mismatch.result?.card)
+  }
+
+  @Test
+  fun svegliaCreaNextAlarmDateEdgeCases() = runBlocking {
+    registerClockActivity(AlarmClock.ACTION_SET_ALARM)
+    // Stesso giorno, ora futura (09:00 -> 10:30 = oggi 2026-12-21)
+    val sameDay = SmartCardCatalog.parse(
+      SvegliaCreaTool().run(buildJsonObject { put("ora", "10:30") }, toolContext()).result!!.card!!,
+    ) as SmartCard.ClockAlarm
+    assertEquals("2026-12-21", sameDay.date)
+    assertEquals("10:30", sameDay.time)
+
+    // Minuto esatto (09:00 == 09:00 -> domani 2026-12-22)
+    val exactMin = SmartCardCatalog.parse(
+      SvegliaCreaTool().run(buildJsonObject { put("ora", "9:00") }, toolContext()).result!!.card!!,
+    ) as SmartCard.ClockAlarm
+    assertEquals("2026-12-22", exactMin.date)
+    assertEquals("09:00", exactMin.time)
+
+    // Singolo giorno settimanale gia' passato oggi (lunedi' 07:00 alle 09:00 -> +7 giorni = 2026-12-28)
+    val nextWeek = SmartCardCatalog.parse(
+      SvegliaCreaTool().run(buildJsonObject { put("ora", "7:00"); put("giorni", buildJsonArray { add("lunedi") }) }, toolContext()).result!!.card!!,
+    ) as SmartCard.ClockAlarm
+    assertEquals("2026-12-28", nextWeek.date)
+
+    // Mezzanotte 00:00 alle 09:00 -> domani 2026-12-22
+    val midnight = SmartCardCatalog.parse(
+      SvegliaCreaTool().run(buildJsonObject { put("ora", "00:00") }, toolContext()).result!!.card!!,
+    ) as SmartCard.ClockAlarm
+    assertEquals("2026-12-22", midnight.date)
+    assertEquals("00:00", midnight.time)
   }
 }

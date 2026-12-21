@@ -141,9 +141,9 @@ object SmartCardCatalog {
     val event = f.reqText("event", 160) ?: return null
     val severity = f.reqEnum("severity", SEVERITIES) ?: return null
     val source = f.reqText("source", 120) ?: return null
-    val from = f.optText("from", 35)
-    val to = f.optText("to", 35)
-    val area = f.optText("area", 160)
+    val from = f.optText("from", 35) { return null }
+    val to = f.optText("to", 35) { return null }
+    val area = f.optText("area", 160) { return null }
     return SmartCard.WeatherAlert(place, event, severity, source, from, to, area)
   }
 
@@ -153,14 +153,14 @@ object SmartCardCatalog {
     val date = f.reqText("date", 10) ?: return null
     val from = f.reqText("from", 5) ?: return null
     val to = f.reqText("to", 5) ?: return null
-    val endDate = f.optText("endDate", 10)
+    val endDate = f.optText("endDate", 10) { return null }
     val effectiveEnd = endDate ?: date
     if (!(effectiveEnd > date || (effectiveEnd == date && from < to))) return null
-    val condition = f.optText("condition", 80)
+    val condition = f.optText("condition", 80) { return null }
     val conditionCode = if ("conditionCode" in f) f.reqEnum("conditionCode", CONDITION_CODES) ?: return null else null
     val temperatureC = if ("temperatureC" in f) f.reqDouble("temperatureC", -100.0, 70.0) ?: return null else null
     val rainProbability = if ("rainProbability" in f) f.reqInt("rainProbability", 0..100) ?: return null else null
-    val note = f.optText("note", 160)
+    val note = f.optText("note", 160) { return null }
     return SmartCard.WeatherWindow(place, activity, date, from, to, endDate, condition, conditionCode, temperatureC, rainProbability, note)
   }
 
@@ -172,13 +172,13 @@ object SmartCardCatalog {
       val place = l.reqText("place", 120) ?: return null
       val time = l.reqText("time", 5) ?: return null
       val conditionCode = l.reqEnum("conditionCode", CONDITION_CODES) ?: return null
-      val condition = l.optText("condition", 80)
+      val condition = l.optText("condition", 80) { return null }
       val temperatureC = if ("temperatureC" in l) l.reqDouble("temperatureC", -100.0, 70.0) ?: return null else null
       val rainProbability = if ("rainProbability" in l) l.reqInt("rainProbability", 0..100) ?: return null else null
       legs += SmartCard.WeatherTrip.Leg(place, time, conditionCode, condition, temperatureC, rainProbability)
     }
-    val title = f.optText("title", 120)
-    val date = f.optText("date", 10)
+    val title = f.optText("title", 120) { return null }
+    val date = f.optText("date", 10) { return null }
     return SmartCard.WeatherTrip(legs, title, date)
   }
 
@@ -193,7 +193,7 @@ object SmartCardCatalog {
       val v = (el as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull?.takeIf { it.isFinite() && it in 0.0..500.0 } ?: return null
       rainMmH += v
     }
-    val summary = f.optText("summary", 160)
+    val summary = f.optText("summary", 160) { return null }
     return SmartCard.WeatherNowcast(place, from, stepMinutes, rainMmH, summary)
   }
 
@@ -204,7 +204,7 @@ object SmartCardCatalog {
     val date = f.reqText("date", 10) ?: return null
     val valueLabel = f.reqText("valueLabel", 24) ?: return null
     val numericValue = if ("numericValue" in f) f.reqDouble("numericValue", 0.0, 10.0) ?: return null else null
-    val description = f.optText("description", 240)
+    val description = f.optText("description", 240) { return null }
     val kind = if ("kind" in f) f.reqEnum("kind", GRADE_KINDS) ?: return null else null
     val countsInAverage = if ("countsInAverage" in f) f.reqBool("countsInAverage") ?: return null else null
     return SmartCard.SchoolGrade(subject, date, valueLabel, numericValue, description, kind, countsInAverage)
@@ -213,7 +213,7 @@ object SmartCardCatalog {
   private fun parseSchoolAverage(f: JsonObject): SmartCard.SchoolAverage? {
     val subject = f.reqText("subject", 120) ?: return null
     val average = f.reqDouble("average", 0.0, 10.0) ?: return null
-    val period = f.optText("period", 60)
+    val period = f.optText("period", 60) { return null }
     val gradesCount = if ("gradesCount" in f) f.reqInt("gradesCount", 0..20_000) ?: return null else null
     return SmartCard.SchoolAverage(subject, average, period, gradesCount)
   }
@@ -226,8 +226,8 @@ object SmartCardCatalog {
       val item = el as? JsonObject ?: return null
       val title = item.reqText("title", 160) ?: return null
       val kind = item.reqEnum("kind", AGENDA_KINDS) ?: return null
-      val subject = item.optText("subject", 120)
-      val time = item.optText("time", 5)
+      val subject = item.optText("subject", 120) { return null }
+      val time = item.optText("time", 5) { return null }
       items += SmartCard.SchoolAgenda.Item(title, kind, subject, time)
     }
     return SmartCard.SchoolAgenda(date, items)
@@ -244,8 +244,8 @@ object SmartCardCatalog {
       if (prevTime != null && time < prevTime) return null
       prevTime = time
       val subject = l.reqText("subject", 120) ?: return null
-      val teacher = l.optText("teacher", 120)
-      val room = l.optText("room", 80)
+      val teacher = l.optText("teacher", 120) { return null }
+      val room = l.optText("room", 80) { return null }
       val planned = if ("planned" in l) l.reqBool("planned") ?: return null else null
       val hour = if ("hour" in l) l.reqInt("hour", 1..12) ?: return null else null
       lessons += SmartCard.SchoolTimetable.Lesson(time, subject, teacher, room, planned, hour)
@@ -256,7 +256,7 @@ object SmartCardCatalog {
   private fun parseSchoolNotice(f: JsonObject): SmartCard.SchoolNotice? {
     val title = f.reqText("title", 240) ?: return null
     val date = f.reqText("date", 10) ?: return null
-    val sender = f.optText("sender", 120)
+    val sender = f.optText("sender", 120) { return null }
     val hasAttachment = if ("hasAttachment" in f) f.reqBool("hasAttachment") ?: return null else null
     val read = if ("read" in f) f.reqBool("read") ?: return null else null
     return SmartCard.SchoolNotice(title, date, sender, hasAttachment, read)
@@ -274,7 +274,7 @@ object SmartCardCatalog {
       val destination = d.reqText("destination", 120) ?: return null
       val minutes = d.reqInt("minutes", 0..180) ?: return null
       val source = if ("source" in d) d.reqEnum("source", BUS_SOURCES) ?: return null else null
-      val lineColor = d.optText("lineColor", 7)
+      val lineColor = d.optText("lineColor", 7) { return null }
       val delayMinutes = if ("delayMinutes" in d) d.reqInt("delayMinutes", -1_440..1_440) ?: return null else null
       departures += SmartCard.BusDepartures.Departure(line, destination, minutes, source, lineColor, delayMinutes)
     }
@@ -286,11 +286,11 @@ object SmartCardCatalog {
   private fun parseCalendarEvent(f: JsonObject): SmartCard.CalendarEvent? {
     val title = f.reqText("title", 160) ?: return null
     val date = f.reqText("date", 10) ?: return null
-    val time = f.optText("time", 5)
-    val endTime = f.optText("endTime", 5)
-    val endDate = f.optText("endDate", 10)
-    val place = f.optText("place", 160)
-    val id = f.optText("id", 120)
+    val time = f.optText("time", 5) { return null }
+    val endTime = f.optText("endTime", 5) { return null }
+    val endDate = f.optText("endDate", 10) { return null }
+    val place = f.optText("place", 160) { return null }
+    val id = f.optText("id", 120) { return null }
     return SmartCard.CalendarEvent(title, date, time, endTime, endDate, place, id)
   }
 
@@ -301,9 +301,9 @@ object SmartCardCatalog {
     for (el in rawEvents) {
       val e = el as? JsonObject ?: return null
       val title = e.reqText("title", 160) ?: return null
-      val time = e.optText("time", 5)
-      val endTime = e.optText("endTime", 5)
-      val place = e.optText("place", 160)
+      val time = e.optText("time", 5) { return null }
+      val endTime = e.optText("endTime", 5) { return null }
+      val place = e.optText("place", 160) { return null }
       events += SmartCard.CalendarDay.Event(title, time, endTime, place)
     }
     return SmartCard.CalendarDay(date, events)
@@ -314,7 +314,7 @@ object SmartCardCatalog {
   private fun parseClockAlarm(f: JsonObject): SmartCard.ClockAlarm? {
     val date = f.reqText("date", 10) ?: return null
     val time = f.reqText("time", 5) ?: return null
-    val label = f.optText("label", 120)
+    val label = f.optText("label", 120) { return null }
     val repeatDays = if ("repeatDays" in f) {
       val rawDays = f.reqArray("repeatDays", 1..7) ?: return null
       val days = ArrayList<String>(rawDays.size)
@@ -332,7 +332,7 @@ object SmartCardCatalog {
 
   private fun parseClockTimer(f: JsonObject, referenceTimeMillis: Long): SmartCard.ClockTimer? {
     val durationSeconds = f.reqInt("durationSeconds", 1..86_400) ?: return null
-    val label = f.optText("label", 120)
+    val label = f.optText("label", 120) { return null }
     val durationMillis = durationSeconds.toLong() * 1_000L
     val endsAtMillis = if (referenceTimeMillis > 0L && referenceTimeMillis <= Long.MAX_VALUE - durationMillis) {
       referenceTimeMillis + durationMillis
@@ -347,10 +347,14 @@ object SmartCardCatalog {
   private fun parseMusicTrack(f: JsonObject): SmartCard.MusicTrack? {
     val name = f.reqText("name", 160) ?: return null
     val artists = parseArtists(f) ?: return null
-    val album = f.optText("album", 160)
+    val album = f.optText("album", 160) { return null }
     val durationMs = if ("durationMs" in f) f.reqLong("durationMs", 1L..MAX_DURATION_MS) ?: return null else null
-    val artworkUrl = (f["artworkUrl"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-      ?.let { SafeSourceUri.web(it)?.toString() }
+    val artworkUrl = if ("artworkUrl" in f) {
+      (f["artworkUrl"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        ?.let { SafeSourceUri.web(it)?.toString() } ?: return null
+    } else {
+      null
+    }
     return SmartCard.MusicTrack(name, artists, album, durationMs, artworkUrl)
   }
 
@@ -371,7 +375,7 @@ object SmartCardCatalog {
   private fun parseMusicPlaylist(f: JsonObject): SmartCard.MusicPlaylist? {
     val name = f.reqText("name", 160) ?: return null
     val trackCount = f.reqInt("trackCount", 0..Int.MAX_VALUE) ?: return null
-    val owner = f.optText("owner", 120)
+    val owner = f.optText("owner", 120) { return null }
     return SmartCard.MusicPlaylist(name, trackCount, owner)
   }
 
@@ -392,7 +396,7 @@ object SmartCardCatalog {
     val lat = f.reqDouble("latitude", -90.0, 90.0) ?: return null
     val lon = f.reqDouble("longitude", -180.0, 180.0) ?: return null
     if (!SafeSourceUri.validCoordinates(lat, lon)) return null
-    val region = f.optText("region", 120)
+    val region = f.optText("region", 120) { return null }
     return SmartCard.PlaceCard(name, lat, lon, region)
   }
 
@@ -400,7 +404,7 @@ object SmartCardCatalog {
     val name = f.reqText("name", 255) ?: return null
     val format = f.reqText("format", 40) ?: return null
     val sizeBytes = if ("sizeBytes" in f) f.reqLong("sizeBytes", 0L..MAX_SIZE_BYTES) ?: return null else null
-    val operationId = f.optText("operationId", 120)
+    val operationId = f.optText("operationId", 120) { return null }
     return SmartCard.FileConverted(name, format, sizeBytes, operationId)
   }
 
@@ -409,7 +413,7 @@ object SmartCardCatalog {
     val packageName = f.reqText("packageName", 255)?.takeIf(SafeSourceUri::isPackageName) ?: return null
     val version = f.reqText("version", 64) ?: return null
     val channel = if ("channel" in f) f.reqEnum("channel", STORE_CHANNELS) ?: return null else null
-    val state = f.optText("state", 120)
+    val state = f.optText("state", 120) { return null }
     val progress = if ("progress" in f) f.reqDouble("progress", 0.0, 100.0) ?: return null else null
     val status = if ("status" in f) f.reqEnum("status", STORE_STATUSES) ?: return null else null
     return SmartCard.StoreApp(name, packageName, version, channel, state, progress, status)
@@ -418,13 +422,13 @@ object SmartCardCatalog {
   private fun parseGalleryMedia(f: JsonObject): SmartCard.GalleryMedia? {
     val name = f.reqText("name", 255) ?: return null
     val kind = f.reqEnum("kind", GALLERY_KINDS) ?: return null
-    val takenAt = f.optText("takenAt", 35)
+    val takenAt = f.optText("takenAt", 35) { return null }
     val width = if ("width" in f) f.reqInt("width", 1..100_000) ?: return null else null
     val height = if ("height" in f) f.reqInt("height", 1..100_000) ?: return null else null
     val durationMs = if ("durationMs" in f) f.reqLong("durationMs", 1L..MAX_DURATION_MS) ?: return null else null
     if (durationMs != null && kind != "video") return null
-    val place = f.optText("place", 120)
-    val album = f.optText("album", 160)
+    val place = f.optText("place", 120) { return null }
+    val album = f.optText("album", 160) { return null }
     val favorite = if ("favorite" in f) f.reqBool("favorite") ?: return null else null
     val sizeBytes = if ("sizeBytes" in f) f.reqLong("sizeBytes", 0L..MAX_SIZE_BYTES) ?: return null else null
     return SmartCard.GalleryMedia(name, kind, takenAt, width, height, durationMs, place, album, favorite, sizeBytes)
@@ -437,8 +441,10 @@ object SmartCardCatalog {
     return AnswerSources.clean(raw, max)
   }
 
-  private fun JsonObject.optText(key: String, max: Int): String? =
-    if (key !in this) null else reqText(key, max)
+  private inline fun JsonObject.optText(key: String, max: Int, onInvalid: () -> Nothing): String? {
+    if (key !in this) return null
+    return reqText(key, max) ?: onInvalid()
+  }
 
   private fun JsonObject.reqEnum(key: String, allowed: Set<String>): String? =
     (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it in allowed }
