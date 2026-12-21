@@ -17,6 +17,7 @@ import dev.antigravity.fluidengine.ai.tools.ToolText
 import dev.pampa.pampai.core.assistant.bridge.ProvaWrites
 import dev.pampa.pampai.core.assistant.music.FluidifyClient
 import dev.pampa.pampai.core.assistant.music.MusicItem
+import dev.pampa.pampai.core.assistant.sources.AnswerSources
 import dev.pampa.pampai.core.assistant.tools.ACTIONS_OFF
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
@@ -106,6 +107,12 @@ class MusicaAdessoTool : AiTool<PampaiToolContext> {
     ctx.fluidifyOrError()?.let { return it }
     val now = ctx.fluidify.nowPlaying() ?: return ToolOutput.error(NOT_RESPONDING)
     val item = now.item ?: return ToolText.output { line("fluidify", "niente in coda") }
+    val card = ToolCard(
+      domain = "music",
+      view = "track",
+      version = 1,
+      fields = trackCardFields(item, fallbackDurationMs = now.durationMillis),
+    ).validated()
     return ToolText.output {
       line("brano", item.title)
       item.artist?.let { line("artista", it) }
@@ -115,7 +122,12 @@ class MusicaAdessoTool : AiTool<PampaiToolContext> {
       line("coda", "${now.queueIndex + 1} di ${now.queueSize}")
       line("shuffle", if (now.shuffle) "on" else "off")
       line("ripeti", FluidifyClient.REPEAT_LABELS[now.repeat] ?: "—")
-    }
+    }.copy(result = ToolResultDetails(
+      ToolOutcome.COMPLETED,
+      entities = listOf(ToolEntityRef("fluidify", "track", item.mediaId)),
+      sources = listOf(ToolSourceRef("fluidify")),
+      card = card,
+    ))
   }
 }
 
@@ -129,7 +141,30 @@ class MusicaCodaTool : AiTool<PampaiToolContext> {
     ctx.fluidifyOrError()?.let { return it }
     val queue = ctx.fluidify.queue(args.int("quanti") ?: 15) ?: return ToolOutput.error(NOT_RESPONDING)
     if (queue.isEmpty()) return ToolText.output { line("coda", "vuota") }
-    return ToolText.output { items("in coda (dal brano attuale)", queue, 50) }
+    val card = ToolCard(
+      domain = "music",
+      view = "queue",
+      version = 1,
+      fields = buildJsonObject {
+        put("nowPlaying", trackCardFields(queue.first()))
+        put("next", buildJsonArray {
+          queue.drop(1).take(8).forEach { nextItem ->
+            add(buildJsonObject {
+              put("name", AnswerSources.clean(nextItem.title, 160) ?: AnswerSources.clean(nextItem.mediaId, 160) ?: "Brano")
+              put("artists", JsonArray(trackArtists(nextItem.artist).map(::JsonPrimitive)))
+            })
+          }
+        })
+      },
+    ).validated()
+    return ToolText.output { items("in coda (dal brano attuale)", queue, 50) }.copy(
+      result = ToolResultDetails(
+        ToolOutcome.COMPLETED,
+        entities = queue.map { ToolEntityRef("fluidify", "track", it.mediaId) },
+        sources = listOf(ToolSourceRef("fluidify")),
+        card = card,
+      ),
+    )
   }
 }
 
@@ -268,9 +303,22 @@ class PlaylistBraniTool : AiTool<PampaiToolContext> {
       ?: args.str("nome")?.let { n -> playlists.filter { Text.matches(n, it.title) }.maxByOrNull { Text.score(n, it.title) } }
       ?: return ToolOutput.error("playlist non identificata nella libreria")
     val tracks = ctx.fluidify.children(playlist.mediaId, 100) ?: return ToolOutput.error(NOT_RESPONDING)
+    val card = ToolCard(
+      domain = "music",
+      view = "playlist",
+      version = 1,
+      fields = buildJsonObject {
+        put("name", AnswerSources.clean(playlist.title, 160) ?: "Playlist")
+        put("trackCount", tracks.size)
+        AnswerSources.clean(playlist.artist, 120)?.let { put("owner", it) }
+      },
+    ).validated()
     return ToolText.output(3_000) { if (tracks.isEmpty()) line("brani", "nessuno") else items("brani", tracks, 40) }.copy(
-      result = libraryReceipt(tracks, "track").copy(entities = listOf(ToolEntityRef("fluidify", "playlist", playlist.mediaId)),
-        data = buildJsonObject { put("title", playlist.title); put("items", JsonArray(tracks.map { it.json() })) }))
+      result = libraryReceipt(tracks, "track").copy(
+        entities = listOf(ToolEntityRef("fluidify", "playlist", playlist.mediaId)),
+        data = buildJsonObject { put("title", playlist.title); put("items", JsonArray(tracks.map { it.json() })) },
+        card = card,
+      ))
   }
 }
 
@@ -348,6 +396,22 @@ fun musicTools(variant: PampaiVariant = PampaiVariant.Release): List<AiTool<Pamp
   add(MusicaDownloadTool())
   add(MusicaDispositiviTool())
   add(MusicaApriTool())
+}
+
+private const val MAX_TRACK_DURATION_MS = 86_400_000L
+
+private fun trackArtists(raw: String?): List<String> {
+  val cleaned = AnswerSources.clean(raw, 120) ?: return listOf("Artista sconosciuto")
+  return listOf(cleaned)
+}
+
+private fun trackCardFields(item: MusicItem, fallbackDurationMs: Long? = null): JsonObject = buildJsonObject {
+  put("name", AnswerSources.clean(item.title, 160) ?: AnswerSources.clean(item.mediaId, 160) ?: "Brano")
+  put("artists", JsonArray(trackArtists(item.artist).map(::JsonPrimitive)))
+  AnswerSources.clean(item.album, 160)?.let { put("album", it) }
+  val duration = item.durationMillis?.takeIf { it in 1L..MAX_TRACK_DURATION_MS }
+    ?: fallbackDurationMs?.takeIf { it in 1L..MAX_TRACK_DURATION_MS }
+  duration?.let { put("durationMs", it) }
 }
 
 private fun MusicItem.json() = buildJsonObject { put("id", mediaId); put("title", title); artist?.let { put("artist", it) }; put("browsable", browsable) }

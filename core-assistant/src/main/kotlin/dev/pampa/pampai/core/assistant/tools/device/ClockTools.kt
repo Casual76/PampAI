@@ -1,6 +1,7 @@
 package dev.pampa.pampai.core.assistant.tools.device
 
 import dev.pampa.pampai.core.assistant.receipts.ClockReceipts
+import dev.pampa.pampai.core.assistant.sources.AnswerSources
 import android.app.AlarmManager
 import android.content.Intent
 import android.provider.AlarmClock
@@ -11,15 +12,29 @@ import dev.antigravity.fluidengine.ai.tools.Args.list
 import dev.antigravity.fluidengine.ai.tools.Args.str
 import dev.antigravity.fluidengine.ai.tools.ConfirmationText
 import dev.antigravity.fluidengine.ai.tools.Schema
+import dev.antigravity.fluidengine.ai.tools.ToolCard
+import dev.antigravity.fluidengine.ai.tools.ToolFreshness
+import dev.antigravity.fluidengine.ai.tools.ToolOutcome
 import dev.antigravity.fluidengine.ai.tools.ToolOutput
+import dev.antigravity.fluidengine.ai.tools.ToolResultDetails
+import dev.antigravity.fluidengine.ai.tools.ToolSourceRef
 import dev.antigravity.fluidengine.ai.tools.ToolText
 import dev.pampa.pampai.core.assistant.tools.Dates
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
+import java.time.DayOfWeek
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZonedDateTime
 import java.util.Calendar
+import java.util.Locale
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 private val WEEKDAY_NAMES = mapOf(
   "lunedi" to Calendar.MONDAY, "martedi" to Calendar.TUESDAY, "mercoledi" to Calendar.WEDNESDAY, "giovedi" to Calendar.THURSDAY,
@@ -65,19 +80,38 @@ class SvegliaCreaTool : AiTool<PampaiToolContext> {
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     val time = Dates.parseTime(args.str("ora")) ?: return ToolOutput.error("ora non capita: usa \"7\", \"6:30\", \"6 e mezza\"")
     ctx.requireActions()?.let { return it }
+    val repeat = days(args.list("giorni"))
+    val label = args.str("etichetta")
     val intent = Intent(AlarmClock.ACTION_SET_ALARM)
       .putExtra(AlarmClock.EXTRA_HOUR, time.hour)
       .putExtra(AlarmClock.EXTRA_MINUTES, time.minute)
       .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
       .putExtra(AlarmClock.EXTRA_VIBRATE, true)
-    args.str("etichetta")?.let { intent.putExtra(AlarmClock.EXTRA_MESSAGE, it) }
-    days(args.list("giorni"))?.let { intent.putIntegerArrayListExtra(AlarmClock.EXTRA_DAYS, it) }
+    label?.let { intent.putExtra(AlarmClock.EXTRA_MESSAGE, it) }
+    repeat?.let { intent.putIntegerArrayListExtra(AlarmClock.EXTRA_DAYS, it) }
     if (!Device.launch(ctx, intent)) return ToolOutput.error("nessuna app Orologio risponde alle sveglie su questo telefono")
+    val nextDate = nextAlarmDate(ctx.nowDateTime, time, repeat)
+    val repeatNames = repeat.orEmpty().mapNotNull { CALENDAR_TO_WEEKDAY[it]?.second }.distinct()
+    val card = ToolCard(
+      domain = "clock",
+      view = "alarm",
+      version = 1,
+      fields = buildJsonObject {
+        put("date", nextDate.toString())
+        put("time", "%02d:%02d".format(Locale.ROOT, time.hour, time.minute))
+        AnswerSources.clean(label, 120)?.let { put("label", it) }
+        if (repeatNames.isNotEmpty()) put("repeatDays", JsonArray(repeatNames.map(::JsonPrimitive)))
+      },
+    ).validated()
     return ToolText.output {
       line("richiesta inviata a Orologio", "sveglia alle ${"%02d:%02d".format(time.hour, time.minute)}")
-      args.str("etichetta")?.let { line("etichetta", it) }
-      days(args.list("giorni"))?.let { line("giorni", args.list("giorni").joinToString(", ")) }
-    }
+      label?.let { line("etichetta", it) }
+      repeat?.let { line("giorni", args.list("giorni").joinToString(", ")) }
+    }.copy(result = ToolResultDetails(
+      ToolOutcome.ACCEPTED,
+      sources = listOf(ToolSourceRef("android.clock")),
+      card = card,
+    ))
   }
 }
 
@@ -92,11 +126,25 @@ class SvegliaProssimaTool : AiTool<PampaiToolContext> {
       ?: return ToolText.output { line("prossima sveglia", "nessuna impostata") }
     val at = ZonedDateTime.ofInstant(Instant.ofEpochMilli(next.triggerTime), ctx.zone)
     val minutes = (next.triggerTime - ctx.now()) / 60_000
+    val card = ToolCard(
+      domain = "clock",
+      view = "alarm",
+      version = 1,
+      fields = buildJsonObject {
+        put("date", at.toLocalDate().toString())
+        put("time", "%02d:%02d".format(Locale.ROOT, at.hour, at.minute))
+      },
+    ).validated()
     return ToolText.output {
       line("prossima sveglia", Dates.label(at))
       line("fra", if (minutes < 60) "$minutes minuti" else "${minutes / 60} ore e ${minutes % 60} minuti")
       line("nota", "per l'elenco completo l'utente apre l'app Orologio")
-    }
+    }.copy(result = ToolResultDetails(
+      ToolOutcome.COMPLETED,
+      sources = listOf(ToolSourceRef("android.clock")),
+      freshness = ToolFreshness(observedAtMillis = ctx.now()),
+      card = card,
+    ))
   }
 }
 
@@ -255,6 +303,31 @@ internal object Durations {
       s.takeIf { it > 0 }?.let { if (it == 1) "1 secondo" else "$it secondi" },
     ).joinToString(" e ").ifEmpty { "0 secondi" }
   }
+}
+
+private val CALENDAR_TO_WEEKDAY: Map<Int, Pair<DayOfWeek, String>> = mapOf(
+  Calendar.MONDAY to (DayOfWeek.MONDAY to "monday"),
+  Calendar.TUESDAY to (DayOfWeek.TUESDAY to "tuesday"),
+  Calendar.WEDNESDAY to (DayOfWeek.WEDNESDAY to "wednesday"),
+  Calendar.THURSDAY to (DayOfWeek.THURSDAY to "thursday"),
+  Calendar.FRIDAY to (DayOfWeek.FRIDAY to "friday"),
+  Calendar.SATURDAY to (DayOfWeek.SATURDAY to "saturday"),
+  Calendar.SUNDAY to (DayOfWeek.SUNDAY to "sunday"),
+)
+
+private fun nextAlarmDate(now: LocalDateTime, alarmTime: LocalTime, repeat: List<Int>?): LocalDate {
+  val today = now.toLocalDate()
+  val repeatDays = repeat.orEmpty().mapNotNull { CALENDAR_TO_WEEKDAY[it]?.first }.toSet()
+  if (repeatDays.isEmpty()) {
+    return if (alarmTime.isAfter(now.toLocalTime())) today else today.plusDays(1)
+  }
+  for (offset in 0L..7L) {
+    val candidate = today.plusDays(offset)
+    if (candidate.dayOfWeek in repeatDays && (offset > 0L || alarmTime.isAfter(now.toLocalTime()))) {
+      return candidate
+    }
+  }
+  return today.plusDays(1)
 }
 
 fun clockTools(): List<AiTool<PampaiToolContext>> = listOf(SvegliaCreaTool(), SvegliaProssimaTool(), SvegliaDisattivaTool(), SvegliaPosticipaTool(), TimerCreaTool(), TimerEliminaTool())

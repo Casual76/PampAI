@@ -1,9 +1,11 @@
 package dev.pampa.pampai.core.assistant.tools.device
 
 import dev.pampa.pampai.core.assistant.receipts.CalendarReceipts
+import dev.pampa.pampai.core.assistant.sources.AnswerSources
 import android.Manifest
 import android.content.ContentUris
 import android.content.ContentValues
+import android.content.Context
 import android.provider.CalendarContract
 import dev.antigravity.fluidengine.ai.tools.*
 import kotlinx.serialization.json.*
@@ -21,8 +23,12 @@ import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import dev.pampa.pampai.core.assistant.tools.Text
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.ZonedDateTime
+import java.util.Locale
 import java.util.TimeZone
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -32,7 +38,10 @@ import kotlinx.serialization.json.JsonObject
 internal data class CalendarEvent(val eventId: Long, val title: String, val begin: Long, val end: Long, val allDay: Boolean, val location: String?, val calendar: String?)
 
 internal object CalendarAccess {
-  suspend fun instances(ctx: PampaiToolContext, from: Long, to: Long, query: String?): List<CalendarEvent> = withContext(Dispatchers.IO) {
+  suspend fun instances(ctx: PampaiToolContext, from: Long, to: Long, query: String?): List<CalendarEvent> =
+    instances(ctx.app, from, to, query)
+
+  suspend fun instances(context: Context, from: Long, to: Long, query: String?): List<CalendarEvent> = withContext(Dispatchers.IO) {
     val uri = CalendarContract.Instances.CONTENT_URI.buildUpon().let { b ->
       ContentUris.appendId(b, from)
       ContentUris.appendId(b, to)
@@ -43,7 +52,7 @@ internal object CalendarAccess {
       CalendarContract.Instances.ALL_DAY, CalendarContract.Instances.EVENT_LOCATION, CalendarContract.Instances.CALENDAR_DISPLAY_NAME,
     )
     val out = mutableListOf<CalendarEvent>()
-    (ctx.app.contentResolver.query(uri, projection, null, null, "${CalendarContract.Instances.BEGIN} ASC") ?: error("calendario non disponibile" )).use { c ->
+    (context.contentResolver.query(uri, projection, null, null, "${CalendarContract.Instances.BEGIN} ASC") ?: error("calendario non disponibile")).use { c ->
       while (c.moveToNext()) {
         val title = c.getString(1)?.takeIf { it.isNotBlank() } ?: "(senza titolo)"
         if (query != null && !Text.matches(query, title)) continue
@@ -96,7 +105,13 @@ class EventiCalendarioTool : AiTool<PampaiToolContext> {
     val range = Dates.range(args.str("da"), args.str("a"), ctx.today, defaultDays = 7)
     val from = range.start.atStartOfDay(ctx.zone).toInstant().toEpochMilli()
     val to = range.endInclusive.plusDays(1).atStartOfDay(ctx.zone).toInstant().toEpochMilli()
-    val events = CalendarAccess.instances(ctx, from, to, args.str("cerca"))
+    val query = args.str("cerca")
+    val events = CalendarAccess.instances(ctx, from, to, query)
+    val card = when {
+      query == null && range.start == range.endInclusive -> buildCalendarDayCard(range.start, events, ctx.zone)
+      events.size == 1 -> buildCalendarEventCard(events.single(), ctx.zone)
+      else -> null
+    }
     return ToolText.output {
       line("periodo", "${Dates.label(range.start)} → ${Dates.label(range.endInclusive)}")
       if (events.isEmpty()) line("eventi", "nessuno") else {
@@ -108,7 +123,8 @@ class EventiCalendarioTool : AiTool<PampaiToolContext> {
       data = buildJsonObject { put("items", buildJsonArray { events.forEach { e -> add(buildJsonObject { put("id", e.eventId); put("title", e.title); put("begin", e.begin); put("end", e.end) }) } }) },
       entities = events.map { ToolEntityRef("android.calendar", "event", it.eventId.toString(), ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, it.eventId).toString()) },
       sources = listOf(ToolSourceRef("android.calendar")), coverage = ToolCoverage(true, from.toString(), to.toString()),
-      freshness = ToolFreshness(observedAtMillis = ctx.now()), pagination = ToolPagination(hasMore = false, total = events.size.toLong())))
+      freshness = ToolFreshness(observedAtMillis = ctx.now()), pagination = ToolPagination(hasMore = false, total = events.size.toLong()),
+      card = card))
   }
 }
 
@@ -277,6 +293,62 @@ class EventoEliminaTool : AiTool<PampaiToolContext> {
 }
 
 fun calendarTools(): List<AiTool<PampaiToolContext>> = listOf(EventiCalendarioTool(), EventoCreaTool(), EventoModificaTool(), EventoEliminaTool())
+
+/** F12.pampai.7b · Scheda `calendar/day` v1 validata (fino a 12 eventi). */
+internal fun buildCalendarDayCard(date: LocalDate, events: List<CalendarEvent>, zone: ZoneId): ToolCard? = ToolCard(
+  domain = "calendar",
+  view = "day",
+  version = 1,
+  fields = buildJsonObject {
+    put("date", date.toString())
+    put("events", buildJsonArray {
+      events.take(12).forEach { e ->
+        add(buildJsonObject {
+          put("title", AnswerSources.clean(e.title, 160) ?: "(senza titolo)")
+          if (!e.allDay) {
+            val begin = Instant.ofEpochMilli(e.begin).atZone(zone)
+            put("time", "%02d:%02d".format(Locale.ROOT, begin.hour, begin.minute))
+            if (e.end > e.begin) {
+              val end = Instant.ofEpochMilli(e.end).atZone(zone)
+              put("endTime", "%02d:%02d".format(Locale.ROOT, end.hour, end.minute))
+            }
+          }
+          AnswerSources.clean(e.location, 160)?.let { put("place", it) }
+        })
+      }
+    })
+  },
+).validated()
+
+/** F12.pampai.7b · Scheda `calendar/event` v1 validata per un singolo evento. */
+internal fun buildCalendarEventCard(event: CalendarEvent, zone: ZoneId): ToolCard? {
+  val effectiveZone = if (event.allDay) ZoneOffset.UTC else zone
+  val begin = Instant.ofEpochMilli(event.begin).atZone(effectiveZone)
+  return ToolCard(
+    domain = "calendar",
+    view = "event",
+    version = 1,
+    fields = buildJsonObject {
+      put("title", AnswerSources.clean(event.title, 160) ?: "(senza titolo)")
+      put("date", begin.toLocalDate().toString())
+      if (event.allDay) {
+        if (event.end > event.begin + 86_400_000L) {
+          val endDate = Instant.ofEpochMilli(event.end - 1L).atZone(ZoneOffset.UTC).toLocalDate()
+          if (endDate > begin.toLocalDate()) put("endDate", endDate.toString())
+        }
+      } else {
+        put("time", "%02d:%02d".format(Locale.ROOT, begin.hour, begin.minute))
+        if (event.end > event.begin) {
+          val end = Instant.ofEpochMilli(event.end).atZone(zone)
+          put("endTime", "%02d:%02d".format(Locale.ROOT, end.hour, end.minute))
+          if (end.toLocalDate() > begin.toLocalDate()) put("endDate", end.toLocalDate().toString())
+        }
+      }
+      AnswerSources.clean(event.location, 160)?.let { put("place", it) }
+      event.eventId.takeIf { it > 0L }?.let { put("id", it.toString()) }
+    },
+  ).validated()
+}
 
 @Suppress("unused")
 private val keepImports = listOf(LocalTime.NOON)
