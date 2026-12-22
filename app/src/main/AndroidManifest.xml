@@ -99,13 +99,15 @@
     </activity>
 
     <!-- Dal pop-up sul telefono bloccato alle impostazioni di PampAI: chiede lo sblocco, poi apre MainActivity. Sopra lo
-         schermo bloccato perche' solo un'Activity che si vede puo' chiederlo; trasparente, non mostra niente. -->
+         schermo bloccato perche' solo un'Activity che si vede puo' chiederlo; trasparente, non mostra niente. Rifarla
+         quando il telefono si gira perderebbe la richiesta in corso, e non ha niente da ridisegnare. -->
     <activity
         android:name=".assist.SbloccaPrimaActivity"
         android:exported="false"
         android:excludeFromRecents="true"
         android:taskAffinity=""
         android:showWhenLocked="true"
+        android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"
         android:theme="@style/Theme.PampAI.Transparent" />
 
     <!-- L'assistente di sistema: il servizio, la sessione e il riconoscitore passante. -->
