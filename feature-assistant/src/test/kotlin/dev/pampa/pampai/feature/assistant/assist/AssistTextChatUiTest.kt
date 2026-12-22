@@ -5,16 +5,16 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.bridge.ReadyState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
@@ -201,6 +201,7 @@ class AssistTextChatUiTest {
       context = ApplicationProvider.getApplicationContext(),
       hostProvider = { host },
       chatFlow = rows,
+      saved = SavedStateHandle(),
       turnsFlow = flowOf(textTurns),
       ask = { _, q, _, _ ->
         sentQuestions += q
@@ -255,7 +256,7 @@ class AssistTextChatUiTest {
     assertNull(vm.state.value.switchReason)
 
     rule.onAllNodesWithText("Come scrivere una email formale").onFirst().assertExists()
-    rule.onNodeWithText("Chat · ", substring = true).assertExists()
+    rule.onAllNodesWithText("Chat · ", substring = true).onFirst().assertExists()
     rule.onAllNodesWithText("Continua la chat…", substring = true, useUnmergedTree = true).onFirst().assertExists()
     rule.onNodeWithTag(ASSIST_CHAT_DISCLOSURE_TAG).assertDoesNotExist()
     rule.onNodeWithTag(ASSIST_CHAT_PAGES_TAG).assertDoesNotExist()
@@ -268,13 +269,12 @@ class AssistTextChatUiTest {
 
     // Invio domanda
     rule.onNode(hasSetTextAction()).performTextInput("Riscrivi il finale")
-    rule.onNodeWithTag(ASSIST_CHAT_SEND_TAG).performClick()
+    rule.onNodeWithTag("aria-final-action").performClick()
     rule.waitUntil(5_000) { sentQuestions.isNotEmpty() }
     assertEquals(listOf("Riscrivi il finale"), sentQuestions)
 
     // Elimina chat: dialogo specifico senza citare copie di file
-    rule.onNode(hasTestTag(ASSIST_CHAT_LIST_TAG)).performScrollToNode(hasTestTag(ASSIST_CHAT_DELETE_TAG))
-    rule.onNodeWithTag(ASSIST_CHAT_DELETE_TAG).performSemanticsAction(SemanticsActions.OnClick)
+    rule.onNodeWithContentDescription("Elimina chat").performClick()
     rule.waitForIdle()
     rule.onNodeWithText("Toglie da PampAI questa chat e le sue domande.").assertExists()
     rule.onNodeWithText("Elimina").performSemanticsAction(SemanticsActions.OnClick)

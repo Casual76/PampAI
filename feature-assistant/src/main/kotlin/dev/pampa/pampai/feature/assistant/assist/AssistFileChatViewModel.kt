@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatTurn
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileCapabilities
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
@@ -17,10 +18,12 @@ import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileModels
 import dev.pampa.pampai.core.assistant.db.AssistChatEntity
 import dev.pampa.pampai.core.assistant.db.AssistChatTurnEntity
 import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
-import java.util.UUID
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -31,6 +34,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -39,8 +43,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  * domande scritte qui passano da [AssistFileChatService] (la fila della chat, il controllo del modello, il termine della
  * copia). Il nome dell'app dalla tabella o dal sistema (su IO). Un errore mostra solo parole di PampAI, mai il messaggio.
  *
- * Correzioni giro 1: la copia scaduta per l'ora si vede subito (L11); la bozza si svuota solo per una domanda partita
- * davvero ([AssistFileChatUi.sent]), non per una bloccata o fallita; il nome del modello di adesso per
+ * Correzioni giro 1: la copia scaduta per l'ora si vede subito (L11); una domanda bloccata o fallita non si perde, torna nel
+ * campo ([AssistFileChatUi.returned]); il nome del modello di adesso per
  * `FluidAssistFileModelSwitch`; [refresh] anche al ritorno sulla pagina; i giorni della copia dell'ospite; «cambia» sulla
  * pillola e' un avviso ([AssistFileChatUi.notice]), non un errore. L7: [delete] non chiama indietro (la pagina esce una
  * volta sola, quando la chat manca) e l'eliminazione e' durevole (`AssistChatRepository`).
@@ -61,6 +65,7 @@ class AssistFileChatViewModel internal constructor(
   private val clock: () -> Long = System::currentTimeMillis,
   private val inspectModel: (suspend (chatId: String) -> ModelSnapshot)? = null,
   private val isTextChat: (suspend (chatId: String) -> Boolean)? = null,
+  private val saved: SavedStateHandle,
 ) : ViewModel() {
 
   internal data class ModelSnapshot(val switch: AiAssistError?, val cost: String?, val modelName: String?)
@@ -98,6 +103,7 @@ class AssistFileChatViewModel internal constructor(
       }
     },
     isTextChat = { id -> store.chat(id)?.text == true },
+    saved = savedState,
   )
 
   /** Quello che la pagina sa oltre al database: la domanda in corso, l'errore, il modello che non legge la chat. */
@@ -111,12 +117,18 @@ class AssistFileChatViewModel internal constructor(
     val deleted: Boolean = false,
     val notice: String? = null,
     val modelName: String? = null,
-    val sent: Int = 0,
+    val asking: Asking? = null,
+    val returned: String? = null,
     val tick: Int = 0,
   )
 
+  /** Una domanda in corso: il testo, e l'ultimo turno che c'era quando e' partita (il suo, salvato, viene dopo). */
+  private class Asking(val text: String, val after: Int) {
+    fun savedIn(seq: Int, fromApp: Boolean) = !fromApp && seq > after
+  }
+
   private val chatFlowRef = chatFlow
-  private val vmId = UUID.randomUUID().toString()
+  private val turnsFlowRef = turnsFlow
   private val metaCache = AppMetaCache(context, hostProvider().policy)
   private val keepDays = runCatching { hostProvider().fileKeepDays }.getOrDefault(AiAssistFileCapabilities.DefaultKeepDays)
   private val local = MutableStateFlow(Local())
@@ -127,28 +139,41 @@ class AssistFileChatViewModel internal constructor(
     local,
   ) { chat, turns, l ->
     if (chat == null || !chat.ready || l.deleted) {
-      AssistFileChatUi(chatId = chatId, app = chat?.owner.orEmpty(), appLabel = "", fileName = "", missing = true, vmId = vmId)
+      AssistFileChatUi(chatId = chatId, app = chat?.owner.orEmpty(), appLabel = "", fileName = "", missing = true)
     } else {
       val label = metaCache.resolve(chat.owner).label
       val switch = if (chat.text) null else switchOf(l.switch)
-      assistFileChatUi(chat, turns, label, keepDays, if (chat.text) null else l.cost, now = clock()).copy(
+      val ui = assistFileChatUi(chat, turns, label, keepDays, if (chat.text) null else l.cost, now = clock())
+      // Il turno appena salvato prende il posto della domanda in corso, nello stesso fotogramma.
+      val asking = l.asking?.takeUnless { now -> ui.turns.any { now.savedIn(it.seq, it.fromApp) } }
+      ui.copy(
         switchReason = switch?.first,
         pageLimit = switch?.second,
-        busy = l.busy,
+        busy = l.busy && (l.asking == null || asking != null),
         queued = l.queued,
-        streaming = l.streaming,
+        asking = asking?.text,
+        streaming = l.streaming.takeIf { asking != null },
         error = l.error,
         notice = l.notice,
         modelName = if (chat.text) null else l.modelName,
-        sent = l.sent,
-        vmId = vmId,
+        returned = l.returned,
       )
     }
   }
     .flowOn(Dispatchers.IO)
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AssistFileChatUi(chatId = chatId, app = "", appLabel = "", fileName = "", vmId = vmId))
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AssistFileChatUi(chatId = chatId, app = "", appLabel = "", fileName = "", loaded = false))
+
+  /** Ferma la domanda in corso; null se non ce n'e' una. */
+  private var stopAsking: (() -> Unit)? = null
 
   init {
+    // Il processo e' finito mentre Aria rispondeva: la domanda, se non e' nella chat, torna nel campo.
+    saved.remove<String>(IN_FLIGHT)?.let { lost ->
+      viewModelScope.launch {
+        val last = turnsNow().lastOrNull { it.origin == AiAssistChatTurn.OriginPampai }
+        if (last?.question != lost || last.outcome != DONE) local.update { it.copy(returned = lost) }
+      }
+    }
     refresh()
   }
 
@@ -188,30 +213,58 @@ class AssistFileChatViewModel internal constructor(
 
   fun send(question: String) {
     val text = question.trim()
-    if (text.isEmpty() || local.value.busy) return
-    local.update { it.copy(busy = true, queued = false, streaming = null, error = null, notice = null) }
+    if (text.isEmpty()) return
+    // Una domanda alla volta. La precedente si sta ancora chiudendo: questa non si perde, torna nel campo.
+    if (local.value.busy) return local.update { it.copy(returned = text) }
+    val asking = Asking(text, after = state.value.turns.maxOfOrNull { it.seq } ?: 0)
+    saved[IN_FLIGHT] = text
+    local.update { it.copy(busy = true, queued = false, asking = asking, streaming = null, error = null, notice = null) }
     viewModelScope.launch {
-      val outcome = try {
-        withContext(Dispatchers.IO) {
+      // Null: l'ha fermata la persona. La richiesta si chiude davvero, e quello che era arrivato e' gia' salvato nel suo turno.
+      val outcome = supervisorScope {
+        val work = async(Dispatchers.IO) {
           ask(chatId, text, { local.update { it.copy(queued = true) } }, { partial -> local.update { it.copy(queued = false, streaming = partial) } })
         }
-      } catch (e: CancellationException) {
-        throw e
-      } catch (e: Throwable) {
-        AssistFileChatService.Outcome.Failed(AiAssistError.Failed)
+        stopAsking = { work.cancel() }
+        try {
+          work.await()
+        } catch (e: CancellationException) {
+          currentCoroutineContext().ensureActive()
+          null
+        } catch (e: Throwable) {
+          AssistFileChatService.Outcome.Failed(AiAssistError.Failed)
+        }
       }
+      stopAsking = null
+      val inChat = turnsNow().any { asking.savedIn(it.seq, fromApp = it.origin != AiAssistChatTurn.OriginPampai) }
+      // La pagina passa dalla domanda in corso al suo turno in un colpo solo: prima si aspetta che lo veda.
+      if (inChat) withTimeoutOrNull(TURN_SEEN_MILLIS) { state.first { ui -> ui.turns.any { asking.savedIn(it.seq, it.fromApp) } } }
+      saved.remove<String>(IN_FLIGHT)
       local.update { l ->
-        // L11: la bozza si svuota solo per una domanda partita e salvata (`sent`); bloccata o fallita, resta.
         when (outcome) {
-          is AssistFileChatService.Outcome.Done -> l.copy(switch = null, sent = l.sent + 1)
-          is AssistFileChatService.Outcome.Blocked -> l.copy(switch = outcome.error)
-          is AssistFileChatService.Outcome.Failed -> l.copy(error = failureText(outcome.code, isText = state.value.isText))
+          is AssistFileChatService.Outcome.Done -> l.copy(switch = null)
+          is AssistFileChatService.Outcome.Blocked -> l.copy(switch = outcome.error, returned = text)
+          is AssistFileChatService.Outcome.Failed -> l.copy(error = failureText(outcome.code, isText = state.value.isText), returned = text)
           AssistFileChatService.Outcome.NotFound -> l.copy(deleted = true)
-          is AssistFileChatService.Outcome.PersistenceFailed -> l.copy(error = PERSISTENCE_FAILED)
-        }.copy(busy = false, queued = false, streaming = null)
+          is AssistFileChatService.Outcome.PersistenceFailed -> l.copy(error = PERSISTENCE_FAILED, returned = text)
+          null -> if (inChat) l else l.copy(returned = text)
+        }.copy(busy = false, queued = false, asking = null, streaming = null)
       }
     }
   }
+
+  /** «Ferma»: chiude la richiesta. Il testo gia' arrivato resta nella chat; una domanda non ancora partita torna nel campo. */
+  fun stop() {
+    stopAsking?.invoke()
+  }
+
+  /** Il campo ha ripreso la domanda di [AssistFileChatUi.returned]. */
+  fun questionTaken() {
+    local.update { it.copy(returned = null) }
+  }
+
+  private suspend fun turnsNow(): List<AssistChatTurnEntity> =
+    runCatching { withContext(Dispatchers.IO) { turnsFlowRef.first() } }.getOrDefault(emptyList())
 
   fun setTools(enabled: Boolean) {
     viewModelScope.launch {
@@ -251,6 +304,13 @@ class AssistFileChatViewModel internal constructor(
   companion object {
     /** L'argomento della rotta (`assist-chat/{chatId}`). */
     const val CHAT_ID = "chatId"
+
+    /** La domanda in corso, tenuta anche se il processo muore. */
+    private const val IN_FLIGHT = "assist-chat-in-flight"
+    private const val DONE = "done"
+
+    /** Quanto si aspetta, al piu', che la pagina veda il turno appena salvato. */
+    private const val TURN_SEEN_MILLIS = 1_000L
 
     internal fun failureText(code: String, isText: Boolean = false): String = when (code) {
       AiAssistError.LimitReached -> "Hai raggiunto il limite di spesa o di domande: riprova più tardi."

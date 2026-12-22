@@ -69,10 +69,12 @@ data class AssistFileChatUi(
   val modelName: String? = null,
   /** L11: i giorni della copia dell'ospite. */
   val keepDays: Int = 30,
-  /** L11: quante domande sono partite davvero da qui (la bozza si svuota solo allora). */
-  val sent: Int = 0,
-  /** L11/R8: identita' dell'istanza ViewModel, per distinguere rotazione (stesso VM) da morte processo (nuovo VM). */
-  val vmId: String = "",
+  /** La domanda scritta qui a cui Aria sta rispondendo: si vede subito, sopra la risposta che arriva. */
+  val asking: String? = null,
+  /** L11: una domanda che non e' partita, o fermata prima di partire: torna nel campo, senza cancellare quello che c'e'. */
+  val returned: String? = null,
+  /** Falso finche' la chat non e' stata letta: la pagina si apre in fondo solo quando sa dov'e' il fondo. */
+  val loaded: Boolean = true,
   val isText: Boolean = false,
   /** F12.pampai.19: una conversazione importata da un'altra app (`assist_import`): e' anche una chat di testo. */
   val isImported: Boolean = false,
