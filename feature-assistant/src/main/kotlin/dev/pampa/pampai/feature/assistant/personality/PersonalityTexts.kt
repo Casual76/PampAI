@@ -37,6 +37,8 @@ internal object PersonalityTexts {
   const val LEAVE_MESSAGE = "Quello che hai cambiato nella personalità andrà perso."
   const val LEAVE_STAY = "Resta qui"
   const val LEAVE_CONFIRM = "Esci senza salvare"
+  /** Al posto di «Salva» quando la scrittura dura. */
+  const val SAVING = "Sto salvando…"
   const val SAVING_TITLE = "Sto ancora salvando"
   const val SAVING_MESSAGE = "Finisco anche se esci. Se però non ci riesco, quello che hai cambiato andrà perso."
   const val SAVING_CONFIRM = "Esci"

@@ -10,7 +10,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -55,6 +57,9 @@ import kotlinx.coroutines.launch
 
 /** Quanto si aspetta un salvataggio in corso prima di chiedere se uscire lo stesso. */
 private const val LEAVE_PATIENCE_MILLIS = 800L
+
+/** Da quando un salvataggio che dura si dice sul tasto. */
+private const val SAVING_SHOWN_AFTER_MILLIS = 300L
 
 internal const val PERSONALITY_EDITOR_TAG = "personality-editor"
 internal const val PERSONALITY_SAVE_TAG = "personality-save"
@@ -158,17 +163,33 @@ internal fun PersonalityScreen(
   // tornare a uno di prima. Toccare «Salva» non basta: la scrittura puo' non riuscire, o l'app chiudersi prima.
   var dirty by rememberSaveable { mutableStateOf(false) }
   // «Salva» riordina il testo nelle tre sezioni: si confronta quello che verrebbe scritto.
-  fun safe(text: String) = editable && (text == state.soulText || PersonalityText.canonicalize(text) == state.soulText)
-  LaunchedEffect(editable, state.soulText) {
-    if (!dirty || safe(draft)) {
-      draft = state.soulText
-      dirty = false
+  // Finche' una scrittura e' in corso niente e' al sicuro: in fila puo' esserci ancora un altro testo.
+  fun safe(text: String) = editable && saving == null && (text == state.soulText || PersonalityText.canonicalize(text) == state.soulText)
+  LaunchedEffect(editable, state.soulText, saving) {
+    when {
+      // Usciti durante un salvataggio e rientrati: il testo della persona e' quello che si sta scrivendo.
+      saving != null -> if (!dirty) {
+        draft = saving
+        dirty = true
+      }
+      !dirty || safe(draft) -> {
+        draft = state.soulText
+        dirty = false
+      }
     }
   }
   var confirmDefault by rememberSaveable { mutableStateOf(false) }
   var confirmLeave by rememberSaveable { mutableStateOf(false) }
   val unsaved = dirty && !safe(draft)
   val savingDraft = unsaved && saving == draft
+  // Un salvataggio normale dura un attimo: «Sto salvando…» compare solo se si fa aspettare.
+  val savingSlowly by produceState(initialValue = false, savingDraft) {
+    value = false
+    if (savingDraft) {
+      delay(SAVING_SHOWN_AFTER_MILLIS)
+      value = true
+    }
+  }
   // La freccia e il gesto Indietro passano dalla stessa domanda. Col gestore acceso il gesto non mostra nemmeno l'anteprima
   // della pagina sotto: la pagina resta ferma e compare la domanda.
   // Se quel testo si sta gia' salvando si aspetta un attimo: appena e' al sicuro si esce, senza una domanda che lampeggia.
@@ -195,9 +216,16 @@ internal fun PersonalityScreen(
     }
   }
   // Il testo che la persona ha accettato di lasciare tornando a uno di prima. Se il ritorno non riesce, resta la sua bozza.
-  var givenUp by remember { mutableStateOf<String?>(null) }
+  // Resta anche girando il telefono; vale per il primo ritorno dopo quel sì ([givenUpAfter]), non per uno di prima.
+  var givenUp by rememberSaveable { mutableStateOf<String?>(null) }
+  var givenUpAfter by rememberSaveable { mutableIntStateOf(0) }
+  fun giveUp() {
+    givenUp = draft
+    givenUpAfter = restored?.number ?: 0
+  }
   LaunchedEffect(restored) {
-    if (restored != null && givenUp == draft) {
+    if (restored == null || restored.number <= givenUpAfter) return@LaunchedEffect
+    if (givenUp == draft) {
       draft = restored.text
       dirty = false
     }
@@ -245,6 +273,8 @@ internal fun PersonalityScreen(
         FluidTextField(
           value = draft,
           onValueChange = {
+            // Chi scrive, o apre un'altra domanda, non sta piu' uscendo.
+            leaving = false
             draft = it
             dirty = !safe(it)
           },
@@ -258,7 +288,7 @@ internal fun PersonalityScreen(
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
           FluidButton(
-            text = PersonalityTexts.SAVE,
+            text = if (savingSlowly) PersonalityTexts.SAVING else PersonalityTexts.SAVE,
             onClick = { onSave(draft) },
             enabled = editable && changed && !tooLong && !savingDraft,
             modifier = Modifier.testTag(PERSONALITY_SAVE_TAG),
@@ -278,7 +308,7 @@ internal fun PersonalityScreen(
         FluidListRow(
           title = PersonalityTexts.RESTORE_DEFAULT,
           subtitle = PersonalityTexts.RESTORE_DEFAULT_DETAIL,
-          onClick = if (editable && !state.isDefault) ({ confirmDefault = true }) else null,
+          onClick = if (editable && !state.isDefault) ({ leaving = false; confirmDefault = true }) else null,
           disclosure = false,
           modifier = Modifier.testTag(PERSONALITY_DEFAULT_TAG),
         )
@@ -289,7 +319,7 @@ internal fun PersonalityScreen(
         FluidSectionHeader(PersonalityTexts.HISTORY_TITLE, detail = PersonalityTexts.historyDetail(state.history.size, state.mergedVersions))
       }
       state.history.forEach { version ->
-        item(key = "version-${version.id}") { VersionRow(version, current = version.id == currentId, enabled = editable) { restoring = version.id } }
+        item(key = "version-${version.id}") { VersionRow(version, current = version.id == currentId, enabled = editable) { leaving = false; restoring = version.id } }
       }
     }
   }
@@ -315,7 +345,7 @@ internal fun PersonalityScreen(
       message = PersonalityTexts.restoreDefaultMessage(unsaved),
       actions = listOf(
         FluidAlertAction("Annulla", { confirmDefault = false }),
-        FluidAlertAction(PersonalityTexts.RESTORE_DEFAULT, { confirmDefault = false; givenUp = draft; onRestoreDefault() }, FluidAlertAction.Emphasis.Preferred),
+        FluidAlertAction(PersonalityTexts.RESTORE_DEFAULT, { confirmDefault = false; giveUp(); onRestoreDefault() }, FluidAlertAction.Emphasis.Preferred),
       ),
     )
   }
@@ -326,7 +356,7 @@ internal fun PersonalityScreen(
       message = PersonalityTexts.restoreVersionMessage(unsaved),
       actions = listOf(
         FluidAlertAction("Annulla", { restoring = null }),
-        FluidAlertAction(PersonalityTexts.RESTORE_VERSION, { restoring = null; givenUp = draft; onRestoreVersion(id) }, FluidAlertAction.Emphasis.Preferred),
+        FluidAlertAction(PersonalityTexts.RESTORE_VERSION, { restoring = null; giveUp(); onRestoreVersion(id) }, FluidAlertAction.Emphasis.Preferred),
       ),
     )
   }
