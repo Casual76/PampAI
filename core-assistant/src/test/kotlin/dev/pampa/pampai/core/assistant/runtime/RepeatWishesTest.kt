@@ -75,7 +75,7 @@ class RepeatWishesTest {
     fun shown(tool: String, known: Set<String>, vararg args: Pair<String, String>) =
       RepeatSheet.detail(RepeatDoubt(call(tool, *args), listOf(row(tool, "{}", ToolOutcome.COMPLETED))), known).substringAfter("Adesso partirebbe:\n• ")
     assertEquals("un promemoria (alle 18:30)", shown("promemoria_crea", emptySet(), "testo" to secret, "quando" to "alle 18:30"))
-    assertEquals("una sveglia (alle 07:00)", shown("sveglia_crea", emptySet(), "ora" to "7", "etichetta" to secret))
+    assertEquals("una sveglia (alle 07:00)", shown("sveglia_crea", emptySet(), "ora" to "07:00", "etichetta" to secret))
     assertEquals("la torcia (accendere)", shown("torcia", emptySet(), "stato" to "on"))
     assertEquals("il volume (40%)", shown("volume", emptySet(), "livello" to "40"))
     assertEquals("un messaggio (Persona Inventata)", shown("messaggio_prepara", setOf("Persona Inventata"), "contatto" to "Persona Inventata", "testo" to secret))

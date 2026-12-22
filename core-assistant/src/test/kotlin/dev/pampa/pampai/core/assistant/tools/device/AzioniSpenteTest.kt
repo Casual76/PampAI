@@ -17,6 +17,7 @@ import dev.pampa.pampai.core.assistant.assist.CALLER_LABEL
 import dev.pampa.pampai.core.assistant.assist.FakeBridge
 import dev.pampa.pampai.core.assistant.assist.appSet
 import dev.pampa.pampai.core.assistant.db.ReminderEntity
+import dev.antigravity.fluidengine.ai.tools.modelText
 import dev.pampa.pampai.core.assistant.music.MusicItem
 import dev.pampa.pampai.core.assistant.music.NowPlaying
 import dev.pampa.pampai.core.assistant.permissions.PermissionGate
@@ -78,7 +79,7 @@ class AzioniSpenteTest {
 
   /** Con questi argomenti ogni strumento farebbe davvero qualcosa. Uno strumento nuovo che ne ha bisogno va aggiunto qui. */
   private val working: Map<String, JsonObject> = mapOf(
-    "sveglia_crea" to args("ora" to "7"), "sveglia_disattiva" to args("quale" to "tutte"), "timer_crea" to args("durata" to "10 minuti"),
+    "sveglia_crea" to args("ora" to "07:00"), "sveglia_disattiva" to args("quale" to "tutte"), "timer_crea" to args("durata" to "10 minuti"),
     "evento_crea" to args("titolo" to "Prova", "inizio" to "domani alle 15"), "evento_modifica" to args("id" to 1, "titolo" to "Prova"), "evento_elimina" to args("id" to 1),
     "chiama" to args("numero" to "333 000 0000"), "messaggio_prepara" to args("numero" to "333 000 0000", "testo" to "arrivo"),
     "email_prepara" to args("testo" to "arrivo"), "condividi" to args("testo" to "prova"), "notifica_chiudi" to args("tutte" to "true"),
@@ -189,6 +190,60 @@ class AzioniSpenteTest {
     assertTrue(exact, !exact.contains("nessuna ora"))
     assertTrue(PromemoriaCreaTool().run(args("testo" to "prova", "quando" to "domani sera"), ctx).text.startsWith("errore"))
     assertEquals(2, times.size)
+  }
+
+  /** Una data non chiara non fa partire niente: il modello la riscrive e il registro lascia passare il secondo tentativo. */
+  @Test fun anUnclearDateCanBeWrittenAgain() = runBlocking {
+    val ctx = context(actions = true)
+    val (_, times) = reminders(ctx)
+    val db = androidx.room.Room.inMemoryDatabaseBuilder(app, dev.pampa.pampai.core.assistant.db.PampaiDatabase::class.java).build()
+    try {
+      val attempt = dev.pampa.pampai.core.assistant.receipts.OperationLedger(db).attempt(1, "domanda", 2, { true })
+      val tools = listOf(
+        Triple(PromemoriaCreaTool(), args("testo" to "prova", "quando" to "martedì 22 sera"), args("testo" to "prova", "quando" to "2026-12-22 20:00")),
+        Triple(EventoCreaTool(), args("titolo" to "prova", "inizio" to "venerdì 8 mattina"), args("titolo" to "prova", "inizio" to "2027-01-08 08:00")),
+        Triple(SvegliaCreaTool(), args("ora" to "8.05 pm"), args("ora" to "20:05")),
+      )
+      for ((tool, unclear, clear) in tools) {
+        val first = dev.antigravity.fluidengine.ai.provider.ToolCall("prima-${tool.name}", tool.name, unclear)
+        val execution = attempt.prepare(first)
+        val out = tool.run(unclear, ctx)
+        assertTrue(out.text, out.text.startsWith("errore") && (out.text.contains("2026-12-23 18:30") && out.text.contains("lunedì 21 dicembre 2026 (2026-12-21)") || out.text.contains("Riscrivila cosi': 18:30")))
+        assertTrue(out.modelText(4_000), out.modelText(4_000).startsWith("[esito: errore; si può riprovare]"))
+        attempt.onOutput(first, execution, out)
+        // Prima della correzione qui il registro fermava tutto: «un'azione forse era gia' partita».
+        attempt.prepare(dev.antigravity.fluidengine.ai.provider.ToolCall("seconda-${tool.name}", tool.name, clear))
+      }
+      assertEquals("nessun promemoria dalla data non chiara", 0, times.size)
+      PromemoriaCreaTool().run(tools[0].third, ctx)
+      assertEquals(LocalDateTime.of(2026, 12, 22, 20, 0).atZone(rome).toInstant().toEpochMilli(), times.single())
+    } finally { db.close() }
+  }
+
+  /** La data che stampano i promemoria, creati ed elencati, vale per crearne un altro alla stessa ora. */
+  @Test fun printedReminderDatesAreReadBack() = runBlocking {
+    val ctx = context(actions = true)
+    val (repository, times) = reminders(ctx)
+    val at = LocalDateTime.of(2027, 1, 8, 8, 5).atZone(rome).toInstant().toEpochMilli()
+    coEvery { repository.list() } returns listOf(ReminderEntity(id = 1L, text = "prova", atMillis = at, repeat = "NONE"))
+    val created = PromemoriaCreaTool().run(args("testo" to "prova", "quando" to "2027-01-08 08:05"), ctx).text
+    val printed = listOf(created.substringAfter("quando: ").lines().first(), PromemoriaElencoTool().run(args(), ctx).text.substringAfter("#1 ").substringBefore(" · "))
+    for (text in printed) PromemoriaCreaTool().run(args("testo" to "prova", "quando" to text), ctx).let { assertTrue("$text: ${it.text}", it.text.contains("promemoria creato")) }
+    assertEquals(listOf(at, at, at), times)
+  }
+
+  /** Il modello deve sapere come scrivere: ogni argomento con un giorno o un'ora lo dice, e in poche parole. */
+  @Test fun everyDateArgumentSaysHowToWriteIt() {
+    val fields = calendarTools().associate { it.name to it.parameters } + listOf(PromemoriaCreaTool(), SvegliaCreaTool(), SvegliaDisattivaTool(), dev.pampa.pampai.core.assistant.tools.calc.DataCalcolaTool(), dev.pampa.pampai.core.assistant.tools.calc.FusoOrarioTool()).associate { it.name to it.parameters }
+    var seen = 0
+    for ((tool, schema) in fields) for ((name, field) in schema["properties"] as JsonObject) {
+      if (name !in setOf("da", "a", "data", "inizio", "fine", "quando", "ora")) continue
+      seen++
+      val text = field.toString()
+      assertTrue("$tool.$name: $text", text.contains("AAAA-MM-GG") || text.contains("HH:MM"))
+      assertTrue("$tool.$name non deve suggerire frasi: $text", listOf("domani", "lunedi", "venerdi", "alle ").none { it in text })
+    }
+    assertEquals(13, seen)
   }
 
   /** Il 28 marzo 2027 alle 2:30 non esiste: la risposta dice l'ora in cui suona davvero. */

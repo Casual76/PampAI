@@ -9,6 +9,7 @@ import dev.antigravity.fluidengine.ai.tools.ToolOutcome
 import dev.antigravity.fluidengine.ai.tools.ToolOutput
 import dev.pampa.pampai.core.assistant.permissions.PermissionGate
 import dev.pampa.pampai.core.assistant.receipts.CalendarReceipts
+import dev.pampa.pampai.core.assistant.tools.Dates
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import io.mockk.coEvery
 import io.mockk.every
@@ -107,6 +108,34 @@ class EventiRipetutiTest {
       assertNull("nessuna scheda per una data tolta", out.result?.card)
       assertTrue(asked.single().second, asked.single().second.contains("solo di") && asked.single().second.contains("le altre date restano"))
     }
+    // Copiata dall'elenco va bene; col giorno della settimana sbagliato no.
+    setUp()
+    assertUntouched(delete(context(), "id" to 77, "data" to "2026-12-29 (mer)"))
+  }
+
+  /** Le date come le stampano davvero l'elenco e le ricevute, date indietro allo strumento cosi' come sono. */
+  @Test fun printedDatesAreReadBack() {
+    val stamp = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2} \\([a-z]{3}\\)(?: [0-9]{2}:[0-9]{2})?")
+    calendar.single(10L) { put(Events.TITLE, "Notte finta"); put(Events.DTSTART, at("2026-12-23T22:00")); put(Events.DTEND, at("2026-12-24T02:00")) }
+    calendar.single(11L) { put(Events.TITLE, "Ferie finte"); put(Events.ALL_DAY, 1); put(Events.EVENT_TIMEZONE, "UTC"); put(Events.DTSTART, utc("2026-12-28")); put(Events.DTEND, utc("2026-12-31")) }
+    val today = LocalDate.of(2026, 12, 21)
+    val list = runBlocking { EventiCalendarioTool().run(args("da" to "2026-12-21", "a" to "2027-01-31"), context()) }
+    val lines = list.text.lines().filter { it.contains("#") }
+    val items = list.result!!.data!!["items"] as kotlinx.serialization.json.JsonArray
+    assertEquals(6, lines.size)
+    lines.zip(items).forEach { (line, item) ->
+      val read = checkNotNull(Dates.moment(checkNotNull(stamp.find(line)) { line }.value, today)) { line }
+      val begin = ((item as JsonObject)["begin"] as JsonPrimitive).content.toLong()
+      assertEquals(line, begin, if (read.time == null) utc(read.date.toString()) else read.date!!.atTime(read.time).atZone(rome).toInstant().toEpochMilli())
+      // Nella riga ogni altra data si rilegge, anche la fine.
+      stamp.findAll(line).forEach { assertTrue(line, Dates.moment(it.value, today) != null) }
+    }
+    // L'elenco e' la domanda, la ricevuta la risposta: la data della riga cancella proprio quella lezione, e la ricevuta la ridice.
+    val third = stamp.find(lines.last { it.contains("#77") })!!.value
+    val out = delete(context(), "id" to 77, "data" to third)
+    assertEquals(out.text, ToolOutcome.COMPLETED, out.result?.outcome)
+    assertEquals(lessons.dropLast(1), calendar.visible().filter { it.first == 77L }.map { it.second })
+    assertEquals(out.text, LocalDate.parse(third.take(10)), Dates.moment(checkNotNull(stamp.find(out.text)) { out.text }.value, today)?.date)
   }
 
   @Test fun deleteReceiptIsConfirmedAgainLater() {
@@ -598,6 +627,31 @@ class EventiRipetutiTest {
     }
   }
 
+  /** La serie tolta all'ultimo istante: niente si scrive, e il motivo e' quello vero. */
+  @Test fun aSeriesDeletedInTheLastInstantSaysSo() {
+    val attempts = listOf<(PampaiToolContext) -> ToolOutput>(
+      { delete(it, "id" to 77, "data" to "2026-12-22") }, { modify(it, "id" to 77, "data" to "2026-12-22", "inizio" to "alle 18") },
+      { modify(it, "id" to 77, "tutta_la_serie" to true, "inizio" to "alle 18") }, { delete(it, "id" to 77, "tutta_la_serie" to true) },
+    )
+    for (phoneOnly in listOf(false, true)) for ((i, act) in attempts.withIndex()) {
+      setUp(); if (phoneOnly) local()
+      calendar.race = { rows[77L]!!.put(Events.DELETED, 1); expandAgain() }
+      val out = act(context())
+      assertTrue("$phoneOnly $i: ${out.text}", out.text.startsWith("errore") && out.text.contains("cambiato proprio adesso"))
+      assertEquals(setOf(77L), calendar.rows.keys)
+    }
+  }
+
+  /** «Da» e «a» dell'elenco: due date certe, nell'ordine giusto. */
+  @Test fun theListAsksWhenTheDaysAreNotClear() {
+    fun list(vararg pairs: Pair<String, Any>) = runBlocking { EventiCalendarioTool().run(args(*pairs), context()) }.text
+    assertTrue(list("da" to "2026-12-22", "a" to "2026-12-29").contains("2026-12-22 (mar) → 2026-12-29 (mar)"))
+    for (bad in listOf("venerdì 8 mattina", "8.05 pm", "2–6 gennaio", "dal 5 al 10", "boh")) {
+      assertTrue(bad, list("da" to bad).startsWith("errore")); assertTrue(bad, list("a" to bad).startsWith("errore"))
+    }
+    assertTrue(list("da" to "2026-12-29", "a" to "2026-12-22").startsWith("errore"))
+  }
+
   /** La sincronizzazione arriva fra la scrittura e il controllo: tornare indietro la cancellerebbe. */
   @Test fun undoNeverOverwritesSomeoneElse() {
     for (phoneOnly in listOf(true, false)) for (whole in listOf(true, false)) {
@@ -854,8 +908,8 @@ class EventiRipetutiTest {
     assertEquals(3 * 86_400_000L, created().getAsLong(Events.DTEND) - created().getAsLong(Events.DTSTART))
     create("inizio" to "8 gennaio", "fine" to "11 gennaio")
     assertTrue(asked.last().second, asked.last().second.contains("dall'8 gennaio 2027 all'11 gennaio 2027"))
-    create("inizio" to "2027-01-02", "fine" to "mercoledì")
-    assertEquals(utc("2027-01-07"), created().getAsLong(Events.DTEND))
+    // «Mercoledì» e' il primo da oggi, prima dell'inizio: si chiede, non si indovina quale.
+    assertTrue(create("inizio" to "2027-01-02", "fine" to "mercoledì").text.startsWith("errore"))
     create("inizio" to "2027-01-02")
     assertEquals(86_400_000L, created().getAsLong(Events.DTEND) - created().getAsLong(Events.DTSTART))
   }

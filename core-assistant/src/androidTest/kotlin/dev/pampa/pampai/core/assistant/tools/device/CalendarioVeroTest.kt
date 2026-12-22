@@ -15,9 +15,11 @@ import android.database.MatrixCursor
 import android.net.Uri
 import android.os.Build
 import android.provider.CalendarContract
+import android.provider.CalendarContract.Attendees
 import android.provider.CalendarContract.Calendars
 import android.provider.CalendarContract.Colors
 import android.provider.CalendarContract.Events
+import android.provider.CalendarContract.ExtendedProperties
 import android.provider.CalendarContract.Instances
 import android.provider.CalendarContract.Reminders
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -33,6 +35,9 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.Locale
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.After
@@ -55,6 +60,7 @@ import org.junit.runner.RunWith
 class CalendarioVeroTest {
   companion object {
     private const val NAME = "pampai-prova"
+    private const val NOTES = "Portare il quaderno di prova"
     private const val HOUR = 3_600_000L
     private const val DAY = 24 * HOUR
     private const val WEEK = 7 * DAY
@@ -84,6 +90,7 @@ class CalendarioVeroTest {
       if (!safe) return
       clean()
       assertEquals("calendari di prova rimasti", 0, real.query(Calendars.CONTENT_URI, arrayOf(Calendars._ID), MINE, ACCOUNT, null)!!.use { it.count })
+      assertEquals("colori di prova rimasti", 0, real.query(Colors.CONTENT_URI, arrayOf(Colors.COLOR_KEY), "${Colors.ACCOUNT_NAME} = ? AND ${Colors.ACCOUNT_TYPE} = ?", ACCOUNT, null)!!.use { it.count })
     }
 
     /** Toglie solo il calendario di prova, coi suoi eventi e il suo colore. Anche quello di una corsa interrotta. */
@@ -199,12 +206,23 @@ class CalendarioVeroTest {
     val values = ContentValues().apply {
       put(Events.CALENDAR_ID, calendarId); put(Events.TITLE, "Lezione"); put(Events.DTSTART, first); put(Events.DURATION, if (allDay) "P1D" else "P3600S"); put(Events.RRULE, rule)
       put(Events.ALL_DAY, if (allDay) 1 else 0); put(Events.EVENT_TIMEZONE, if (allDay) "UTC" else rome.id); put(Events.EVENT_LOCATION, "Aula 1"); put(Events.EVENT_COLOR_KEY, "7")
-      put(Events.STATUS, Events.STATUS_CONFIRMED); sync?.let { put(Events._SYNC_ID, it) }
+      put(Events.STATUS, Events.STATUS_CONFIRMED); put(Events.DESCRIPTION, NOTES); sync?.let { put(Events._SYNC_ID, it) }
     }
     val id = ContentUris.parseId(checkNotNull(real.insert(if (sync == null) Events.CONTENT_URI else asSync(Events.CONTENT_URI), values)))
     checkNotNull(real.insert(if (sync == null) Reminders.CONTENT_URI else asSync(Reminders.CONTENT_URI), ContentValues().apply { put(Reminders.EVENT_ID, id); put(Reminders.MINUTES, 20); put(Reminders.METHOD, Reminders.METHOD_ALERT) }))
     return id
   }
+
+  private fun invite(id: Long, sync: String?) = checkNotNull(real.insert(if (sync == null) Attendees.CONTENT_URI else asSync(Attendees.CONTENT_URI), ContentValues().apply {
+    put(Attendees.EVENT_ID, id); put(Attendees.ATTENDEE_NAME, "Persona Finta"); put(Attendees.ATTENDEE_EMAIL, "persona.finta@example.invalid")
+    put(Attendees.ATTENDEE_RELATIONSHIP, Attendees.RELATIONSHIP_ATTENDEE); put(Attendees.ATTENDEE_TYPE, Attendees.TYPE_REQUIRED); put(Attendees.ATTENDEE_STATUS, Attendees.ATTENDEE_STATUS_ACCEPTED)
+  }))
+
+  private fun guests(id: Long): List<String> = real.query(Attendees.CONTENT_URI, arrayOf(Attendees.ATTENDEE_NAME, Attendees.ATTENDEE_EMAIL, Attendees.ATTENDEE_STATUS), "event_id = ?", arrayOf(id.toString()), null)!!
+    .use { c -> buildList { while (c.moveToNext()) add("${c.getString(0)} ${c.getString(1)} ${c.getInt(2)}") } }
+
+  /** Le righe vive del calendario di prova, anche quelle che non si vedono fra le date. */
+  private fun events(): Set<Long> = real.query(Events.CONTENT_URI, arrayOf(Events._ID), "${Events.CALENDAR_ID} = ? AND ${Events.DELETED} = 0", arrayOf(calendarId.toString()), null)!!.use { c -> buildSet { while (c.moveToNext()) add(c.getLong(0)) } }
 
   /** Il lunedi' 21 dicembre 2026 a mezzogiorno e' «adesso»; la serie va di martedi' alle 17. Nessun cambio dell'ora fino a marzo. */
   private val first = at("2026-12-22T17:00")
@@ -238,6 +256,9 @@ class CalendarioVeroTest {
 
   @Test fun cambiareUnaData() = bothWays { sync, name ->
     val id = series(first, "FREQ=WEEKLY;COUNT=6", sync)
+    invite(id, sync)
+    val invited = guests(id)
+    assertEquals("$name: un invitato", 1, invited.size)
     val expected = lessons(6).toMutableList()
     fun step(n: Int, what: String, vararg change: Pair<String, Any>, new: (Date) -> Date) {
       done(modify("id" to id, "data" to day(n), *change))
@@ -247,6 +268,8 @@ class CalendarioVeroTest {
       assertTrue("$name: $what, un evento a parte", changed != id)
       assertEquals("$name: $what, avviso", listOf(20), reminders(changed))
       assertEquals("$name: $what, colore", "7", field(changed, Events.EVENT_COLOR_KEY))
+      assertEquals("$name: $what, note", NOTES, field(changed, Events.DESCRIPTION))
+      assertEquals("$name: $what, invitati", invited, guests(changed))
       assertEquals("$name: $what, luogo", if (what == "luogo") "Aula 9" else "Aula 1", field(changed, Events.EVENT_LOCATION))
     }
     step(1, "titolo", "titolo" to "Esame") { it.copy(title = "Esame") }
@@ -256,6 +279,28 @@ class CalendarioVeroTest {
     step(0, "la prima", "inizio" to "alle 9") { it.copy(begin = it.begin - 8 * HOUR, end = it.end - 8 * HOUR) }
     step(5, "l'ultima", "inizio" to "2027-01-27 17:00") { it.copy(begin = it.begin + DAY, end = it.end + DAY) }
     assertEquals("$name: l'avviso della serie", listOf(20), reminders(id))
+    assertEquals("$name: gli invitati della serie", invited, guests(id))
+  }
+
+  /** I dati aggiunti da un'altra app non si possono copiare in un evento a parte: su una serie del telefono non si tocca niente. */
+  @Test fun datiDiUnAltraApp() {
+    val id = series(first, "FREQ=WEEKLY;COUNT=4", null)
+    checkNotNull(real.insert(asSync(ExtendedProperties.CONTENT_URI), ContentValues().apply { put(ExtendedProperties.EVENT_ID, id); put(ExtendedProperties.NAME, "prova"); put(ExtendedProperties.VALUE, "dato") }))
+    refused(modify("id" to id, "data" to day(1), "inizio" to "alle 18"), "perderei una parte")
+    assertDates("niente toccato", lessons(4))
+    done(delete("id" to id, "data" to day(1)))
+    assertDates("togliere una data si puo'", lessons(4).filterIndexed { i, _ -> i != 1 })
+  }
+
+  /** L'elenco che vede il modello: le stesse date del calendario, senza quelle tolte. */
+  @Test fun elencoDelleDate() = bothWays { sync, name ->
+    val id = series(first, "FREQ=WEEKLY;COUNT=4", sync)
+    done(delete("id" to id, "data" to day(1)))
+    done(modify("id" to id, "data" to day(2), "inizio" to "alle 20"))
+    val out = runBlocking { EventiCalendarioTool().run(args(arrayOf("da" to "2026-12-22", "a" to "2027-01-31")), context()) }
+    val listed = (out.result!!.data!!["items"] as JsonArray).map { ((it as JsonObject)["begin"] as JsonPrimitive).content.toLong() }
+    assertEquals(name, rows().map { it.second.begin }, listed)
+    assertEquals(name, listOf(first, first + 2 * WEEK + 3 * HOUR, first + 3 * WEEK), listed)
   }
 
   @Test fun ritoccareUnaDataGiaSpostata() {
@@ -280,7 +325,7 @@ class CalendarioVeroTest {
     val renamed = lessons(6).map { Date("Corso", it.begin + HOUR, it.begin + HOUR * 5 / 2) }
     assertDates("$name: altro titolo", renamed)
     done(delete("id" to id, "data" to day(2)))
-    refused(modify("id" to id, "tutta_la_serie" to true, "inizio" to "alle 10"), "")
+    refused(modify("id" to id, "tutta_la_serie" to true, "inizio" to "alle 10"), "date gia' tolte")
     assertDates("$name: con una data tolta l'ora non si cambia", renamed.filterIndexed { i, _ -> i != 2 })
     done(delete("id" to id, "tutta_la_serie" to true))
     assertDates("$name: tolta tutta", emptyList())
@@ -294,6 +339,14 @@ class CalendarioVeroTest {
     done(modify("id" to id, "data" to day(2), "titolo" to "Festa"))
     expected[2] = expected[2].copy(title = "Festa")
     assertDates("$name: titolo di un giorno", expected)
+    done(modify("id" to id, "data" to day(1), "inizio" to "2026-12-30"))
+    expected[1] = Date("Lezione", utc("2026-12-30"), utc("2026-12-31"))
+    assertDates("$name: un giorno spostato", expected)
+    assertEquals("$name: resta un giorno intero", "1", field(eventAt(utc("2026-12-30")), Events.ALL_DAY))
+    done(modify("id" to id, "data" to day(3), "inizio" to "2027-01-12 15:00"))
+    expected[3] = Date("Lezione", at("2027-01-12T15:00"), at("2027-01-12T16:00"))
+    assertDates("$name: un giorno intero diventa un'ora", expected)
+    assertEquals("$name: non e' piu' un giorno intero", "0", field(eventAt(at("2027-01-12T15:00")), Events.ALL_DAY))
     ownCalendar()
     val other = series(start, "FREQ=WEEKLY;COUNT=4", sync, allDay = true)
     for (n in listOf(1, 0, 3)) done(delete("id" to other, "data" to day(n)))
@@ -314,34 +367,69 @@ class CalendarioVeroTest {
     assertDates("$name: spostata una data", without.map { if (it.begin == at("2026-12-29T18:00")) it.copy(begin = it.begin + 2 * HOUR, end = it.end + 2 * HOUR) else it })
   }
 
-  /** Serie corte lontane da adesso, dove una finestra attorno ad «adesso» sarebbe vuota. */
+  /** Una serie che finisce (`UNTIL`) a cavallo dell'ora legale (28 marzo 2027): cambiandole l'ora restano tutte le date, ultima compresa. */
+  @Test fun oraLegale() = bothWays { sync, name ->
+    val begins = List(6) { LocalDateTime.parse("2027-03-09T17:00").plusWeeks(it.toLong()) }
+    fun dates(hour: Int) = begins.map { b -> b.withHour(hour).atZone(rome).toInstant().toEpochMilli().let { Date("Lezione", it, it + HOUR) } }
+    for (hour in listOf(18, 9, 22)) {
+      ownCalendar()
+      val id = series(at("2027-03-09T17:00"), "FREQ=WEEKLY;UNTIL=20270413T150000Z", sync)
+      assertDates("$name: all'inizio", dates(17))
+      done(modify("id" to id, "tutta_la_serie" to true, "inizio" to "alle $hour"))
+      assertDates("$name: alle $hour", dates(hour))
+      done(delete("id" to id, "data" to "2027-03-30"))
+      assertDates("$name: alle $hour, tolta la prima con l'ora legale", dates(hour).filterIndexed { i, _ -> i != 3 })
+    }
+  }
+
+  /**
+   * Serie corte lontane da adesso, dove una finestra attorno ad «adesso» sarebbe vuota. Non basta che la modifica riesca: se dopo la
+   * scrittura le date spariscono davvero, o non si vedono, non deve dire «fatto».
+   */
   @Test fun serieLontane() = bothWays { sync, name ->
     for (start in listOf("2027-02-19T17:00", "2026-10-20T17:00", "2025-03-04T17:00")) {
       ownCalendar()
       val id = series(at(start), "FREQ=DAILY;COUNT=2", sync)
       done(modify("id" to id, "tutta_la_serie" to true, "inizio" to "alle 18"))
       assertDates("$name: $start", List(2) { LocalDateTime.parse(start).plusHours(1).plusDays(it.toLong()).toString() }.map { Date("Lezione", at(it), at(it) + HOUR) })
+      for (damage in listOf("rovinata", "nascosta")) {
+        ownCalendar()
+        val other = series(at(start), "FREQ=DAILY;COUNT=2", sync)
+        val before = rows()
+        assertEquals(2, before.size)
+        if (damage == "nascosta") between.hide = true else between.after = { ruin(other); assertEquals("$name, $start: doveva rovinarsi", 1, rows().size) }
+        refused(modify("id" to other, "tutta_la_serie" to true, "inizio" to "alle 18"), "rimesso tutto com'era")
+        assertEquals("$name, $start, $damage", before, rows())
+      }
     }
   }
 
+  private val attempts = listOf<Pair<String, (Long) -> ToolOutput>>(
+    "togliere una data" to { delete("id" to it, "data" to day(1)) },
+    "spostare una data" to { modify("id" to it, "data" to day(1), "inizio" to "alle 20") },
+    "un giorno prima" to { modify("id" to it, "data" to day(3), "inizio" to "2027-01-11 17:00") },
+    "ora della serie" to { modify("id" to it, "tutta_la_serie" to true, "inizio" to "alle 20") },
+    "durata della serie" to { modify("id" to it, "tutta_la_serie" to true, "durata_minuti" to 90) },
+    "luogo della serie" to { modify("id" to it, "tutta_la_serie" to true, "luogo" to "Aula 9") },
+  )
+
+  /** Scrivere il solo inizio riduce una serie a una data, senza cambiarne la riga. */
+  private fun ruin(id: Long) { real.update(ContentUris.withAppendedId(Events.CONTENT_URI, id), ContentValues().apply { put(Events.DTSTART, field(id, Events.DTSTART)!!.toLong()) }, null, null) }
+
+  /** Un'altra app cambia la riga [id]. */
+  private fun other(id: Long, change: ContentValues.() -> Unit) = assertEquals(1, real.update(ContentUris.withAppendedId(Events.CONTENT_URI, id), ContentValues().apply(change), null, null))
+
   /** Dopo la scrittura le date non si vedono: si torna indietro, e nel calendario vero dev'essere tutto com'era. */
   @Test fun ritornoIndietro() = bothWays { sync, name ->
-    val attempts = listOf<Pair<String, (Long) -> ToolOutput>>(
-      "togliere una data" to { delete("id" to it, "data" to day(1)) },
-      "spostare una data" to { modify("id" to it, "data" to day(1), "inizio" to "alle 20") },
-      "un giorno prima" to { modify("id" to it, "data" to day(3), "inizio" to "2027-01-11 17:00") },
-      "ora della serie" to { modify("id" to it, "tutta_la_serie" to true, "inizio" to "alle 20") },
-      "durata della serie" to { modify("id" to it, "tutta_la_serie" to true, "durata_minuti" to 90) },
-      "titolo della serie" to { modify("id" to it, "tutta_la_serie" to true, "titolo" to "Altro") },
-    )
-    for ((what, act) in attempts) {
+    val title: Pair<String, (Long) -> ToolOutput> = "titolo della serie" to { modify("id" to it, "tutta_la_serie" to true, "titolo" to "Altro") }
+    for ((what, act) in attempts + title) {
       ownCalendar()
       val id = series(first, "FREQ=WEEKLY;COUNT=5", sync)
       between.hide = true
       refused(act(id), "rimesso tutto com'era")
       assertEquals("$name, $what: scritto e poi annullato", 2, between.writes)
       assertDates("$name, $what", lessons(5))
-      assertEquals("$name, $what: nessuna riga in piu'", setOf(id), rows().map { it.first }.toSet())
+      assertEquals("$name, $what: nessuna riga in piu'", setOf(id), events())
     }
   }
 
@@ -349,7 +437,7 @@ class CalendarioVeroTest {
   @Test fun serieRovinataDavvero() = bothWays { sync, name ->
     val id = series(first, "FREQ=WEEKLY;COUNT=5", sync)
     between.after = {
-      real.update(ContentUris.withAppendedId(Events.CONTENT_URI, id), ContentValues().apply { put(Events.DTSTART, field(id, Events.DTSTART)!!.toLong()) }, null, null)
+      ruin(id)
       assertEquals("$name: la serie doveva rovinarsi", 1, rows().size)
     }
     refused(modify("id" to id, "tutta_la_serie" to true, "inizio" to "alle 20"), "rimesso tutto com'era")
@@ -368,9 +456,61 @@ class CalendarioVeroTest {
     }
   }
 
+  /** Un'altra app scrive durante ogni tipo di modifica: mentre si aspetta il si', un attimo prima della scrittura, un attimo dopo. */
+  @Test fun qualcunAltroScriveDuranteOgniModifica() = bothWays { sync, name ->
+    val whole: Pair<String, (Long) -> ToolOutput> = "togliere la serie" to { delete("id" to it, "tutta_la_serie" to true) }
+    for ((what, act) in attempts + whole) {
+      ownCalendar()
+      var id = series(first, "FREQ=WEEKLY;COUNT=5", sync)
+      whileAsking = { other(id) { put(Events.TITLE, "Esame") } }
+      done(act(id))
+      assertEquals("$name, $what: domanda rifatta", 2, asked.size)
+      assertTrue("$name, $what: ${asked[1]}", asked[1].contains("Esame"))
+      assertTrue("$name, $what: il titolo nuovo resta", rows().all { it.second.title == "Esame" })
+
+      ownCalendar()
+      id = series(first, "FREQ=WEEKLY;COUNT=5", sync)
+      between.before = { other(id) { put(Events.TITLE, "Verifica") } }
+      refused(act(id), "cambiato proprio adesso")
+      assertDates("$name, $what: un attimo prima", lessons(5).map { it.copy(title = "Verifica") })
+      assertEquals("$name, $what: nessuna riga in piu'", setOf(id), events())
+
+      if (what == whole.first) continue
+      // Le date non tornano, e intanto la riga l'ha cambiata un altro: il ritorno indietro non deve cancellare il suo lavoro.
+      ownCalendar()
+      id = series(first, "FREQ=WEEKLY;COUNT=5", sync)
+      between.hide = true
+      between.after = { other(id) { put(Events.DESCRIPTION, "scritto da un altro") } }
+      val out = act(id)
+      assertTrue("$name, $what: ${out.text}", out.result?.outcome != ToolOutcome.COMPLETED)
+      assertEquals("$name, $what: un attimo dopo", "scritto da un altro", field(id, Events.DESCRIPTION))
+    }
+  }
+
+  /** Lo stesso per un evento che non si ripete e per una data gia' staccata. */
+  @Test fun qualcunAltroScriveSuUnaDataSola() {
+    val acts = listOf<(Long) -> ToolOutput>({ modify("id" to it, "inizio" to "alle 21") }, { modify("id" to it, "titolo" to "Altro") }, { delete("id" to it) })
+    for (detached in listOf(false, true)) for (act in acts) {
+      ownCalendar()
+      val id = if (detached) {
+        val whole = series(first, "FREQ=WEEKLY;COUNT=4", "finto-1")
+        done(modify("id" to whole, "data" to day(1), "inizio" to "alle 18"))
+        eventAt(first + WEEK + HOUR)
+      } else {
+        done(create("titolo" to "Lezione", "inizio" to "2026-12-23 15:00"))
+        eventAt(at("2026-12-23T15:00"))
+      }
+      fresh()
+      between.before = { other(id) { put(Events.TITLE, "Verifica") } }
+      val before = rows().map { it.second.begin }
+      refused(act(id), "cambiato proprio adesso")
+      assertEquals(before, rows().map { it.second.begin })
+      assertEquals("Verifica", field(id, Events.TITLE))
+    }
+  }
+
   /** Un'altra app scrive mentre la conferma e' aperta, o proprio un attimo prima: il suo lavoro resta. */
   @Test fun qualcunAltroScriveNelFrattempo() = bothWays { sync, name ->
-    fun other(id: Long, change: ContentValues.() -> Unit) = assertEquals(1, real.update(ContentUris.withAppendedId(Events.CONTENT_URI, id), ContentValues().apply(change), null, null))
     val id = series(first, "FREQ=WEEKLY;COUNT=5", sync)
     whileAsking = { other(id) { put(Events.TITLE, "Esame") } }
     done(delete("id" to id, "data" to day(1)))

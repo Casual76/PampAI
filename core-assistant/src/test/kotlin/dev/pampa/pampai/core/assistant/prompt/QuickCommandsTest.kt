@@ -70,6 +70,8 @@ class QuickCommandsTest {
     assertEquals("03:00", alarmAt("sveglia alle 3 di notte"))
     assertEquals("23:00", alarmAt("sveglia alle 11 di notte"))
     assertEquals("21:30", alarmAt("sveglia alle 9 e mezza stasera"))
+    assertEquals("01:00", alarmAt("sveglia alle 1 di notte"))
+    assertEquals("18:15", alarmAt("sveglia alle 6 e un quarto di sera"))
     // "Domattina" e "domani mattina" dicono gia' la mattina.
     assertEquals("07:15", alarmAt("svegliami domattina alle 7.15"))
     assertEquals("07:00", alarmAt("svegliami domani mattina alle 7"))
@@ -91,6 +93,10 @@ class QuickCommandsTest {
       "svegliami domattina alle 7 di sera",
       "sveglia alle 7 di notte",
       "sveglia alle 12 di sera",
+      "sveglia alle 11 del pomeriggio",
+      "sveglia alle 2 di sera",
+      "sveglia alle 12 di notte",
+      "sveglia alle 7.75 di sera",
     ).forEach { assertNull(it, QuickCommands.match(it, LocalTime.of(22, 0))) }
     // Alle 10 "domani alle 11" non e' la prossima occorrenza delle 11: lo fa il modello.
     assertNull(QuickCommands.match("svegliami domani alle 11", LocalTime.of(10, 0)))

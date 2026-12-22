@@ -213,12 +213,9 @@ object QuickCommands {
       return Match(Kind.TIMER, "timer_crea", mapOf("durata" to m.groupValues[1]))
     }
     alarm.find(text)?.let { m ->
-      val clock = m.groupValues[1]
-      val parsed = Dates.parseTime(clock) ?: return null
-      val hour = alarmHour(clock, parsed.hour, m.groupValues[2], morningDay.containsMatchIn(text)) ?: return null
-      val tomorrow = tomorrowWord.containsMatchIn(text)
-      if (tomorrow && LocalTime.of(hour, parsed.minute).isAfter(now)) return null
-      return Match(Kind.ALARM, "sveglia_crea", mapOf("ora" to "%02d:%02d".format(hour, parsed.minute)))
+      val at = alarmTime(m.groupValues[1], m.groupValues[2], morningDay.containsMatchIn(text)) ?: return null
+      if (tomorrowWord.containsMatchIn(text) && at.isAfter(now)) return null
+      return Match(Kind.ALARM, "sveglia_crea", mapOf("ora" to at.toString()))
     }
 
     torch.find(text)?.let { m ->
@@ -309,23 +306,15 @@ object QuickCommands {
    * a 24 ore ("07:00", "15", "mezzogiorno"), lo decide il modello, che vede la conversazione e
    * puo' chiedere: una sveglia sbagliata di dodici ore e' peggio di un secondo di attesa.
    */
-  private fun alarmHour(clock: String, hour: Int, part: String, morning: Boolean): Int? {
-    val evening = part in setOf("di sera", "della sera", "stasera")
-    val afternoon = part in setOf("del pomeriggio", "di pomeriggio")
-    val night = part in setOf("di notte", "della notte", "stanotte")
-    val dayPart = part in setOf("del mattino", "di mattina", "della mattina")
+  private fun alarmTime(clock: String, said: String, morning: Boolean): LocalTime? {
+    val part = listOf("mattin", "pomeriggio", "sera", "notte").firstOrNull { it in said } ?: if (morning) "mattin" else null
     // "Domattina alle 7 di sera" si contraddice: meglio chiedere.
-    if (morning && (evening || afternoon || night)) return null
-    return when {
-      dayPart || morning -> hour.takeIf { it in 0..12 }
-      afternoon -> when (hour) { in 1..11 -> hour + 12; in 12..23 -> hour; else -> null }
-      evening -> when (hour) { in 1..11 -> hour + 12; in 13..23 -> hour; else -> null }
-      // "Le 3 di notte" sono le 3, "le 11 di notte" le 23, "le 12 di notte" mezzanotte; "le 7 di notte" non si sa.
-      night -> when (hour) { 0, 12 -> 0; in 1..5 -> hour; in 9..11 -> hour + 12; in 21..23 -> hour; else -> null }
-      hour == 0 || hour >= 12 || clock.startsWith("0") || clock.startsWith("mezz") -> hour
-      else -> null
-    }
+    if (morning && part != "mattin") return null
+    if (part == null && clock.takeWhile { it.isDigit() } in doubtfulHours) return null
+    return Dates.parseTime((if (clock.startsWith("mezz")) clock else "alle $clock") + (part?.let { " di ${if (it == "mattin") "mattina" else it}" } ?: ""))
   }
+
+  private val doubtfulHours = (1..11).map { it.toString() }.toSet()
 
   /** "quanto fa 12*7", "15% di 80" no (lo fa il modello), "3 + 4" si'. */
   private fun calc(raw: String): Match? {
