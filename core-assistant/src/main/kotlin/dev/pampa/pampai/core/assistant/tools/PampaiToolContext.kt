@@ -406,6 +406,23 @@ class PampaiToolContext private constructor(
       now: () -> Long = System::currentTimeMillis,
       connectedPackages: () -> Set<String> = { emptySet() },
       language: String = "it",
+    ): PampaiToolContext = isolated(app, settings, zone, locale, now, connectedPackages, language)
+
+    /**
+     * Un contesto con il telefono e basta: niente Room, rete, modelli o memoria, che chiesti danno errore. Di serie non agisce e non
+     * chiede niente; le prove sul calendario vero accendono le azioni e rispondono loro alle conferme.
+     */
+    internal fun isolated(
+      app: Context,
+      settings: PampaiSettingsStore,
+      zone: ZoneId,
+      locale: Locale,
+      now: () -> Long,
+      connectedPackages: () -> Set<String> = { emptySet() },
+      language: String = "it",
+      actionsEnabled: Boolean = false,
+      permissions: () -> PermissionGate = { error("sola lettura: permessi a runtime non chiesti in Oggi") },
+      confirm: suspend (tool: String, title: String, detail: String?) -> ConfirmationOutcome = { _, _, _ -> ConfirmationOutcome.REJECTED },
     ): PampaiToolContext = PampaiToolContext(
       app = app,
       zone = zone,
@@ -413,7 +430,7 @@ class PampaiToolContext private constructor(
       now = now,
       surface = Surface.APP,
       mode = AskMode.TEXT,
-      actionsEnabled = false,
+      actionsEnabled = actionsEnabled,
       gateProvider = { error("sola lettura: gate non disponibile in Oggi") },
       memoryProvider = { error("sola lettura: memoria non disponibile in Oggi") },
       conversationsProvider = { error("sola lettura: conversazioni non disponibili in Oggi") },
@@ -425,7 +442,7 @@ class PampaiToolContext private constructor(
       language = language,
       capabilitiesSummary = { "" },
       screen = null,
-      permissionsProvider = { error("sola lettura: permessi a runtime non chiesti in Oggi") },
+      permissionsProvider = permissions,
       remindersProvider = { error("sola lettura: promemoria non disponibili in Oggi") },
       fluidifyProvider = { error("sola lettura: Fluidify non disponibile in Oggi") },
       usageProvider = { error("sola lettura: consumi non disponibili in Oggi") },
@@ -438,7 +455,7 @@ class PampaiToolContext private constructor(
       locked = false,
       fromExternalApp = false,
       untrustedInput = false,
-      confirmOverride = { _, _, _ -> ConfirmationOutcome.REJECTED },
+      confirmOverride = confirm,
       personality = null,
       messageId = null,
       rewrite = false,

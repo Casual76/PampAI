@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- L'APK di prova usa solo il calendario: i pezzi che vogliono l'app intera (Hilt, WorkManager) qui non partono. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+  <application>
+    <receiver android:name="dev.pampa.pampai.core.assistant.reminders.ReminderReceiver" tools:node="remove" />
+    <receiver android:name="dev.pampa.pampai.core.assistant.reminders.BootReceiver" tools:node="remove" />
+    <service android:name="dev.pampa.pampai.core.assistant.service.AssistantForegroundService" tools:node="remove" />
+    <service android:name="dev.pampa.pampai.core.assistant.notifications.PampaiNotificationListener" tools:node="remove" />
+    <provider android:name="dev.pampa.pampai.core.assistant.assist.transcribe.PampaiResultProvider" android:authorities="${applicationId}.ai.result" tools:node="remove" />
+    <provider android:name="androidx.startup.InitializationProvider" android:authorities="${applicationId}.androidx-startup" tools:node="remove" />
+  </application>
+</manifest>
