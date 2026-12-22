@@ -181,6 +181,48 @@ class DatesPhrasesTest {
     assertEquals(LocalTime.of(23, 12), Dates.parseTime("23.12"))
   }
 
+  /** «Da», «a» e «data» degli strumenti: la stessa lettura delle altre frasi, ma basta il giorno. */
+  @Test fun daysForSearchesAreNeverAnotherDay() {
+    val today = now.toLocalDate()
+    val read = mapOf(
+      "domani alle 10.05" to "2026-12-22", "oggi alle 8.05" to "2026-12-21", "mercoledì alle 8.05" to "2026-12-23", "mercoledì" to "2026-12-23", "venerdì sera" to "2026-12-25",
+      "domani mattina" to "2026-12-22", "stasera" to "2026-12-21", "l'altro ieri" to "2026-12-19", "venerdì scorso" to "2026-12-18", "lunedì prossimo" to "2026-12-28",
+      "23.12" to "2026-12-23", "il 23.12" to "2026-12-23", "mercoledì 23.12 sera" to "2026-12-23", "domani 22.12 sera" to "2026-12-22", "2026-12-23T08:30" to "2026-12-23",
+      "29/2/2028" to "2028-02-29", "2 gennaio 2027" to "2027-01-02", "venerdì 25" to "2026-12-25", "dal 5 gennaio" to "2027-01-05", "8.05 del 12.09" to "2027-09-12", "31 gennaio" to "2027-01-31",
+      "il 31" to "2026-12-31", "1.2" to "2027-02-01", "mercoledì alle 8" to "2026-12-23",
+    )
+    assertEquals(emptyList<String>(), read.mapNotNull { (text, day) -> Dates.parse(text, today).let { if (it == LocalDate.parse(day)) null else "«$text» = $it, non $day" } })
+    val refused = listOf(
+      "il 29 febbraio 2027", "il 31 febbraio", "il 30 febbraio", "venerdì 31 febbraio", "venerdì 29 febbraio 2027", "29/02/2027", "2027-02-29", "31.02", "31/11", "31 novembre alle 8",
+      "dal 5 al 10", "dal 5 al 10 gennaio", "dal 5 gennaio al 10 gennaio", "5-10 gennaio", "5/1 - 10/1", "2027-01-05 2027-01-10", "da lunedì a venerdì", "tra lunedì e mercoledì", "lunedì e martedì",
+      "domani 10.12", "mercoledì 24.12", "venerdì 9", "domani 25 dicembre", "2026-12-23 (gio)", "la settimana prossima", "fine mese", "8.05 12.09", "", "boh", "12", "alle 8.05", "il 0", "il 45",
+      "la prossima settimana di lunedì", "fra due lunedì", "metà gennaio", "13/13", "0.12", "32.1.2027",
+    )
+    assertEquals("letti lo stesso", emptyList<String>(), refused.mapNotNull { text -> Dates.parse(text, today)?.let { "«$text» = $it" } })
+  }
+
+  @Test fun aRangeEndsAfterItBegins() {
+    val today = now.toLocalDate()
+    fun range(from: String, to: String) = Dates.range(from, to, today, 7).let { "${it.start} ${it.endInclusive}" }
+    assertEquals("2026-12-25 2026-12-28", range("venerdì", "lunedì"))
+    assertEquals("2026-12-22 2026-12-26", range("domani", "sabato"))
+    assertEquals("2027-01-05 2027-01-10", range("5 gennaio", "10 gennaio"))
+  }
+
+  /** Una data col punto accanto a una parte del giorno, senza un'ora, e' una data: l'ora manca e si chiede. */
+  @Test fun dottedDateNextToAPartOfTheDayIsNotAnHour() {
+    val asked = listOf(
+      "domani 22.12 sera", "domani sera 22.12", "domani 22.12 di sera", "mercoledì 23.12 sera", "mercoledì 23.12 di notte", "lunedì 21.12 sera", "lunedì 21.12 di notte", "mercoledì 09.12 mattina",
+      "22.12 sera", "22.12 di mattina", "stasera 21.12", "mercoledì sera 23.12", "oggi 21.12 pomeriggio", "venerdì 15.01 mattina", "il 23.12 sera", "martedì 22.12 mattina",
+    )
+    assertEquals("ore inventate", emptyList<String>(), asked.mapNotNull { text -> Dates.parseDateTime(text, now)?.let { "«$text» = $it" } })
+    val read = mapOf(
+      "domani 22.12 alle 8 di sera" to "2026-12-22T20:00", "mercoledì 23.12 sera alle 9" to "2026-12-23T21:00", "domani sera alle 8.05" to "2026-12-22T20:05", "domani 8.05 di sera" to "2026-12-22T20:05",
+      "domani 8.05 pm" to "2026-12-22T20:05", "8.05 25.12" to "2026-12-25T08:05", "25.12 8.05" to "2026-12-25T08:05", "domani mattina 10.30" to "2026-12-22T10:30",
+    )
+    assertEquals(emptyList<String>(), read.mapNotNull { (text, at) -> Dates.parseDateTime(text, now).let { if (it == LocalDateTime.parse(at)) null else "«$text» = $it, non $at" } })
+  }
+
   @Test fun datesAloneForSearches() {
     val today = now.toLocalDate()
     assertEquals(LocalDate.of(2027, 1, 8), Dates.parse("venerdì 8 gennaio", today))

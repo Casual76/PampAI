@@ -1,8 +1,10 @@
 package dev.pampa.pampai.core.assistant.tools.device
 
 import android.content.ContentProviderOperation
+import android.content.ContentProviderResult
 import android.content.ContentUris
 import android.content.ContentValues
+import android.content.OperationApplicationException
 import android.provider.CalendarContract
 import android.provider.CalendarContract.Attendees
 import android.provider.CalendarContract.Events
@@ -33,66 +35,100 @@ internal class SeriesShift(private val home: ZoneId, private val time: LocalTime
   fun day(shown: Shown): LocalDate = CalendarSeries.date(shown.begin, home)
 }
 
-/** Le date di una serie prima di scrivere, e la finestra in cui sono state guardate. */
-internal class SeriesSnapshot(val seriesId: Long, val from: Long, val to: Long, val shown: Set<Shown>)
+/** Le date di una serie prima di scrivere, e le finestre in cui sono state guardate. */
+internal class SeriesSnapshot(val seriesId: Long, val ranges: List<LongRange>, val shown: Set<Shown>)
+
+/** La domanda di conferma per una scrittura gia' decisa. Due domande uguali (testo e [key]) chiedono la stessa cosa. */
+internal data class CalendarQuestion(val tool: String, val title: String, val detail: String?, val key: String)
 
 /**
- * Scrivere su una data sola di una serie, e **controllare** che sia successo proprio quello: la data chiesta non c'e' piu' (o e'
- * quella nuova) e tutte le altre ci sono ancora. Se non torna si rimette com'era quando si puo', e la ricevuta non dice «fatto».
+ * Chiede il si' e poi **rilegge**: mentre la domanda e' aperta possono passare minuti e arrivare una sincronizzazione. Se quello che
+ * la persona ha confermato non e' piu' vero, si chiede di nuovo coi dati nuovi. [read] rilegge tutto da capo; [question] e' `null`
+ * se non c'e' piu' niente da fare, e [why] dice perche'.
+ */
+internal suspend fun <P> confirmFresh(ctx: PampaiToolContext, first: P, read: suspend () -> P, question: (P) -> CalendarQuestion?, why: (P) -> String): Pair<P?, ToolOutput?> {
+  var plan = first
+  repeat(3) { round ->
+    val asked = question(plan) ?: return null to ToolOutput.error(why(plan))
+    val detail = if (round == 0) asked.detail else listOfNotNull("È cambiato mentre aspettavo: controlla di nuovo.", asked.detail).joinToString(" ")
+    ctx.confirm(asked.tool, asked.title, detail)?.let { return null to it }
+    val fresh = read()
+    val now = question(fresh) ?: return null to ToolOutput.error("mentre aspettavo il si' l'evento e' cambiato: ${why(fresh)}")
+    if (now == asked) return fresh to null
+    plan = fresh
+  }
+  return null to ToolOutput.error("l'evento continua a cambiare mentre chiedo conferma: non ho toccato niente, riprova fra poco")
+}
+
+/**
+ * Scrivere su una serie e **controllare** che sia successo proprio quello: le date chieste sono cambiate e tutte le altre ci sono
+ * ancora. Se non torna si rimette com'era quando si puo', e la ricevuta non dice «fatto». Ogni scrittura, e ogni ritorno
+ * indietro, vale solo se la riga e' ancora quella che ci si aspetta ([RowState]).
  */
 internal object CalendarOneDate {
   const val UNDONE = "il calendario non ha cambiato bene quella data: ho rimesso tutto com'era, nessuna data e' cambiata. Si puo' fare dall'app Calendario"
   const val CHECK = "Ho provato a cambiare una data sola, ma le date della serie non tornano. Controlla nell'app Calendario; non ripeto"
   const val UNREADABLE = "Ho scritto nel calendario ma non riesco a rileggerlo: controlla nell'app Calendario"
+  const val SERIES_UNSEEN = "non riesco a vedere le date di questa serie, quindi non potrei controllarle: non ho toccato niente. Si fa dall'app Calendario"
+  const val SERIES_UNDONE = "il calendario non ha cambiato bene la serie: ho rimesso tutto com'era. Si puo' fare dall'app Calendario"
+  const val CHECK_SERIES = "Ho provato a cambiare tutta la serie, ma le sue date non tornano. Controlla nell'app Calendario; non ripeto"
 
-  /** Le date della serie attorno a [around]. Due mesi bastano quasi sempre; per una serie annuale si guarda piu' lontano. */
-  suspend fun look(ctx: PampaiToolContext, seriesId: Long, around: Long): SeriesSnapshot? {
-    for (days in listOf(62L, 800L)) {
-      val from = around - days * CalendarSeries.DAY
-      val to = around + days * CalendarSeries.DAY
-      val shown = shown(ctx, seriesId, from, to) ?: return null
-      if (shown.size > 1 || days > 62L) return SeriesSnapshot(seriesId, from, to, shown)
+  private const val NEAR = 62L
+  private const val FAR = 800L
+  private const val EDGE = 5L
+
+  private fun around(center: Long, days: Long): LongRange = center - days * CalendarSeries.DAY..center + days * CalendarSeries.DAY
+
+  /**
+   * Le date della serie attorno a [center], che e' **una sua data vera**, piu' la prima e l'ultima se non sono lontane anni. `null`
+   * se non c'e' con che cosa confrontare: la serie continua altrove ma qui non se ne vede un'altra data.
+   */
+  suspend fun look(ctx: PampaiToolContext, seriesId: Long, center: Long): SeriesSnapshot? {
+    val extent = CalendarSeries.extent(ctx, seriesId) ?: return null
+    val ends = if (extent.exists) listOfNotNull(extent.first, extent.last).filter { it in around(center, FAR) }.map { around(it, EDGE) } else emptyList()
+    for (days in listOf(NEAR, FAR)) {
+      val ranges = listOf(around(center, days)) + ends
+      val shown = shown(ctx, seriesId, ranges) ?: return null
+      if (shown.any { it.begin != center }) return SeriesSnapshot(seriesId, ranges, shown)
+      val whole = !extent.exists || extent.first in ranges.first() && extent.last != null && extent.last in ranges.first()
+      if (whole) return SeriesSnapshot(seriesId, ranges, shown)
     }
     return null
   }
 
-  private suspend fun shown(ctx: PampaiToolContext, seriesId: Long, from: Long, to: Long, extra: Long? = null): Set<Shown>? {
+  /** Come [look], attorno a [date]: ci deve essere proprio lei, se no l'evento non e' piu' quello di prima. */
+  private suspend fun lookAt(ctx: PampaiToolContext, seriesId: Long, date: Shown): SeriesSnapshot? = look(ctx, seriesId, date.begin)?.takeIf { date in it.shown }
+
+  private suspend fun shown(ctx: PampaiToolContext, seriesId: Long, ranges: List<LongRange>, extra: Long? = null): Set<Shown>? {
     val ids = (CalendarSeries.exceptionIds(ctx, seriesId) ?: return null) + setOfNotNull(seriesId, extra)
-    return runCatching { CalendarAccess.instances(ctx, from, to, null) }.getOrNull()?.filter { it.eventId in ids }?.map { Shown(it.eventId, it.begin, it.end) }?.toSet()
+    return ranges.flatMapTo(HashSet()) { range ->
+      val found = runCatching { CalendarAccess.instances(ctx, range.first, range.last, null) }.getOrNull() ?: return null
+      found.filter { it.eventId in ids }.map { Shown(it.eventId, it.begin, it.end) }
+    }
   }
+
+  /** Vero se le date sono di nuovo, o ancora, quelle di [before]. */
+  private suspend fun unchanged(ctx: PampaiToolContext, before: SeriesSnapshot): Boolean = shown(ctx, before.seriesId, before.ranges) == before.shown
 
   /** Vero solo se e' sparita [gone], c'e' [new] (se c'e' da esserci) e il resto e' identico. `null` se non si riesce a rileggere. */
   private suspend fun onlyThat(ctx: PampaiToolContext, before: SeriesSnapshot, gone: Shown, new: Shown?): Boolean? {
-    val after = shown(ctx, before.seriesId, before.from, before.to, new?.id) ?: return null
+    val after = shown(ctx, before.seriesId, before.ranges, new?.id) ?: return null
     if (after.filterTo(HashSet()) { it.id != new?.id } != before.shown - gone) return false
     if (new == null) return true
     val there = runCatching { CalendarAccess.instances(ctx, new.begin, new.end, null) }.getOrNull() ?: return null
     return there.count { it.eventId == new.id } == 1 && there.any { it.eventId == new.id && it.begin == new.begin && it.end == new.end }
   }
 
-  /** Il controllo dopo la scrittura: [receipt] solo se tutto torna, altrimenti [undo] e un messaggio chiaro. */
-  suspend fun settle(ctx: PampaiToolContext, before: SeriesSnapshot, gone: Shown, new: Shown?, receipt: suspend () -> ToolOutput, undo: suspend () -> Boolean): ToolOutput = withContext(NonCancellable) {
-    val occurrence = CalendarReceipts.occurrence(before.seriesId, gone.begin)
-    when (onlyThat(ctx, before, gone, new)) {
-      true -> receipt()
-      null -> CalendarReceipts.uncertain(UNREADABLE, before.seriesId, occurrence)
-      false -> {
-        val restored = undo() && shown(ctx, before.seriesId, before.from, before.to) == before.shown
-        if (restored) ToolOutput.error(UNDONE) else CalendarReceipts.uncertain(CHECK, before.seriesId, occurrence)
-      }
-    }
+  /** Il controllo dopo la scrittura: [receipt] solo se tutto torna, altrimenti [undo] e un messaggio chiaro ([unsure] e' la ricevuta incerta). */
+  private suspend fun settle(
+    ctx: PampaiToolContext, before: SeriesSnapshot, gone: Shown, new: Shown?, unsure: (String) -> ToolOutput, receipt: suspend () -> ToolOutput, undo: suspend () -> Boolean,
+  ): ToolOutput = when (onlyThat(ctx, before, gone, new)) {
+    true -> receipt()
+    null -> unsure(UNREADABLE)
+    false -> if (undo() && unchanged(ctx, before)) ToolOutput.error(UNDONE) else unsure(CHECK)
   }
 
-  /** Toglie l'eccezione appena creata, solo se non e' ancora partita verso il server: li' sarebbe una data cancellata. */
-  suspend fun dropException(ctx: PampaiToolContext, id: Long): Boolean = withContext(Dispatchers.IO) {
-    runCatching {
-      val uri = ContentUris.withAppendedId(Events.CONTENT_URI, id)
-      val fresh = ctx.app.contentResolver.query(uri, arrayOf(Events._SYNC_ID), null, null, null)?.use { it.moveToFirst() && it.getString(0).isNullOrBlank() } == true
-      fresh && ctx.app.contentResolver.delete(uri, null, null) == 1
-    }.getOrDefault(false)
-  }
-
-  /** I valori di adesso delle colonne [keys], per poterli rimettere. */
+  /** I valori di adesso delle colonne [keys]. */
   suspend fun current(ctx: PampaiToolContext, id: Long, keys: Set<String>): ContentValues? = withContext(Dispatchers.IO) {
     if (keys.isEmpty()) return@withContext ContentValues()
     val columns = keys.toTypedArray()
@@ -103,61 +139,122 @@ internal object CalendarOneDate {
     }.getOrNull()
   }
 
-  suspend fun update(ctx: PampaiToolContext, id: Long, values: ContentValues): Int? = withContext(Dispatchers.IO) {
-    runCatching { ctx.app.contentResolver.update(ContentUris.withAppendedId(Events.CONTENT_URI, id), values, null, null) }.getOrNull()
+  /** Scrive [values] se la riga e' ancora [state]: 1 fatto, 0 la riga e' cambiata, `null` non si sa. */
+  suspend fun update(ctx: PampaiToolContext, state: RowState, values: ContentValues): Int? = withContext(Dispatchers.IO) {
+    runCatching { ctx.app.contentResolver.update(Events.CONTENT_URI, values, state.selection, state.args) }.getOrNull()
+  }
+
+  /** Elimina la riga se e' ancora [state]: gli stessi numeri di [update]. */
+  suspend fun delete(ctx: PampaiToolContext, state: RowState): Int? = withContext(Dispatchers.IO) {
+    runCatching { ctx.app.contentResolver.delete(Events.CONTENT_URI, state.selection, state.args) }.getOrNull()
+  }
+
+  /** Una data sola di una serie sincronizzata, con un'eccezione di Android. [new] e' `null` se la data si toglie. */
+  suspend fun exception(ctx: PampaiToolContext, target: CalendarTarget.Occurrence, values: ContentValues, new: Pair<Long, Long>?, scope: String, receipt: suspend (Long) -> ToolOutput): ToolOutput {
+    val row = target.row
+    val unsure = { message: String -> CalendarReceipts.uncertain(message, row.id, CalendarReceipts.occurrence(row.id, target.begin)) }
+    val before = lookAt(ctx, row.id, Shown(row.id, target.begin, target.end)) ?: return ToolOutput.error(SERIES_UNSEEN)
+    return withContext(NonCancellable) {
+      when (val written = CalendarSeries.writeException(ctx, row.state, values)) {
+        ExceptionWrite.Rejected -> ToolOutput.error(CalendarSeries.REJECTED)
+        ExceptionWrite.Changed -> ToolOutput.error(CalendarSeries.CHANGED)
+        ExceptionWrite.Unknown -> unsure("Invio non verificato ($scope)")
+        is ExceptionWrite.Created -> {
+          // Si toglie solo l'eccezione appena scritta, e solo se non e' ancora partita verso il server: li' sarebbe una data cancellata.
+          val mine = RowState.of(ctx, written.id)?.takeIf { it.carries(values) && !it.synced }
+          settle(ctx, before, Shown(row.id, target.begin, target.end), new?.let { Shown(written.id, it.first, it.second) }, unsure,
+            receipt = { receipt(written.id) }, undo = { mine != null && delete(ctx, mine) == 1 })
+        }
+      }
+    }
+  }
+
+  /** Una data gia' staccata dalla sua serie [seriesId]. [new] e' `null` se la data si annulla. */
+  suspend fun detached(ctx: PampaiToolContext, row: EventRow, seriesId: Long, values: ContentValues, new: Pair<Long, Long>?, receipt: suspend () -> ToolOutput): ToolOutput {
+    val end = row.start + (row.length ?: return ToolOutput.error(SERIES_UNSEEN))
+    // La ricevuta incerta porta questa riga, non la serie: riaprendola si ricontrolla lei.
+    val unsure = { message: String -> CalendarReceipts.uncertain(message, row.id) }
+    val before = lookAt(ctx, seriesId, Shown(row.id, row.start, end)) ?: return ToolOutput.error(SERIES_UNSEEN)
+    val words = current(ctx, row.id, values.keySet()) ?: return ToolOutput.error(SERIES_UNSEEN)
+    // Android rifa' la data guardando solo i campi scritti, e di un evento singolo guarda la fine, non la durata.
+    val back = words.apply {
+      put(Events.DTSTART, row.start); put(Events.DTEND, end); putNull(Events.DURATION); put(Events.ALL_DAY, if (row.allDay) 1 else 0)
+      row.timeZone?.let { put(Events.EVENT_TIMEZONE, it) }
+    }
+    return withContext(NonCancellable) {
+      when (update(ctx, row.state, values)) {
+        null -> if (unchanged(ctx, before)) ToolOutput.error(CalendarSeries.REJECTED) else unsure(CHECK)
+        0 -> ToolOutput.error(CalendarSeries.CHANGED)
+        else -> settle(ctx, before, Shown(row.id, row.start, end), new?.let { Shown(row.id, it.first, it.second) }, unsure,
+          receipt = receipt, undo = { update(ctx, row.state.after(values), back) == 1 })
+      }
+    }
   }
 
   /** Per un calendario che sta solo sul telefono: la data esce dalla regola della serie, senza un'eccezione. */
-  suspend fun removeLocal(ctx: PampaiToolContext, target: CalendarTarget.Occurrence): ToolOutput {
+  suspend fun removeLocal(ctx: PampaiToolContext, target: CalendarTarget.Occurrence, scope: String): ToolOutput {
     val row = target.row
-    val before = look(ctx, row.id, target.begin) ?: return ToolOutput.error(CalendarSeries.REJECTED)
-    val scope = CalendarSeries.onlyDate(target.begin, row.allDay, ctx)
-    val rows = update(ctx, row.id, withoutDate(row, target.begin) ?: return ToolOutput.error(CalendarSeries.REJECTED))
-    if (rows != 1) {
-      return if (look(ctx, row.id, target.begin)?.shown == before.shown) ToolOutput.error(CalendarSeries.REJECTED)
-      else CalendarReceipts.uncertain(CHECK, row.id, CalendarReceipts.occurrence(row.id, target.begin))
+    val unsure = { message: String -> CalendarReceipts.uncertain(message, row.id, CalendarReceipts.occurrence(row.id, target.begin)) }
+    val before = lookAt(ctx, row.id, Shown(row.id, target.begin, target.end)) ?: return ToolOutput.error(SERIES_UNSEEN)
+    val values = withoutDate(row, target.begin) ?: return ToolOutput.error(CalendarSeries.REJECTED)
+    return withContext(NonCancellable) {
+      when (update(ctx, row.state, values)) {
+        null -> if (unchanged(ctx, before)) ToolOutput.error(CalendarSeries.REJECTED) else unsure(CHECK)
+        0 -> ToolOutput.error(CalendarSeries.CHANGED)
+        else -> settle(ctx, before, Shown(row.id, target.begin, target.end), null, unsure,
+          receipt = { CalendarReceipts.verifyOccurrence(ctx.app, row.id, target.begin, scope) },
+          undo = { update(ctx, row.state.after(values), asBefore(row)) == 1 })
+      }
     }
-    return settle(ctx, before, Shown(row.id, target.begin, target.end), null,
-      receipt = { CalendarReceipts.verifyOccurrence(ctx.app, row.id, target.begin, scope) },
-      undo = { update(ctx, row.id, asBefore(row)) == 1 })
   }
 
   /** Come [removeLocal], piu' un evento nuovo al posto della data tolta: insieme, o niente. */
-  suspend fun changeLocal(ctx: PampaiToolContext, target: CalendarTarget.Occurrence, copy: EventCopy, changes: ContentValues): ToolOutput {
+  suspend fun changeLocal(ctx: PampaiToolContext, target: CalendarTarget.Occurrence, copy: EventCopy, changes: ContentValues, scope: String): ToolOutput {
     val row = target.row
-    val before = look(ctx, row.id, target.begin) ?: return ToolOutput.error(CalendarSeries.REJECTED)
-    val series = ContentUris.withAppendedId(Events.CONTENT_URI, row.id)
+    val unsure = { message: String -> CalendarReceipts.uncertain(message, row.id, CalendarReceipts.occurrence(row.id, target.begin)) }
+    val before = lookAt(ctx, row.id, Shown(row.id, target.begin, target.end)) ?: return ToolOutput.error(SERIES_UNSEEN)
+    val values = withoutDate(row, target.begin) ?: return ToolOutput.error(CalendarSeries.REJECTED)
     val event = ContentValues(copy.event).apply { putAll(changes) }
+    val mine = arrayOf(row.id.toString())
     val operations = arrayListOf(
-      ContentProviderOperation.newUpdate(series).withValues(withoutDate(row, target.begin) ?: return ToolOutput.error(CalendarSeries.REJECTED)).withExpectedCount(1).build(),
-      ContentProviderOperation.newInsert(Events.CONTENT_URI).withValues(event).build(),
+      ContentProviderOperation.newUpdate(Events.CONTENT_URI).withSelection(row.state.selection, row.state.args).withValues(values).withExpectedCount(1).build(),
+      // Un avviso o un invitato aggiunto un attimo prima non finirebbe nella copia.
+      ContentProviderOperation.newAssertQuery(Reminders.CONTENT_URI).withSelection("event_id = ?", mine).withExpectedCount(copy.reminders.size).build(),
+      ContentProviderOperation.newAssertQuery(Attendees.CONTENT_URI).withSelection("event_id = ?", mine).withExpectedCount(copy.attendees.size).build(),
     )
-    copy.reminders.forEach { operations += ContentProviderOperation.newInsert(Reminders.CONTENT_URI).withValues(it).withValueBackReference(Reminders.EVENT_ID, 1).build() }
-    copy.attendees.forEach { operations += ContentProviderOperation.newInsert(Attendees.CONTENT_URI).withValues(it).withValueBackReference(Attendees.EVENT_ID, 1).build() }
-    val written = withContext(Dispatchers.IO) { runCatching { ctx.app.contentResolver.applyBatch(CalendarContract.AUTHORITY, operations) } }
-    val id = written.getOrNull()?.getOrNull(1)?.uri?.let { runCatching { ContentUris.parseId(it) }.getOrNull() }
-    if (id == null) {
-      // Il gruppo e' tutto o niente: si dice «niente» solo se le date sono davvero quelle di prima.
-      return if (look(ctx, row.id, target.begin)?.shown == before.shown) ToolOutput.error(CalendarSeries.REJECTED)
-      else CalendarReceipts.uncertain(CHECK, row.id, CalendarReceipts.occurrence(row.id, target.begin))
-    }
-    val new = Shown(id, changes.getAsLong(Events.DTSTART), changes.getAsLong(Events.DTEND))
-    val undo: suspend () -> Boolean = {
-      withContext(Dispatchers.IO) {
-        runCatching {
-          ctx.app.contentResolver.applyBatch(CalendarContract.AUTHORITY, arrayListOf(
-            ContentProviderOperation.newUpdate(series).withValues(asBefore(row)).withExpectedCount(1).build(),
-            ContentProviderOperation.newDelete(ContentUris.withAppendedId(Events.CONTENT_URI, id)).withExpectedCount(1).build(),
-          ))
-        }.isSuccess
+    val at = operations.size
+    operations += ContentProviderOperation.newInsert(Events.CONTENT_URI).withValues(event).build()
+    copy.reminders.forEach { operations += ContentProviderOperation.newInsert(Reminders.CONTENT_URI).withValues(it).withValueBackReference(Reminders.EVENT_ID, at).build() }
+    copy.attendees.forEach { operations += ContentProviderOperation.newInsert(Attendees.CONTENT_URI).withValues(it).withValueBackReference(Attendees.EVENT_ID, at).build() }
+    return withContext(NonCancellable) {
+      val written = batch(ctx, operations)
+      val id = written.getOrNull()?.getOrNull(at)?.uri?.let { runCatching { ContentUris.parseId(it) }.getOrNull() }
+      if (id == null) {
+        // Il gruppo e' tutto o niente. Se Android dice che una condizione non torna, non ha scritto niente anche se le date sono
+        // cambiate: e' stato qualcun altro. In ogni altro caso si dice «niente» solo se le date sono davvero quelle di prima.
+        val nothing = written.exceptionOrNull() is OperationApplicationException
+        return@withContext when {
+          !nothing && !unchanged(ctx, before) -> unsure(CHECK)
+          RowState.of(ctx, row.id) != row.state -> ToolOutput.error(CalendarSeries.CHANGED)
+          else -> ToolOutput.error(CalendarSeries.REJECTED)
+        }
       }
+      val created = RowState.of(ctx, id)?.takeIf { it.carries(changes) }
+      val series = row.state.after(values)
+      val undo: suspend () -> Boolean = {
+        created != null && batch(ctx, arrayListOf(
+          ContentProviderOperation.newUpdate(Events.CONTENT_URI).withSelection(series.selection, series.args).withValues(asBefore(row)).withExpectedCount(1).build(),
+          ContentProviderOperation.newDelete(Events.CONTENT_URI).withSelection(created.selection, created.args).withExpectedCount(1).build(),
+        )).isSuccess
+      }
+      if (EventCopy.of(ctx, id)?.sameExtras(copy) != true) return@withContext if (undo() && unchanged(ctx, before)) ToolOutput.error(UNDONE) else unsure(CHECK)
+      settle(ctx, before, Shown(row.id, target.begin, target.end), Shown(id, changes.getAsLong(Events.DTSTART), changes.getAsLong(Events.DTEND)), unsure,
+        receipt = { CalendarReceipts.verify(ctx.app, id, changes, scope = scope) }, undo = undo)
     }
-    if (EventCopy.of(ctx, id)?.sameExtras(copy) != true) {
-      return if (undo() && look(ctx, row.id, target.begin)?.shown == before.shown) ToolOutput.error(UNDONE)
-      else CalendarReceipts.uncertain(CHECK, row.id, CalendarReceipts.occurrence(row.id, target.begin))
-    }
-    return settle(ctx, before, Shown(row.id, target.begin, target.end), new,
-      receipt = { CalendarReceipts.verify(ctx.app, id, changes, scope = CalendarSeries.onlyDate(target.begin, row.allDay, ctx)) }, undo = undo)
+  }
+
+  private suspend fun batch(ctx: PampaiToolContext, operations: ArrayList<ContentProviderOperation>): Result<Array<ContentProviderResult>> = withContext(Dispatchers.IO) {
+    runCatching { ctx.app.contentResolver.applyBatch(CalendarContract.AUTHORITY, operations) }
   }
 
   /** La serie senza la data che comincia a [begin], con la regola intera. */
@@ -169,48 +266,54 @@ internal object CalendarOneDate {
     for (key in listOf(Events.RRULE, Events.RDATE, Events.EXDATE, Events.EXRULE)) if (key !in keySet()) putNull(key)
   }
 
-  /** Quello che serve per rimettere una riga da sola: Android rifa' la sua data solo se si riscrive anche l'inizio. */
-  val PLACE = setOf(Events.DTSTART, Events.DTEND, Events.ALL_DAY, Events.EVENT_TIMEZONE)
-
-  /** Le date di [row] vicino ad adesso; se la serie e' tutta lontana, attorno al suo inizio. `null` se non se ne vede nessuna. */
-  private suspend fun lookSeries(ctx: PampaiToolContext, row: EventRow): SeriesSnapshot? =
-    listOf(ctx.now(), row.start).firstNotNullOfOrNull { around -> look(ctx, row.id, around)?.takeIf { seen -> seen.shown.any { it.id == row.id } } }
+  /**
+   * Le date della serie attorno a quella vera piu' vicina ad adesso. Si cerca vicino ad adesso, all'inizio e alla fine: cosi' al centro
+   * c'e' sempre una data, anche per una serie corta, tutta passata, tutta futura o sul bordo della finestra.
+   */
+  suspend fun lookSeries(ctx: PampaiToolContext, row: EventRow): SeriesSnapshot? {
+    val now = ctx.now()
+    val extent = CalendarSeries.extent(ctx, row.id) ?: return null
+    for (place in listOf(around(now, NEAR), around(now, FAR), around(row.start, EDGE), around(row.start, FAR), around(extent.last ?: now, EDGE))) {
+      val found = runCatching { CalendarAccess.instances(ctx, place.first, place.last, null) }.getOrNull() ?: return null
+      val center = found.filter { it.eventId == row.id }.minByOrNull { kotlin.math.abs(it.begin - now) } ?: continue
+      return look(ctx, row.id, center.begin)
+    }
+    return null
+  }
 
   /** Cambia tutte le date e controlla che ci siano ancora tutte, con l'ora e la durata chieste. Se no, rimette com'era. */
   suspend fun changeSeries(ctx: PampaiToolContext, row: EventRow, changes: ContentValues, shift: SeriesShift, receipt: suspend () -> ToolOutput): ToolOutput {
-    val timing = changes.keySet().any { it in setOf(Events.DTSTART, Events.DURATION, Events.RRULE) }
+    val rule = setOf(Events.DTSTART, Events.DURATION, Events.RRULE)
+    val timing = changes.keySet().any { it in rule }
     val before = lookSeries(ctx, row) ?: return ToolOutput.error(SERIES_UNSEEN)
-    val words = current(ctx, row.id, changes.keySet() - setOf(Events.DTSTART, Events.DURATION, Events.RRULE)) ?: return ToolOutput.error(SERIES_UNSEEN)
-    val values = if (timing) CalendarSeries.wholeRule(row, changes) ?: return ToolOutput.error(SERIES_UNSEEN) else changes
-    // Ai bordi della finestra una data spostata puo' entrare o uscire: si confrontano i giorni interi di mezzo.
+    // Ai bordi di una finestra una data spostata puo' entrare o uscire: si confrontano i giorni di mezzo.
     val zone = ZoneOffset.UTC
-    val inside = CalendarSeries.date(before.from, zone).plusDays(2)..CalendarSeries.date(before.to, zone).minusDays(2)
-    val expected = before.shown.filter { shift.day(it) in inside }.map { if (it.id == row.id) shift.of(it) else it }.toSet()
+    val inside = before.ranges.map { CalendarSeries.date(it.first, zone).plusDays(2)..CalendarSeries.date(it.last, zone).minusDays(2) }
+    fun Collection<Shown>.compared() = filter { date -> inside.any { shift.day(date) in it } }
+    val expected = before.shown.compared().map { if (it.id == row.id) shift.of(it) else it }.toSet()
+    // Senza nemmeno una data da confrontare non si potrebbe dire «fatto»: allora non si tocca.
+    if (expected.none { it.id == row.id }) return ToolOutput.error(SERIES_UNSEEN)
+    val words = current(ctx, row.id, changes.keySet() - rule) ?: return ToolOutput.error(SERIES_UNSEEN)
+    val values = if (timing) CalendarSeries.wholeRule(row, changes) ?: return ToolOutput.error(SERIES_UNSEEN) else changes
     return withContext(NonCancellable) {
-      val rows = update(ctx, row.id, values)
-      val after = shown(ctx, row.id, before.from, before.to)
+      val rows = update(ctx, row.state, values)
+      if (rows == 0) return@withContext ToolOutput.error(CalendarSeries.CHANGED)
+      val after = shown(ctx, row.id, before.ranges)
       when {
         after == null -> CalendarReceipts.uncertain(UNREADABLE, row.id)
-        rows == 1 && after.filter { shift.day(it) in inside }.toSet() == expected -> receipt()
-        rows != 1 && after == before.shown -> ToolOutput.error("il calendario non ha accettato la modifica: non ho toccato niente")
+        rows == 1 && after.compared().toSet() == expected -> receipt()
+        rows == null && after == before.shown -> ToolOutput.error("il calendario non ha accettato la modifica: non ho toccato niente")
         else -> {
-          val restored = update(ctx, row.id, (if (timing) asBefore(row) else ContentValues()).apply { putAll(words) }) == 1 && shown(ctx, row.id, before.from, before.to) == before.shown
+          val back = (if (timing) asBefore(row) else ContentValues()).apply { putAll(words) }
+          val restored = update(ctx, row.state.after(values), back) == 1 && unchanged(ctx, before)
           if (restored) ToolOutput.error(SERIES_UNDONE) else CalendarReceipts.uncertain(CHECK_SERIES, row.id)
         }
       }
     }
   }
 
-  /** Dopo aver tolto tutta la serie: quante sue date si vedono ancora. `null` se il calendario non risponde. */
-  suspend fun left(ctx: PampaiToolContext, row: EventRow): Int? {
-    var most = 0
-    for (around in listOf(ctx.now(), row.start)) most = maxOf(most, (look(ctx, row.id, around) ?: return null).shown.size)
-    return most
-  }
-
-  const val SERIES_UNSEEN = "non riesco a vedere le date di questa serie, quindi non potrei controllarle: non ho toccato niente. Si fa dall'app Calendario"
-  const val SERIES_UNDONE = "il calendario non ha cambiato bene la serie: ho rimesso tutto com'era. Si puo' fare dall'app Calendario"
-  const val CHECK_SERIES = "Ho provato a cambiare tutta la serie, ma le sue date non tornano. Controlla nell'app Calendario; non ripeto"
+  /** Dopo aver tolto tutta la serie: quante date di [before] si vedono ancora. `null` se il calendario non risponde. */
+  suspend fun left(ctx: PampaiToolContext, before: SeriesSnapshot): Int? = shown(ctx, before.seriesId, before.ranges)?.size
 }
 
 /** Tutto quello che la persona perderebbe se una data diventasse un evento a se' senza portarselo dietro. */
@@ -219,7 +322,7 @@ internal class EventCopy private constructor(val event: ContentValues, val remin
   val faithful: Boolean get() = !hasMore
 
   fun sameExtras(other: EventCopy): Boolean =
-    reminders.map { it.toString() }.sorted() == other.reminders.map { it.toString() }.sorted() && attendees.map { it.getAsString(Attendees.ATTENDEE_EMAIL).orEmpty() }.sorted() == other.attendees.map { it.getAsString(Attendees.ATTENDEE_EMAIL).orEmpty() }.sorted()
+    reminders.map { it.toString() }.sorted() == other.reminders.map { it.toString() }.sorted() && attendees.map { it.toString() }.sorted() == other.attendees.map { it.toString() }.sorted()
 
   companion object {
     const val NOT_FAITHFUL = "per cambiare solo quella data perderei una parte dell'evento (avvisi, invitati o dati di un'altra app): non ho toccato niente. Si fa dall'app Calendario"

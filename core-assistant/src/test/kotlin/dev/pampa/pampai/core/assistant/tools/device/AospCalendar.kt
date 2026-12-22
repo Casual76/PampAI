@@ -44,6 +44,12 @@ internal class AospCalendar : ContentProvider() {
 
   /** Un guaio dopo ogni scrittura, per provare il controllo e il ritorno indietro. */
   var damage: (AospCalendar.() -> Unit)? = null
+
+  /** Qualcun altro (una sincronizzazione) arriva un attimo prima della prossima scrittura. */
+  var race: (AospCalendar.() -> Unit)? = null
+
+  /** I colori che il calendario conosce: un altro si rifiuta. */
+  val colors = mutableSetOf<String>()
   val instances = linkedMapOf<Long, List<Pair<Long, Long>>>()
   private val fixed = mutableMapOf<Long, List<Long>>()
   private var expanded = false
@@ -62,6 +68,9 @@ internal class AospCalendar : ContentProvider() {
     if (dates(rows[id]!!, id) != starts) fixed[id] = starts
     expanded = false
   }
+
+  /** Le date le decide la regola, non l'elenco dato a [series]. */
+  fun useRule(id: Long) { fixed.remove(id); expanded = false }
 
   fun single(id: Long, extra: ContentValues.() -> Unit) {
     rows[id] = ContentValues().apply { put(Events.ALL_DAY, 0); put(Events.EVENT_TIMEZONE, "Europe/Rome"); put(Events.DELETED, 0); put(Events.CALENDAR_ID, 1); put(Events.ACCOUNT_TYPE, "com.google"); extra() }
@@ -96,7 +105,8 @@ internal class AospCalendar : ContentProvider() {
   /** `RecurrenceSet.parseRecurrenceDates`: righe separate, un fuso davanti facoltativo, la `Z` vince sul fuso. */
   private fun parseDates(text: String?): Set<Long> = text.orEmpty().split("\n").filter { it.isNotEmpty() }.flatMap { line ->
     val zone = if (';' in line) ZoneId.of(line.substringBefore(';')) else ZoneOffset.UTC
-    line.substringAfter(';').split(",").map { raw ->
+    // Come `String.split` di Java: le virgole in fondo non contano, una davanti invece rompe la riga.
+    line.substringAfter(';').split(",").dropLastWhile { it.isEmpty() }.map { raw ->
       when {
         raw.endsWith("Z") -> LocalDateTime.parse(raw.dropLast(1), compact).toInstant(ZoneOffset.UTC).toEpochMilli()
         'T' in raw -> LocalDateTime.parse(raw, compact).atZone(zone).toInstant().toEpochMilli()
@@ -110,8 +120,18 @@ internal class AospCalendar : ContentProvider() {
     val rule = row.text(Events.RRULE)?.split(";")?.associate { it.substringBefore('=') to it.substringAfter('=') }
     val first: ZonedDateTime = Instant.ofEpochMilli(row.getAsLong(Events.DTSTART)).atZone(zone)
     val byRule = if (rule == null) emptyList() else {
-      val until = rule["UNTIL"]?.let { parseDates(it).single() } ?: Long.MAX_VALUE
-      (0L until (rule["COUNT"]?.toLong() ?: 60L)).map { n -> when (rule["FREQ"]) { "DAILY" -> first.plusDays(n); "YEARLY" -> first.plusYears(n); "MONTHLY" -> first.plusMonths(n); else -> first.plusWeeks(n) }.toInstant().toEpochMilli() }.filter { it <= until }
+      // Una serie senza fine si guarda per sei anni: piu' di quanto l'app chieda mai.
+      val until = rule["UNTIL"]?.let { parseDates(it).single() } ?: if ("COUNT" in rule) Long.MAX_VALUE else first.plusYears(6).toInstant().toEpochMilli()
+      val step = rule["INTERVAL"]?.toLong() ?: 1L
+      val days = rule["BYDAY"]?.split(",")?.map { listOf("MO", "TU", "WE", "TH", "FR", "SA", "SU").indexOf(it).toLong() }
+      generateSequence(0L) { it + step }.flatMap { n ->
+        when (rule["FREQ"]) {
+          "DAILY" -> sequenceOf(first.plusDays(n))
+          "YEARLY" -> sequenceOf(first.plusYears(n)).filter { it.dayOfMonth == first.dayOfMonth }
+          "MONTHLY" -> sequenceOf(first.plusMonths(n)).filter { it.dayOfMonth == first.dayOfMonth }
+          else -> if (days == null) sequenceOf(first.plusWeeks(n)) else first.plusWeeks(n).let { week -> days.asSequence().map { week.minusDays(week.dayOfWeek.value - 1L).plusDays(it) } }
+        }
+      }.map { it.toInstant().toEpochMilli() }.filter { it >= row.getAsLong(Events.DTSTART) }.take(rule["COUNT"]?.toInt() ?: 10_000).takeWhile { it <= until }.toList()
     }
     return (((fixed[id] ?: byRule) + parseDates(row.text(Events.RDATE))).distinct() - parseDates(row.text(Events.EXDATE))).sorted()
   }
@@ -168,6 +188,32 @@ internal class AospCalendar : ContentProvider() {
     require(!(end && duration)) { "Cannot have both DTEND and DURATION in an event" }
   }
 
+  /** `LAST_DATE`: la fine dell'ultima data, vuota per una serie che non finisce. */
+  private fun lastDate(id: Long): String? {
+    val row = rows[id]!!
+    if (!repeats(row)) return (row.getAsLong(Events.DTSTART) + length(row)).toString()
+    val rule = row.text(Events.RRULE)
+    if (rule != null && "COUNT" !in rule && "UNTIL" !in rule) return null
+    return dates(row, id).lastOrNull()?.let { (it + length(row)).toString() }
+  }
+
+  /** Le condizioni che l'app scrive: `colonna = ?`, `colonna = 0` e `colonna IS NULL`, tutte insieme. */
+  private fun matching(selection: String, args: Array<out String>?): List<Long> = rows.keys.filter { id ->
+    var next = 0
+    selection.split(" AND ").all { part ->
+      val key = part.substringBefore(' ')
+      val value = if (key == Events._ID) id.toString() else rows[id]!!.getAsString(key)
+      when {
+        part.endsWith(" IS NULL") -> value == null
+        part.endsWith(" = ?") -> value == args!![next++]
+        part.endsWith(" = 0") -> (value ?: "0") == "0"
+        else -> error("condizione non prevista: $part")
+      }
+    }
+  }
+
+  private fun hurry() { race?.let { race = null; it(this) } }
+
   private fun written(what: String) { writes += what; damage?.let { it(this) } }
 
   override fun onCreate() = true
@@ -180,6 +226,7 @@ internal class AospCalendar : ContentProvider() {
       CalendarContract.Attendees.CONTENT_URI -> { attendees += given; return ContentUris.withAppendedId(uri, attendees.size.toLong()) }
       Events.CONTENT_URI -> {
         require(given.keySet().none { it in setOf(Events._SYNC_ID, Events.DIRTY) }) { "Only sync adapters may write" }
+        given.text(Events.EVENT_COLOR_KEY)?.let { require(it in colors) { "No color exists for account" } }
         validate(given)
         val id = next++
         rows[id] = given.apply { put(Events.DELETED, 0); if (Events.ACCOUNT_TYPE !in keySet()) put(Events.ACCOUNT_TYPE, "LOCAL") }
@@ -215,6 +262,8 @@ internal class AospCalendar : ContentProvider() {
   }
 
   override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int {
+    hurry()
+    if (uri == Events.CONTENT_URI) return matching(selection!!, selectionArgs).sumOf { update(ContentUris.withAppendedId(uri, it), values, null, null) }
     val id = ContentUris.parseId(uri)
     val row = rows[id] ?: return 0
     val merged = ContentValues(row).apply { putAll(values) }
@@ -228,6 +277,9 @@ internal class AospCalendar : ContentProvider() {
   }
 
   override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int {
+    hurry()
+    if (refusal == "eliminazione") throw SecurityException("no")
+    if (uri == Events.CONTENT_URI) return matching(selection!!, selectionArgs).sumOf { delete(ContentUris.withAppendedId(uri, it), null, null) }
     val id = ContentUris.parseId(uri)
     val row = rows[id] ?: return 0.also { writes += "delete $uri" }
     if (repeats(row) || row.text(Events.ORIGINAL_ID) != null) expanded = false
@@ -246,6 +298,7 @@ internal class AospCalendar : ContentProvider() {
 
   /** Tutto o niente, come la transazione vera. */
   override fun applyBatch(operations: ArrayList<ContentProviderOperation>): Array<ContentProviderResult> {
+    hurry()
     val saved = rows.mapValues { ContentValues(it.value) }
     val shown = instances.toMap()
     val lists = listOf(reminders, attendees).map { it.toList() }
@@ -257,9 +310,11 @@ internal class AospCalendar : ContentProvider() {
   }
 
   override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor {
-    val cols = projection!!
+    val cols = projection ?: arrayOf(Events._ID)
     val cursor = MatrixCursor(cols)
-    fun related(list: List<ContentValues>) = list.filter { it.getAsString("event_id") == selectionArgs!!.single() }.forEach { row -> cursor.addRow(cols.map { row.getAsString(it) }) }
+    // «event_id = ?», e per un avviso anche i minuti e il modo.
+    val keys = selection.orEmpty().split(" AND ").map { it.substringBefore(' ') }
+    fun related(list: List<ContentValues>) = list.filter { row -> keys.withIndex().all { (i, key) -> row.getAsString(key) == selectionArgs!![i] } }.forEach { row -> cursor.addRow(cols.map { row.getAsString(it) }) }
     when {
       uri == CalendarContract.Calendars.CONTENT_URI -> cursor.addRow(cols.map { if (it == CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL) CalendarContract.Calendars.CAL_ACCESS_OWNER else 1 })
       uri == Reminders.CONTENT_URI -> related(reminders)
@@ -271,9 +326,8 @@ internal class AospCalendar : ContentProvider() {
           cursor.addRow(cols.map { when (it) { Instances.EVENT_ID -> id; Instances.BEGIN -> begin; Instances.END -> end; else -> rows[id]!!.getAsString(it) } })
         }
       }
-      uri == Events.CONTENT_URI -> rows.filterValues { it.getAsString(Events.ORIGINAL_ID) == selectionArgs!!.single() && it.getAsInteger(Events.DELETED) != 1 }
-        .forEach { (id, row) -> cursor.addRow(cols.map { if (it == Events._ID) id else row.getAsString(it) }) }
-      else -> rows[ContentUris.parseId(uri)]?.let { row -> cursor.addRow(cols.map { row.getAsString(it) }) }
+      uri == Events.CONTENT_URI -> matching(selection!!, selectionArgs).forEach { id -> cursor.addRow(cols.map { if (it == Events._ID) id else rows[id]!!.getAsString(it) }) }
+      else -> ContentUris.parseId(uri).takeIf { it in rows }?.let { id -> cursor.addRow(cols.map { if (it == Events.LAST_DATE) lastDate(id) else rows[id]!!.getAsString(it) }) }
     }
     return cursor
   }

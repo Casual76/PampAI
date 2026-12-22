@@ -46,6 +46,8 @@ class EventiRipetutiTest {
     now: LocalDateTime = LocalDateTime.of(2026, 12, 21, 9, 0),
     granted: Boolean = true,
     answer: ToolOutput? = null,
+    /** Che cosa succede mentre la domanda e' aperta: il numero dice quale domanda e' (da 1). */
+    during: (Int) -> Unit = {},
   ): PampaiToolContext {
     val permissions = mockk<PermissionGate>()
     coEvery { permissions.ensure(any(), *anyVararg()) } returns granted
@@ -61,6 +63,7 @@ class EventiRipetutiTest {
       every { requireActions() } returns null
       coEvery { confirm(any(), any(), any()) } answers {
         asked += firstArg<String>() to listOfNotNull(secondArg<String>(), thirdArg<String?>()).joinToString(" ")
+        during(asked.size)
         answer
       }
     }
@@ -492,6 +495,243 @@ class EventiRipetutiTest {
     calendar.rows.remove(77L)
     assertEquals(ToolOutcome.COMPLETED, delete(context(), "id" to 70, "data" to "2026-12-24").result?.outcome)
     assertDates(birthdays.drop(1))
+  }
+
+  // Mentre la conferma e' aperta il calendario puo' cambiare (G2-1).
+
+  private fun row(id: Long = 77L) = calendar.rows[id]!!
+  private fun sync(change: ContentValues.() -> Unit) { row().change(); calendar.expandAgain() }
+
+  @Test fun aDateRemovedMeanwhileStaysRemoved() {
+    local()
+    val out = delete(context(during = { sync { put(Events.EXDATE, "20261229T160000Z") } }), "id" to 77, "data" to "2026-12-22")
+    assertEquals(out.text, ToolOutcome.COMPLETED, out.result?.outcome)
+    assertDates(lessons.drop(2))
+    assertEquals("la domanda era ancora vera: una volta sola", 1, asked.size)
+  }
+
+  @Test fun aLengthChangedMeanwhileIsKept() {
+    for (phoneOnly in listOf(false, true)) {
+      setUp(); asked.clear()
+      if (phoneOnly) local()
+      val out = modify(context(during = { sync { put(Events.DURATION, "P7200S") } }), "id" to 77, "tutta_la_serie" to true, "inizio" to "alle 18")
+      assertEquals(out.text, ToolOutcome.COMPLETED, out.result?.outcome)
+      assertEquals(lessons.map { it + hour to it + 3 * hour }, calendar.visible().map { it.second to it.third })
+    }
+  }
+
+  @Test fun aDifferentEventIsAskedAgain() {
+    val renamed = delete(context(during = { if (it == 1) sync { put(Events.TITLE, "Esame finto") } }), "id" to 77, "tutta_la_serie" to true)
+    assertEquals(2, asked.size)
+    assertTrue(asked[1].second, asked[1].second.contains("Esame finto") && asked[1].second.contains("cambiato mentre aspettavo"))
+    assertEquals(renamed.text, ToolOutcome.COMPLETED, renamed.result?.outcome)
+    // Se al secondo giro la persona dice di no, non si tocca niente.
+    setUp(); asked.clear()
+    var no: ToolOutput? = null
+    val ctx = context()
+    coEvery { ctx.confirm(any(), any(), any()) } answers { asked += "" to ""; sync { put(Events.TITLE, "Esame finto") }; no.also { no = ToolOutput("no") } }
+    delete(ctx, "id" to 77, "tutta_la_serie" to true)
+    assertEquals(emptyList<String>(), calendar.writes)
+    // Un evento che non si ripete vale lo stesso.
+    setUp(); asked.clear()
+    calendar.single(10L) { put(Events.TITLE, "Dentista finto"); put(Events.DTSTART, at("2026-12-23T15:00")); put(Events.DTEND, at("2026-12-23T16:00")) }
+    delete(context(during = { if (it == 1) row(10L).apply { put(Events.DTSTART, at("2026-12-24T15:00")); put(Events.DTEND, at("2026-12-24T16:00")) } }), "id" to 10)
+    assertTrue(asked[1].second, asked[1].second.contains("24 dicembre"))
+  }
+
+  @Test fun aDateThatIsGoneMeanwhileIsNotTouched() {
+    for (phoneOnly in listOf(false, true)) {
+      setUp(); if (phoneOnly) local()
+      val out = modify(context(during = { sync { put(Events.EXDATE, "20261222T160000Z") } }), "id" to 77, "data" to "2026-12-22", "titolo" to "Altro")
+      assertUntouched(out)
+      assertTrue(out.text, out.text.contains("mentre aspettavo"))
+      assertEquals("20261222T160000Z", row().getAsString(Events.EXDATE))
+    }
+    setUp()
+    assertUntouched(delete(context(during = { sync { put(Events.DELETED, 1) } }), "id" to 77, "tutta_la_serie" to true))
+  }
+
+  @Test fun anEventThatNeverSettlesIsLeftAlone() {
+    asked.clear()
+    val out = delete(context(during = { sync { put(Events.TITLE, "Titolo $it") } }), "id" to 77, "tutta_la_serie" to true)
+    assertUntouched(out)
+    assertEquals(3, asked.size)
+  }
+
+  /** La serie arriva sul server mentre si aspetta: cambia il modo giusto di scrivere, e si usa quello nuovo. */
+  @Test fun aSeriesSyncedMeanwhileUsesTheRightWay() {
+    local()
+    val out = delete(context(during = { sync { put(Events._SYNC_ID, "sync-77") } }), "id" to 77, "data" to "2026-12-22")
+    assertEquals(out.text, ToolOutcome.COMPLETED, out.result?.outcome)
+    assertTrue(calendar.writes.toString(), calendar.writes.all { it.contains("exception") })
+    assertDates(lessons.drop(1))
+  }
+
+  @Test fun anAlertAddedMeanwhileFollowsTheMovedDate() {
+    local()
+    val ctx = context(during = { if (it == 1) calendar.reminders += ContentValues().apply { put("event_id", 77L); put("minutes", 15); put("method", 1) } })
+    val out = modify(ctx, "id" to 77, "data" to "2026-12-22", "inizio" to "alle 18")
+    assertEquals(out.text, ToolOutcome.COMPLETED, out.result?.outcome)
+    assertEquals(15, calendar.reminders.single { it.getAsLong("event_id") >= 900L }.getAsInteger("minutes"))
+  }
+
+  /** Un attimo prima della scrittura, quando nessuna rilettura basta piu': decide la condizione nella scrittura. */
+  @Test fun aChangeInTheLastInstantWins() {
+    val attempts = listOf<Pair<Boolean, (PampaiToolContext) -> ToolOutput>>(
+      true to { delete(it, "id" to 77, "data" to "2026-12-22") },
+      true to { modify(it, "id" to 77, "data" to "2026-12-22", "inizio" to "alle 18") },
+      false to { delete(it, "id" to 77, "data" to "2026-12-22") },
+      false to { modify(it, "id" to 77, "data" to "2026-12-22", "inizio" to "alle 18") },
+      false to { modify(it, "id" to 77, "tutta_la_serie" to true, "inizio" to "alle 18") },
+      false to { modify(it, "id" to 77, "tutta_la_serie" to true, "titolo" to "Altro") },
+      false to { delete(it, "id" to 77, "tutta_la_serie" to true) },
+    )
+    attempts.forEachIndexed { i, (phoneOnly, act) ->
+      setUp(); if (phoneOnly) local()
+      calendar.race = { rows[77L]!!.put(Events.EXDATE, "20270112T160000Z"); expandAgain() }
+      val out = act(context())
+      assertTrue("$i: ${out.text}", out.text.startsWith("errore") && out.text.contains("cambiato proprio adesso"))
+      assertEquals("$i: il lavoro dell'altro resta", "20270112T160000Z", row().getAsString(Events.EXDATE))
+      assertEquals("$i: nessuna riga in piu'", setOf(77L), calendar.rows.keys)
+      assertEquals("$i", "Lezione di prova", row().getAsString(Events.TITLE))
+      assertDates(lessons.dropLast(1))
+    }
+  }
+
+  /** La sincronizzazione arriva fra la scrittura e il controllo: tornare indietro la cancellerebbe. */
+  @Test fun undoNeverOverwritesSomeoneElse() {
+    for (phoneOnly in listOf(true, false)) for (whole in listOf(true, false)) {
+      setUp(); if (phoneOnly) local()
+      var once = true
+      calendar.damage = { if (once) { once = false; rows[77L]!!.put(Events.DESCRIPTION, "scritto dalla sincronizzazione"); rows[77L]!!.put(Events.DURATION, "P7200S"); visible(); instances.remove(77L) } }
+      val out = if (whole) modify(context(), "id" to 77, "tutta_la_serie" to true, "inizio" to "alle 18") else delete(context(), "id" to 77, "data" to "2026-12-22")
+      assertEquals("$phoneOnly $whole ${out.text}", ToolOutcome.UNCERTAIN, out.result?.outcome)
+      assertEquals("$phoneOnly $whole", "P7200S", row().getAsString(Events.DURATION))
+      assertEquals("scritto dalla sincronizzazione", row().getAsString(Events.DESCRIPTION))
+    }
+  }
+
+  // «Fatto» solo se c'e' stato qualcosa da confrontare (G2-2).
+
+  private fun daily(first: LocalDate, count: Int, id: Long = 77L, sync: String? = "sync-$id") {
+    val starts = (0L until count).map { first.plusDays(it).atTime(10, 0).atZone(rome).toInstant().toEpochMilli() }
+    calendar.series(id, starts, hour, rule = "FREQ=DAILY;COUNT=$count", syncId = sync, account = if (sync == null) "LOCAL" else "com.google")
+  }
+
+  @Test fun seriesNearTheEdgeOrFarAwayAreReallyChecked() {
+    val today = LocalDate.of(2026, 12, 21)
+    val places = listOf(59L, 60L, 61L, 62L, 63L, -61L, -62L, -64L, -70L, 200L, 795L, 801L, 1_500L, -900L, -1_500L)
+    for (away in places) for (count in listOf(1, 2, 10)) {
+      setUp(); daily(today.plusDays(away), count)
+      val good = modify(context(), "id" to 77, "tutta_la_serie" to true, "inizio" to "alle 18")
+      assertEquals("$away/$count: ${good.text}", ToolOutcome.COMPLETED, good.result?.outcome)
+      assertEquals("$away/$count", count, calendar.visible().size)
+      for (loss in listOf<AospCalendar.() -> Unit>({ instances.remove(77L) }, { instances[77L] = instances[77L].orEmpty().map { it.first + hour to it.second + hour } })) {
+        setUp(); daily(today.plusDays(away), count)
+        calendar.damage = { visible(); loss() }
+        val bad = modify(context(), "id" to 77, "tutta_la_serie" to true, "inizio" to "alle 18")
+        assertFalse("$away/$count: ha detto fatto: ${bad.text}", bad.result?.outcome == ToolOutcome.COMPLETED)
+      }
+    }
+  }
+
+  @Test fun losingOnlyTheLastDateIsSeen() {
+    val starts = weekly("2026-12-22T17:00", 30)
+    calendar.series(77L, starts, hour)
+    calendar.damage = { visible(); instances[77L] = instances[77L]!!.dropLast(1) }
+    val out = modify(context(), "id" to 77, "tutta_la_serie" to true, "inizio" to "alle 18")
+    assertFalse(out.text, out.result?.outcome == ToolOutcome.COMPLETED)
+  }
+
+  @Test fun shortSeriesLoseTheirDatesOneByOne() {
+    for (phoneOnly in listOf(false, true)) {
+      setUp(); daily(LocalDate.of(2026, 12, 22), 3, sync = if (phoneOnly) null else "sync-77")
+      val starts = calendar.visible().map { it.second }
+      for ((i, day) in listOf("2026-12-22", "2026-12-24", "2026-12-23").withIndex()) {
+        val out = delete(context(), "id" to 77, "data" to day)
+        assertEquals("$phoneOnly $day: ${out.text}", ToolOutcome.COMPLETED, out.result?.outcome)
+        assertEquals(listOf(listOf(1, 2), listOf(1), emptyList())[i].map { starts[it] }, calendar.visible().map { it.second })
+      }
+    }
+  }
+
+  @Test fun endlessSeries() {
+    for (rule in listOf("FREQ=DAILY", "FREQ=WEEKLY", "FREQ=WEEKLY;INTERVAL=2", "FREQ=WEEKLY;BYDAY=TU,TH")) for (sync in listOf("sync-77", null)) {
+      setUp()
+      calendar.series(77L, listOf(at("2025-10-07T17:00")), hour, rule = rule, syncId = sync, account = if (sync == null) "LOCAL" else "com.google")
+      calendar.useRule(77L)
+      val dates = calendar.visible().map { it.second }
+      val day = dates.first { it > at("2026-12-22T00:00") }
+      val out = delete(context(), "id" to 77, "data" to java.time.Instant.ofEpochMilli(day).atZone(rome).toLocalDate().toString())
+      assertEquals("$rule $sync: ${out.text}", ToolOutcome.COMPLETED, out.result?.outcome)
+      assertEquals("$rule $sync", dates - day, calendar.visible().map { it.second })
+    }
+  }
+
+  /** Una data ogni quattro anni, e nella finestra si vede solo lei: senza un'altra data da ritrovare non si tocca. */
+  @Test fun aSeriesWithNothingToCompareIsLeftAlone() {
+    calendar.series(77L, listOf(at("2024-02-29T17:00")), hour, rule = "FREQ=YEARLY;INTERVAL=4")
+    calendar.useRule(77L)
+    assertUntouched(delete(context(now = LocalDateTime.of(2028, 2, 20, 9, 0)), "id" to 77, "data" to "2028-02-29"))
+  }
+
+  // I minori (G2-5 … G2-8).
+
+  @Test fun aFailedDeleteDoesNotSayItIsGone() {
+    calendar.refusal = "eliminazione"
+    val out = delete(context(), "id" to 77, "tutta_la_serie" to true)
+    assertEquals(ToolOutcome.UNCERTAIN, out.result?.outcome)
+    assertFalse(out.text, out.text.contains("Ho tolto"))
+    assertEquals(lessons, calendar.visible().map { it.second })
+  }
+
+  @Test fun anUncertainDetachedDateIsCheckedAgainByItself() {
+    modify(context(), "id" to 77, "data" to "2026-12-22", "inizio" to "2026-12-23 18:00")
+    calendar.damage = { visible(); instances.remove(77L) }
+    val out = delete(context(), "id" to 900)
+    assertEquals(out.text, ToolOutcome.UNCERTAIN, out.result?.outcome)
+    assertEquals("900", out.result!!.entities.single().id)
+    calendar.damage = null
+    row(900L).put(Events.STATUS, Events.STATUS_CANCELED); calendar.expandAgain()
+    val again = reopened("evento_elimina", """{"id":900}""", out)
+    assertEquals(again.text, ToolOutcome.COMPLETED, again.result?.outcome)
+  }
+
+  @Test fun undoOfADetachedDateStoredWithADuration() {
+    calendar.single(60L) {
+      put(Events.TITLE, "Lezione di prova"); put(Events.DTSTART, at("2026-12-29T19:00")); put(Events.DURATION, "PT2H"); put(Events.STATUS, 1)
+      put(Events.ORIGINAL_ID, 77L); put(Events.ORIGINAL_SYNC_ID, "sync-77"); put(Events.ORIGINAL_INSTANCE_TIME, lessons[1])
+    }
+    val seen = calendar.visible()
+    var once = true
+    calendar.damage = { if (once) { once = false; instances.remove(60L) } }
+    val out = modify(context(), "id" to 60, "titolo" to "Altro")
+    assertTrue(out.text, out.text.contains("rimesso tutto com'era"))
+    assertEquals(seen, calendar.visible())
+    assertEquals("Lezione di prova", row(60L).getAsString(Events.TITLE))
+  }
+
+  @Test fun untidyRemovedDatesFromOtherApps() {
+    for (old in listOf("20261229T160000Z\n", "20261229T160000Z,", "Europe/Rome;20261229T170000\n")) {
+      local { put(Events.EXDATE, old) }
+      val out = delete(context(), "id" to 77, "data" to "2027-01-05")
+      assertEquals("${old.trim()}: ${out.text}", ToolOutcome.COMPLETED, out.result?.outcome)
+      assertDates(listOf(lessons[0], lessons[3]))
+    }
+    for (old in listOf("\n20261229T160000Z\r\n", "20261229T160000Z\n\n", ",20261229T160000Z,\n")) {
+      assertEquals("20261229T160000Z,20270105T160000Z", CalendarSeries.withExdate(old, lessons[2]))
+    }
+    assertEquals("20270105T160000Z", CalendarSeries.withExdate("\n", lessons[2]))
+  }
+
+  @Test fun aColorTheCalendarDoesNotKnowChangesNothing() {
+    local { put(Events.EVENT_COLOR_KEY, "7") }
+    val refused = modify(context(), "id" to 77, "data" to "2026-12-22", "inizio" to "alle 18")
+    assertTrue(refused.text, refused.text.startsWith("errore"))
+    assertDates(lessons)
+    calendar.colors += "7"
+    assertEquals(ToolOutcome.COMPLETED, modify(context(), "id" to 77, "data" to "2026-12-22", "inizio" to "alle 18").result?.outcome)
+    assertEquals("7", calendar.rows.entries.last { it.key >= 900L }.value.getAsString(Events.EVENT_COLOR_KEY))
   }
 
   // Che cosa mostra l'elenco (R1).
