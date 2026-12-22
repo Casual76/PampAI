@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,7 +60,10 @@ internal fun BusDeparturesCardBody(
   card: SmartCard.BusDepartures,
   compact: Boolean,
   modifier: Modifier = Modifier,
+  /** Quando sono stati letti i passaggi; null se non si sa, e allora non si finge che valgano adesso. */
+  readAtMillis: Long? = null,
 ) {
+  val reading by rememberBusReading(readAtMillis)
   val largeType = isLargeFontScale()
   val tones = fluidToneColors()
   val limit = if (compact) 3 else card.departures.size
@@ -81,17 +85,19 @@ internal fun BusDeparturesCardBody(
       )
     }
 
+    FluidStatusBadge(reading.label, tone = FluidTone.Neutral)
+
     Column {
       shown.forEachIndexed { index, dep ->
         if (index > 0) SmartCardDivider()
         val lineColor = remember(dep.lineColor) { parseHexColor(dep.lineColor) }
-        val minutesLabel = if (dep.minutes == 0) "Adesso" else "${dep.minutes} min"
-        val isLive = dep.source == "live"
+        val eta = busEta(dep.minutes, readAtMillis, reading.fresh)
+        val isLive = reading.fresh && dep.source == "live"
         val delay = dep.delayMinutes
         val delayLabel = when {
-          delay == null -> null
-          delay > 0 -> "+$delay min ritardo"
-          delay < 0 -> "${-delay} min anticipo"
+          delay == null || !reading.fresh -> null
+          delay > 0 -> "$delay min di ritardo"
+          delay < 0 -> "${-delay} min di anticipo"
           else -> "In orario"
         }
         val delayColor = when {
@@ -100,7 +106,7 @@ internal fun BusDeparturesCardBody(
           else -> tones.success.onContainer
         }
         val sourceLabel = when (dep.source) {
-          "live" -> "In tempo reale"
+          "live" -> if (isLive) "In tempo reale" else null
           "estimated" -> "Stimato"
           "scheduled" -> "Programmato"
           else -> null
@@ -120,10 +126,10 @@ internal fun BusDeparturesCardBody(
               if (isLive) {
                 FluidLiveDot(color = tones.success.color, contentDescription = null)
               }
-              Text(
-                minutesLabel,
+              if (eta != null) Text(
+                eta,
                 style = FluidTextStyles.numeric,
-                color = if (dep.minutes == 0 || isLive) tones.success.onContainer else MaterialTheme.colorScheme.onSurface,
+                color = if (reading.fresh && (dep.minutes == 0 || isLive)) tones.success.onContainer else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
               )
             }

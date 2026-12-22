@@ -4,6 +4,9 @@ import dev.antigravity.fluidengine.ui.fluid.FluidAmbient
 import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -106,6 +109,11 @@ internal fun RemindersScreen(
                 listOf(FluidContextAction("Elimina", Icons.Rounded.Delete, destructive = true) { deletingReminder = reminder.id })
               },
               onClick = { deletingReminder = reminder.id },
+              // Toccare la riga elimina, non apre: il cestino al posto della freccia.
+              disclosure = false,
+              badge = {
+                Icon(Icons.Rounded.Delete, contentDescription = "Elimina", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+              },
             )
           }
         }

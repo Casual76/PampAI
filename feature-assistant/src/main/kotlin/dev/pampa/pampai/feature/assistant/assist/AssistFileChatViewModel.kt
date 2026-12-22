@@ -269,7 +269,7 @@ class AssistFileChatViewModel internal constructor(
   fun setTools(enabled: Boolean) {
     viewModelScope.launch {
       runCatching { withContext(Dispatchers.IO) { setToolsEnabled(chatId, enabled) } }
-        .onFailure { local.update { it.copy(error = "Non sono riuscito a cambiare gli strumenti di questa chat.") } }
+        .onFailure { local.update { it.copy(error = "Non sono riuscita a cambiare gli strumenti di questa chat.") } }
     }
   }
 
@@ -283,7 +283,7 @@ class AssistFileChatViewModel internal constructor(
       if (ok) {
         local.update { it.copy(deleted = true) }
       } else {
-        local.update { it.copy(error = "Non sono riuscito a eliminare questa chat.") }
+        local.update { it.copy(error = "Non sono riuscita a eliminare questa chat.") }
       }
     }
   }

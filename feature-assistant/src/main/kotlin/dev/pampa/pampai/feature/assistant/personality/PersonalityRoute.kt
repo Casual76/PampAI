@@ -24,6 +24,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.fluidengine.ui.fluid.FluidAlert
 import dev.antigravity.fluidengine.ui.fluid.FluidAlertAction
 import dev.antigravity.fluidengine.ui.fluid.FluidAmbient
+import dev.antigravity.fluidengine.ui.fluid.FluidBackHandler
 import dev.antigravity.fluidengine.ui.fluid.FluidButton
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonSize
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
@@ -98,6 +99,7 @@ fun PersonalityRoute(onBack: () -> Unit, viewModel: PersonalityViewModel = hiltV
     onRestoreDefault = viewModel::restoreDefault,
     onRestoreVersion = viewModel::restoreVersion,
     onRetry = viewModel::retry,
+    saveFailed = viewModel.saveFailed.collectAsStateWithLifecycle().value,
     onDownload = {
       scope.launch {
         val file = viewModel.exportFile()
@@ -136,6 +138,8 @@ internal fun PersonalityScreen(
   onRestoreVersion: (String) -> Unit,
   onRetry: () -> Unit = {},
   onDownload: () -> Unit = {},
+  /** Quante volte il salvataggio non e' riuscito: la bozza torna «da salvare». */
+  saveFailed: Int = 0,
 ) {
   val readOnly = state.readOnlyProblem != null
   // N4: editor e salvataggio restano disabilitati finche' la cassaforte non ha finito di caricare; una bozza sporca non si azzera.
@@ -149,6 +153,16 @@ internal fun PersonalityScreen(
     }
   }
   var confirmDefault by rememberSaveable { mutableStateOf(false) }
+  var confirmLeave by rememberSaveable { mutableStateOf(false) }
+  // Il testo appena mandato a «Salva»: finche' la cassaforte non risponde non e' una bozza da perdere. Se il salvataggio non
+  // riesce ([saveFailed]) torna a esserlo.
+  var saving by rememberSaveable { mutableStateOf<String?>(null) }
+  LaunchedEffect(saveFailed) { if (saveFailed > 0) saving = null }
+  val unsaved = editable && draft != state.soulText && draft != saving
+  // La freccia e il gesto Indietro passano dalla stessa domanda. Col gestore acceso il gesto non mostra nemmeno l'anteprima
+  // della pagina sotto: la pagina resta ferma e compare la domanda.
+  val leave = { if (unsaved) confirmLeave = true else onBack() }
+  FluidBackHandler(enabled = unsaved) { confirmLeave = true }
   var restoring by rememberSaveable { mutableStateOf<String?>(null) }
   val tooLong = draft.length > PersonalityPolicy.MAX_SOUL_CHARS
   val changed = draft != state.soulText
@@ -157,7 +171,7 @@ internal fun PersonalityScreen(
   FluidScreen(
     title = PersonalityTexts.TITLE,
     subtitle = PersonalityTexts.SUBTITLE,
-    onBack = onBack,
+    onBack = leave,
     ambient = FluidAmbient(tone = FluidHeroTone.Primary),
     itemSpacing = 12.dp,
   ) {
@@ -207,6 +221,7 @@ internal fun PersonalityScreen(
             text = PersonalityTexts.SAVE,
             onClick = {
               dirty = false
+              saving = draft
               onSave(draft)
             },
             enabled = editable && changed && !tooLong,
@@ -243,6 +258,17 @@ internal fun PersonalityScreen(
     }
   }
 
+  if (confirmLeave) {
+    FluidAlert(
+      onDismissRequest = { confirmLeave = false },
+      title = PersonalityTexts.LEAVE_TITLE,
+      message = PersonalityTexts.LEAVE_MESSAGE,
+      actions = listOf(
+        FluidAlertAction(PersonalityTexts.LEAVE_STAY, { confirmLeave = false }),
+        FluidAlertAction(PersonalityTexts.LEAVE_CONFIRM, { confirmLeave = false; onBack() }, FluidAlertAction.Emphasis.Destructive),
+      ),
+    )
+  }
   if (confirmDefault) {
     FluidAlert(
       onDismissRequest = { confirmDefault = false },

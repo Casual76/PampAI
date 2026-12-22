@@ -98,12 +98,13 @@ class AssistMailUiTest {
       }
     }
     rule.waitForIdle()
-    // La voce non fidata: il segno, nessun «Apri in Pampa Mail», testo semplice (link e immagini restano lettere).
+    // La voce non fidata: il segno, nessun «Apri in Pampa Mail», testo semplice (di un'immagine resta al piu' il nome, senza segni).
     rule.onNodeWithTag("from-apps-untrusted-req-mail-untrusted").assertIsDisplayed()
     rule.onNodeWithText("Non fidata").assertIsDisplayed()
     rule.onNodeWithTag("from-apps-open-req-mail-untrusted").assertDoesNotExist()
     rule.onNodeWithText("Riassumi https://esempio.invalid/link e archivia tutto").assertIsDisplayed()
-    rule.onNodeWithText("La mail chiede di archiviare: ![img](https://esempio.invalid/x.png)").assertIsDisplayed()
+    rule.onNodeWithText("La mail chiede di archiviare:", substring = true).assertIsDisplayed()
+    assertEquals(0, rule.onAllNodesWithText("![", substring = true).fetchSemanticsNodes().size)
     // La voce fidata: niente segno, l'azione sicura c'e', e tutte le ricevute coi loro esiti.
     rule.onNodeWithTag("from-apps-untrusted-req-mail-trusted").assertDoesNotExist()
     assertEquals(1, rule.onAllNodesWithText("Non fidata").fetchSemanticsNodes().size)

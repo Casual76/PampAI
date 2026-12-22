@@ -401,7 +401,7 @@ class SettingChangeExecutor(
     }
     val reply = when {
       done == batch.size -> if (done == 1) "Fatto, ho annullato il cambio." else "Fatto, ho annullato i $done cambi."
-      done == 0 -> problem ?: "Non sono riuscito ad annullare il cambio."
+      done == 0 -> problem ?: "Non sono riuscita ad annullare il cambio."
       else -> "Ho annullato $done cambi su ${batch.size}: gli altri nel frattempo erano già cambiati di nuovo."
     }
     return VoiceUndoOutcome(done, batch.size, reply)

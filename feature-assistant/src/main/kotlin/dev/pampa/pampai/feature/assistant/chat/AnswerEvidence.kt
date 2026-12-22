@@ -2,11 +2,22 @@ package dev.pampa.pampai.feature.assistant.chat
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import dev.antigravity.fluidengine.ai.tools.ToolOutcome
+import dev.pampa.pampai.core.assistant.cards.SelectedSmartCard
+import dev.pampa.pampai.core.assistant.cards.SmartCard
 import dev.pampa.pampai.core.assistant.cards.SmartCardSelector
 import dev.pampa.pampai.core.assistant.receipts.ToolReceipt
 import dev.pampa.pampai.core.assistant.sources.AnswerSourceSet
 import dev.pampa.pampai.core.assistant.sources.AnswerSources
 import dev.pampa.pampai.feature.assistant.chat.cards.SmartCardView
+
+/**
+ * La scheda di un timer dice gia' tutto (durata, nome, quando finisce, e apre Orologio): la riga dell'esito sotto la ripete.
+ * Se l'esito e' dubbio o c'e' un errore la riga resta, perche' lo dice solo lei.
+ */
+internal fun timerSaidByCard(selected: SelectedSmartCard): Boolean =
+  selected.card is SmartCard.ClockTimer && selected.receipt.result.error == null &&
+    selected.receipt.result.outcome in setOf(ToolOutcome.ACCEPTED, ToolOutcome.COMPLETED)
 
 /**
  * F12.pampai.7a + 7b (piano § .6, § .7b) · Le prove sotto il testo di una risposta, sempre nello stesso ordine:
@@ -29,7 +40,7 @@ internal fun AnswerEvidence(
     SmartCardSelector.select(receipts, shown, locked = locked, external = false)
   }
   val visibleReceipts = remember(receipts, selectedCard) {
-    if (selectedCard != null && !selectedCard.receipt.isWrite) {
+    if (selectedCard != null && (!selectedCard.receipt.isWrite || timerSaidByCard(selectedCard))) {
       receipts.filterNot { it.operationId == selectedCard.receipt.operationId }
     } else {
       receipts

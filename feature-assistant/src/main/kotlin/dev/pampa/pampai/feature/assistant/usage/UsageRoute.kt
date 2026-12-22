@@ -2,11 +2,14 @@ package dev.pampa.pampai.feature.assistant.usage
 
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
@@ -139,6 +142,10 @@ fun UsageRoute(onBack: () -> Unit, viewModel: UsageViewModel = hiltViewModel()) 
   )
 }
 
+/** Finche' il database non ha risposto: mai «Niente nel periodo», che direbbe una cosa non vera. */
+internal const val USAGE_LOADING = "Carico i consumi…"
+internal const val USAGE_CAP_LOADING = "Carico il tetto…"
+
 @Composable
 internal fun UsageScreen(
   summary: UsageSummary,
@@ -171,7 +178,7 @@ internal fun UsageScreen(
 
   FluidScreen(
     title = "Consumi",
-    subtitle = "Richieste, token e costo stimato per servizio e per app.",
+    subtitle = "Richieste, token e costi, per servizio e app.",
     onBack = onBack,
     itemSpacing = 12.dp,
     ambient = remember { FluidAmbient(tone = FluidHeroTone.Primary) },
@@ -199,11 +206,11 @@ internal fun UsageScreen(
     }
 
     item(key = "period-chips") {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .horizontalScroll(rememberScrollState()),
+      // Col testo grande i periodi vanno a capo: nella riga che scorreva «30 giorni» restava tagliato.
+      FlowRow(
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         UsagePeriod.entries.forEach { p -> FluidChip(label = p.label, selected = period == p, onClick = { onPeriod(p) }) }
       }
@@ -267,7 +274,14 @@ internal fun UsageScreen(
           )
         }
         Spacer(Modifier.height(12.dp))
-        FluidMiniChart(points = summary.series.ifEmpty { listOf(0f, 0f) }, color = MaterialTheme.colorScheme.primary, modifier = Modifier.height(72.dp))
+        if (ready) {
+          FluidMiniChart(points = summary.series.ifEmpty { listOf(0f, 0f) }, color = MaterialTheme.colorScheme.primary, modifier = Modifier.height(72.dp))
+        } else {
+          // Lo stesso posto del grafico, senza una linea piatta che sembrerebbe «zero consumi».
+          Box(Modifier.fillMaxWidth().heightIn(min = 72.dp), contentAlignment = Alignment.CenterStart) {
+            Text(USAGE_LOADING, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+        }
         Spacer(Modifier.height(4.dp))
         Text(summary.seriesLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
       }
@@ -276,7 +290,7 @@ internal fun UsageScreen(
     item(key = "cap-header") {
       FluidSectionHeader(
         title = "Tetto giornaliero",
-        detail = when (val cap = summary.spendCap) {
+        detail = if (!ready) USAGE_CAP_LOADING else when (val cap = summary.spendCap) {
           SpendCapStatus.None -> "Nessun limite configurato"
           is SpendCapStatus.Ok -> progress(cap.used, cap.cap, cap.percent)
           is SpendCapStatus.Warning80 -> progress(cap.used, cap.cap, cap.percent)
@@ -303,7 +317,7 @@ internal fun UsageScreen(
               .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            FluidChip(label = "Nessuno", selected = activeCap == null, onClick = { onSetDailyCap(null) })
+            FluidChip(label = "Nessuno", selected = ready && activeCap == null, onClick = { onSetDailyCap(null) })
             DAILY_CAP_PRESETS.forEach { preset ->
               FluidChip(label = "$preset/giorno", selected = activeCap == preset, onClick = { onSetDailyCap(preset) })
             }
@@ -364,7 +378,7 @@ internal fun UsageScreen(
         )
       }
     }
-    if (summary.providers.isEmpty() && summary.apps.isEmpty()) {
+    if (ready && summary.providers.isEmpty() && summary.apps.isEmpty()) {
       item(key = "empty-period") {
         FluidInlineMessage(
           title = "Niente nel periodo",

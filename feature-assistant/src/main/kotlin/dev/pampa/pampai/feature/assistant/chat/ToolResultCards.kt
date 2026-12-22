@@ -23,6 +23,7 @@ import dev.antigravity.fluidengine.ui.theme.FluidListRow
 import dev.pampa.pampai.core.assistant.receipts.*
 import dev.pampa.pampai.core.assistant.sources.AnswerSources
 import dev.pampa.pampai.core.assistant.sources.AppSourceRef
+import dev.pampa.pampai.feature.assistant.chat.cards.formatDurationSeconds
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 
@@ -116,7 +117,7 @@ private fun receiptLines(receipt: ToolReceipt): String {
   val data = receipt.result.data
   return buildList {
     add(receiptOutcomeLabel(receipt.result.outcome))
-    (data?.get("requestedDurationSeconds") as? JsonPrimitive)?.intOrNull?.let { add("Durata richiesta: $it secondi - stato in Orologio") }
+    (data?.get("requestedDurationSeconds") as? JsonPrimitive)?.intOrNull?.let { add("Durata richiesta: ${formatDurationSeconds(it)}. Lo stato è in Orologio.") }
     addAll(receiptTrackLabels(receipt))
     receipt.result.error?.message?.takeIf { it.isNotBlank() }?.let(::add)
     receipt.result.freshness?.observedAtMillis?.let {

@@ -58,7 +58,9 @@ object AssistantTexts {
       val base = AssistantNotifications.statusFor(state.statusKey, state.tier)
       if (state.statusExtra > 0) "$base (+${state.statusExtra})" else base
     }
-    is AssistantState.WaitingRateLimit -> "${state.provider.label} ha raggiunto il limite: riprovo fra ${AriaFailures.waitWords(state.secondsLeft)}"
+    // Corta, perche' la riga e' una sola e a 360 dp si devono leggere i secondi anche con «OpenRouter» e «1 min 15 s». Il conto
+    // sta in fondo: in testa, a ogni secondo si spostava e sfumava tutto quello che lo segue (`StatusRowTest`).
+    is AssistantState.WaitingRateLimit -> "${state.provider.label} al limite: ${AriaFailures.waitWords(state.secondsLeft)}"
     is AssistantState.SwitchingProvider -> state.reason?.let { "${state.from.label} ${reasonText(it)}: passo a ${state.to.label}…" } ?: "Passo a ${state.to.label}…"
     is AssistantState.Answering -> "Rispondo…"
     is AssistantState.AwaitingConfirmation -> "Serve una conferma"
@@ -71,10 +73,10 @@ object AssistantTexts {
 
   /**
    * Giro 2 (Sonnet 4) · La riga di stato per TalkBack, quando le sigle la renderebbero difficile da sentire: l'attesa
-   * dell'engine a parole intere («Groq ha raggiunto il limite: riprovo fra 1 minuto e 15 secondi»). Null: vale la riga.
+   * dell'engine a parole intere («Groq è al limite: riprovo fra 1 minuto e 15 secondi»). Null: vale la riga.
    */
   fun spokenStatus(state: AssistantState): String? = when (state) {
-    is AssistantState.WaitingRateLimit -> "${state.provider.label} ha raggiunto il limite: riprovo fra ${AriaFailures.spokenWait(state.secondsLeft)}"
+    is AssistantState.WaitingRateLimit -> "${state.provider.label} è al limite: riprovo fra ${AriaFailures.spokenWait(state.secondsLeft)}"
     else -> null
   }
 

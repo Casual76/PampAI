@@ -87,7 +87,7 @@ private class StatusMemo {
  * Quale intestazione mostrare. Fra `Done` e la riga del run che arriva da Room passano pochi fotogrammi: l'ultimo stato
  * resta li' (al massimo [RunHoldMillis]) invece di chiudersi e riaprirsi, cosi' il posto non si stringe per poi allargarsi.
  *
- * @param provider chi stava rispondendo, per la riga senza passi («Groq ha raggiunto il limite»).
+ * @param provider chi stava rispondendo, per la riga senza passi («Groq al limite: 20 s»).
  * @param steps i passi della domanda in corso (`ChatUiState.liveSteps`).
  * @param runSteps i passi di una risposta salvata, dal suo run ([ChatSteps.fromRun]).
  * @param story la domanda in corso avra' il blocco «Ci ho lavorato» (`ChatUiState.liveStory`, [ChatSteps.storyOf]).
@@ -176,7 +176,7 @@ internal fun AnswerHeader(header: AnswerHeaderState) {
     label = "answerHeader",
   ) { shown ->
     // Giro 1 (Sonnet 6): la riga di stato e' una regione viva, ma durante un'attesa per un limite TalkBack la dice solo al
-    // primo secondo («Groq ha raggiunto il limite: riprovo fra 20 s»), non a ogni secondo; quando Aria riprova torna a parlare.
+    // primo secondo («Groq al limite: 20 s»), non a ogni secondo; quando Aria riprova torna a parlare.
     val waitSpeech = remember { WaitSpeech() }
     val speaks = waitSpeech.speaks((shown as? AnswerHeaderState.Status)?.live)
     val liveRegion = if (speaks) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier

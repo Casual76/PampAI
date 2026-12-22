@@ -6,6 +6,8 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -20,6 +22,7 @@ import dev.pampa.pampai.core.assistant.assist.AssistHistoryStore
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.feature.assistant.assist.AssistViewModelsTest.BgGate
+import dev.pampa.pampai.feature.assistant.session.SessionModalRoot
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import io.mockk.mockk
 import kotlinx.coroutines.awaitCancellation
@@ -70,12 +73,14 @@ class FromAppsTimeoutTest {
       store.put("tempi", vm)
       rule.setContent {
         PampaiTheme(EngineSettings()) {
+          SessionModalRoot(1L) {
           FromAppsScreen(
             groups = vm.groups.collectAsState().value, diagnostics = history.diagnostics.collectAsState().value,
             onBack = {}, onOpenApps = {}, onOpenPage = { _, _, _ -> }, onDeleteEntry = vm::deleteEntry,
             onDeleteApp = {}, onClearAll = {}, search = null, searchQuery = "", searchHits = null,
             searchFailed = false, searchOpen = false, onShowAll = {},
           )
+          }
         }
       }
       rule.waitUntil(5_000) { vm.groups.value.singleOrNull()?.entries?.size == 2 }
@@ -84,6 +89,8 @@ class FromAppsTimeoutTest {
       rule.onNodeWithText("Aria ha ricevuto la domanda", substring = true).assertIsDisplayed()
       rule.onNodeWithText("Tempo misurato", substring = true).assertIsDisplayed()
       rule.onNodeWithTag("from-apps-delete-${entry.requestId}").performClick()
+      rule.waitForIdle()
+      rule.onAllNodesWithText("Elimina").onLast().performClick()
       rule.waitUntil(5_000) { vm.groups.value.single().entries.size == 1 }
       rule.onNodeWithText("Tempo scaduto").assertIsDisplayed()
       rule.onNodeWithText("Aria ha ricevuto la domanda", substring = true).assertDoesNotExist()

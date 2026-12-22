@@ -567,6 +567,7 @@ private fun Home(
     onOpenSettingChanges = { navController.navigate(Routes.SettingChanges) },
     onOpenKeys = { navController.openSettingsSection("chiavi") },
     onOpenModels = { navController.openSettingsSection("modelli") },
+    onOpenUpdate = { navController.openSettingsSection("informazioni") },
     // Sul telefono «Conversazioni» e' una pagina: la chat ci va dietro come dietro al cassetto, e il riprovo aspetta.
     pausedBehind = pausedBehind,
     viewModel = chat,
