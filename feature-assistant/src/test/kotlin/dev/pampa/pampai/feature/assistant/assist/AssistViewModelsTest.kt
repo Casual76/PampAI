@@ -239,13 +239,13 @@ class AssistViewModelsTest {
     try {
       val vm = AssistAppsViewModel(context, { host }, history, memory, buildRevocations(host, history, memory), variant)
       store.put("apps-r39", vm)
-      vm.setAppConsent(mailPkg, AiAssistConsentState.Allowed)
+      vm.choose(mailPkg, AssistPermission.APP, AiAssistConsentState.Allowed)
       assertEquals("PampAI sta ancora aprendo i suoi archivi. Il permesso non è cambiato. Riprova tra poco.",
         withTimeout(3_000L) { vm.actionError.filterNotNull().first() })
       assertEquals(AiAssistConsentState.NotAsked, consents.appConsent(mailPkg))
       vm.clearActionError()
       consents.beforeNeed = { host.setAppConsent(mailPkg, AiAssistConsentState.Denied) }
-      vm.setCorrection(mailPkg, AiAssistConsentState.Allowed)
+      vm.choose(mailPkg, AssistPermission.CORRECT, AiAssistConsentState.Allowed)
       assertEquals("Il permesso è cambiato nel frattempo. Controllalo e riprova.",
         withTimeout(3_000L) { vm.actionError.filterNotNull().first() })
       assertEquals(AiAssistConsentState.NotAsked, consents.needConsent(mailPkg, AiAssistError.NeedsCorrect))
@@ -271,14 +271,14 @@ class AssistViewModelsTest {
       val vm = AssistAppsViewModel(context, { host }, history, memory, revocations, variant)
       store.put("apps-k7", vm)
 
-      vm.setBlocked(mailPkg, true)
+      vm.choose(mailPkg, AssistPermission.APP, AiAssistConsentState.Denied)
       withTimeout(3_000) {
         while (host.consents.appConsent(mailPkg) != AiAssistConsentState.Denied) kotlinx.coroutines.delay(5)
       }
       assertEquals(AiAssistConsentState.Denied, host.consents.appConsent(mailPkg))
 
-      // Spegnere "Blocca app" deve riportare a NotAsked, MAI ad Allowed.
-      vm.setBlocked(mailPkg, false)
+      // «Chiedi» dopo «Nega» deve riportare a NotAsked, MAI ad Allowed.
+      vm.choose(mailPkg, AssistPermission.APP, AiAssistConsentState.NotAsked)
       withTimeout(3_000) {
         while (host.consents.appConsent(mailPkg) != AiAssistConsentState.NotAsked) kotlinx.coroutines.delay(5)
       }

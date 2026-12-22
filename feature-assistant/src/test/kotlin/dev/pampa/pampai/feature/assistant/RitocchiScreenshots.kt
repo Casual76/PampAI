@@ -262,7 +262,7 @@ abstract class RitocchiScenes(private val variant: String, private val dark: Boo
           AssistAppItem("app.altra", "Altra app", installed = true),
           AssistAppItem("app.assente", "App assente", installed = false, appConsent = AiAssistConsentState.Allowed),
         ),
-        onBack = {}, onSetAppConsent = { _, _ -> }, onSetBlocked = { _, _ -> }, onSetPageConsent = { _, _ -> }, onSetFileConsent = { _, _ -> },
+        onBack = {}, onChoose = { _, _, _ -> },
         onSetMemoryProposalAllowed = { _, _ -> }, onClearHistory = {}, onForgetMemories = {}, onForgetApp = {}, initialExpanded = "app.di.prova",
       )
     }

@@ -137,7 +137,7 @@ class TranscriptionPagesTest {
     val installed = AssistAppItem("app.altra", "App presente", androidx.compose.ui.graphics.ImageBitmap(32, 32), true)
     rule.setContent {
       PampaiTheme(EngineSettings()) {
-        AssistAppsScreen(listOf(installed, app), {}, { _, _ -> }, { _, _ -> }, { _, _ -> }, { _, _ -> },
+        AssistAppsScreen(listOf(installed, app), {}, { _, _, _ -> },
           { _, _ -> }, {}, {}, {})
       }
     }
@@ -208,7 +208,7 @@ class TranscriptionPagesTest {
     var revoked: ModelApproval? = null
     rule.setContent {
       PampaiTheme(EngineSettings()) {
-        AssistAppsScreen(listOf(app), {}, { _, _ -> }, { _, _ -> }, { _, _ -> }, { _, _ -> },
+        AssistAppsScreen(listOf(app), {}, { _, _, _ -> },
           { _, _ -> }, {}, {}, {}, onRevokeApproval = { revoked = it })
       }
     }

@@ -87,7 +87,7 @@ internal fun parsePhotoPerDayInput(raw: String): Int? {
   return value.takeIf { it in 1..MAX_PHOTO_EDIT_PER_DAY }
 }
 
-private enum class AppActionKind { BLOCK, REVOKE, CLEAR_HISTORY, FORGET_MEMORIES, FORGET_APP }
+private enum class AppActionKind { CLEAR_HISTORY, FORGET_MEMORIES, FORGET_APP }
 
 private data class PendingAppAction(val app: AssistAppItem, val kind: AppActionKind, val warning: String? = null)
 
@@ -113,10 +113,7 @@ fun AssistAppsRoute(
   AssistAppsScreen(
     apps = apps,
     onBack = onBack,
-    onSetAppConsent = viewModel::setAppConsent,
-    onSetBlocked = viewModel::setBlocked,
-    onSetPageConsent = viewModel::setPageConsent,
-    onSetFileConsent = viewModel::setFileConsent,
+    onChoose = viewModel::choose,
     onSetMemoryProposalAllowed = viewModel::setMemoryProposalAllowed,
     onClearHistory = viewModel::clearHistory,
     onForgetMemories = viewModel::forgetMemories,
@@ -126,11 +123,11 @@ fun AssistAppsRoute(
     onDismissError = viewModel::clearActionError,
     warning = viewModel::revocationWarning,
     onRevokeApproval = viewModel::revokeApproval,
-    onCorrection = viewModel::setCorrection,
-    onSetImageEditConsent = viewModel::setImageEditConsent,
     onSetImageEditPerDay = viewModel::setImageEditPerDay,
     onRevokePhotoApproval = viewModel::revokePhotoApproval,
-    photoWarning = viewModel::photoRevocationWarning,
+    permissionConfirm = viewModel.permissionConfirm.collectAsStateWithLifecycle().value,
+    onConfirmPermission = viewModel::confirmPermission,
+    onDismissPermission = viewModel::dismissPermission,
   )
 }
 
@@ -138,10 +135,8 @@ fun AssistAppsRoute(
 internal fun AssistAppsScreen(
   apps: List<AssistAppItem>,
   onBack: () -> Unit,
-  onSetAppConsent: (String, AiAssistConsentState) -> Unit,
-  onSetBlocked: (String, Boolean) -> Unit,
-  onSetPageConsent: (String, AiAssistConsentState) -> Unit,
-  onSetFileConsent: (String, AiAssistConsentState) -> Unit,
+  /** Ogni tocco su Consenti, Chiedi o Nega, anche su quello acceso: chi lo riceve sa qual e' l'ultima scelta. */
+  onChoose: (String, AssistPermission, AiAssistConsentState) -> Unit,
   onSetMemoryProposalAllowed: (String, Boolean) -> Unit,
   onClearHistory: (String) -> Unit,
   onForgetMemories: (String) -> Unit,
@@ -150,44 +145,24 @@ internal fun AssistAppsScreen(
   actionError: String? = null,
   onDismissError: () -> Unit = {},
   onRevokeApproval: (ModelApproval) -> Unit = {},
-  onCorrection: (String, AiAssistConsentState) -> Unit = { _, _ -> },
   warning: suspend (String) -> String? = { null },
-  onSetImageEditConsent: (String, AiAssistConsentState) -> Unit = { _, _ -> },
   onSetImageEditPerDay: (String, Int) -> Unit = { _, _ -> },
   onRevokePhotoApproval: (PhotoModelApproval) -> Unit = {},
-  photoWarning: suspend (String) -> String? = { null },
+  /** Togliere un permesso ferma del lavoro: la domanda. */
+  permissionConfirm: AssistAppsViewModel.PermissionConfirm? = null,
+  onConfirmPermission: () -> Unit = {},
+  onDismissPermission: () -> Unit = {},
 ) {
   var expandedPackage by rememberSaveable(initialExpanded) {
     mutableStateOf(initialExpanded ?: apps.singleOrNull()?.packageName)
   }
   var pendingAction by remember { mutableStateOf<PendingAppAction?>(null) }
-  var pendingPhotoRevoke by remember { mutableStateOf<Triple<AssistAppItem, AiAssistConsentState, String>?>(null) }
   var pendingPhotoCapApp by remember { mutableStateOf<AssistAppItem?>(null) }
   val notifications = rememberPhotoNotificationsState()
 
   val scope = rememberCoroutineScope()
-  fun beforeRevoke(app: AssistAppItem, kind: AppActionKind) {
-    scope.launch {
-      val detail = warning(app.packageName)
-      if (detail != null || kind == AppActionKind.FORGET_APP) pendingAction = PendingAppAction(app, kind, detail)
-      else if (kind == AppActionKind.BLOCK) onSetBlocked(app.packageName, true)
-      else onSetAppConsent(app.packageName, AiAssistConsentState.NotAsked)
-    }
-  }
-  fun requestImageEditConsent(app: AssistAppItem, next: AiAssistConsentState) {
-    if (next == app.imageEdit) return
-    if (next == AiAssistConsentState.Allowed) {
-      onSetImageEditConsent(app.packageName, next)
-      return
-    }
-    scope.launch {
-      val detail = photoWarning(app.packageName)
-      if (detail != null) {
-        pendingPhotoRevoke = Triple(app, next, detail)
-      } else {
-        onSetImageEditConsent(app.packageName, next)
-      }
-    }
+  fun askForget(app: AssistAppItem) {
+    scope.launch { pendingAction = PendingAppAction(app, AppActionKind.FORGET_APP, warning(app.packageName)) }
   }
 
   FluidScreen(
@@ -255,16 +230,7 @@ internal fun AssistAppsScreen(
 
           if (expanded) {
             FluidListDivider()
-            AppPermissionRows(app) { next ->
-              when {
-                next == app.appConsent -> Unit
-                next == AiAssistConsentState.Allowed -> onSetAppConsent(app.packageName, next)
-                next == AiAssistConsentState.Denied -> beforeRevoke(app, AppActionKind.BLOCK)
-                // Togliere il blocco non ferma niente (non c'e' niente in corso); ritirare un sì invece avvisa.
-                app.appConsent == AiAssistConsentState.Denied -> onSetBlocked(app.packageName, false)
-                else -> beforeRevoke(app, AppActionKind.REVOKE)
-              }
-            }
+            AppPermissionRows(app) { onChoose(app.packageName, AssistPermission.APP, it) }
 
             if (app.hasOtherPermissions && app.appConsent != AiAssistConsentState.Allowed) {
               FluidListDivider()
@@ -286,7 +252,7 @@ internal fun AssistAppsScreen(
                 current = current,
                 tag = "assist-app-correct",
                 packageName = app.packageName,
-              ) { onCorrection(app.packageName, it) }
+              ) { onChoose(app.packageName, AssistPermission.CORRECT, it) }
             }
             app.approvals.forEach { approval ->
               FluidListDivider()
@@ -311,7 +277,7 @@ internal fun AssistAppsScreen(
                 current = current,
                 tag = "assist-app-image-edit",
                 packageName = app.packageName,
-              ) { requestImageEditConsent(app, it) }
+              ) { onChoose(app.packageName, AssistPermission.IMAGE_EDIT, it) }
               if (!notifications.enabled) {
                 Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                   PhotoNotificationsBanner(notifications, glass = false)
@@ -363,7 +329,7 @@ internal fun AssistAppsScreen(
                 current = app.pageConsent,
                 tag = "assist-app-page",
                 packageName = app.packageName,
-              ) { onSetPageConsent(app.packageName, it) }
+              ) { onChoose(app.packageName, AssistPermission.PAGE, it) }
             }
 
             if (app.supportsFile) {
@@ -375,7 +341,7 @@ internal fun AssistAppsScreen(
                 current = app.fileConsent,
                 tag = "assist-app-file",
                 packageName = app.packageName,
-              ) { onSetFileConsent(app.packageName, it) }
+              ) { onChoose(app.packageName, AssistPermission.FILE, it) }
             }
 
             FluidListDivider()
@@ -415,7 +381,7 @@ internal fun AssistAppsScreen(
               )
               FluidButton(
                 text = "Dimentica l'app",
-                onClick = { beforeRevoke(app, AppActionKind.FORGET_APP) },
+                onClick = { askForget(app) },
                 style = FluidButtonStyle.Destructive,
                 size = FluidButtonSize.Small,
                 grip = FluidPressGrip.YieldsToScroll,
@@ -429,19 +395,6 @@ internal fun AssistAppsScreen(
 
   pendingAction?.let { pending ->
     when (pending.kind) {
-      AppActionKind.BLOCK, AppActionKind.REVOKE -> FluidAlert(
-        onDismissRequest = { pendingAction = null },
-        title = "Togliere il permesso a ${pending.app.label}?",
-        message = pending.warning,
-        actions = listOf(
-          FluidAlertAction("Annulla", { pendingAction = null }),
-          FluidAlertAction("Togli permesso", {
-            if (pending.kind == AppActionKind.BLOCK) onSetBlocked(pending.app.packageName, true)
-            else onSetAppConsent(pending.app.packageName, AiAssistConsentState.NotAsked)
-            pendingAction = null
-          }, FluidAlertAction.Emphasis.Destructive),
-        ),
-      )
       AppActionKind.CLEAR_HISTORY -> FluidAlert(
         onDismissRequest = { pendingAction = null },
         title = "Togliere la cronologia di ${pending.app.label}?",
@@ -485,17 +438,15 @@ internal fun AssistAppsScreen(
     }
   }
 
-  pendingPhotoRevoke?.let { (app, next, detail) ->
+  permissionConfirm?.let { confirm ->
+    val label = apps.firstOrNull { it.packageName == confirm.packageName }?.label ?: confirm.packageName
     FluidAlert(
-      onDismissRequest = { pendingPhotoRevoke = null },
-      title = "Togliere il permesso foto a ${app.label}?",
-      message = detail,
+      onDismissRequest = onDismissPermission,
+      title = if (confirm.permission == AssistPermission.IMAGE_EDIT) "Togliere il permesso foto a $label?" else "Togliere il permesso a $label?",
+      message = confirm.message,
       actions = listOf(
-        FluidAlertAction("Annulla", { pendingPhotoRevoke = null }),
-        FluidAlertAction("Togli permesso", {
-          onSetImageEditConsent(app.packageName, next)
-          pendingPhotoRevoke = null
-        }, FluidAlertAction.Emphasis.Destructive),
+        FluidAlertAction("Annulla", onDismissPermission),
+        FluidAlertAction("Togli permesso", onConfirmPermission, FluidAlertAction.Emphasis.Destructive),
       ),
     )
   }
@@ -600,7 +551,7 @@ private fun PermissionChoice(
           FluidChip(
             label = consentLabel(state),
             selected = current == state,
-            onClick = { if (current != state) onSelect(state) },
+            onClick = { onSelect(state) },
             // Con TalkBack ogni tasto dice anche di quale permesso e' e che cosa succede.
             modifier = Modifier.testTag(permissionTag(tag, state, packageName))
               .semantics { contentDescription = "$title: ${consentLabel(state)}. ${words.of(state)}" },
