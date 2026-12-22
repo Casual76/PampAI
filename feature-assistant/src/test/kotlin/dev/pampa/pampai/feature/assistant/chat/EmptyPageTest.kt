@@ -1367,6 +1367,56 @@ class EmptyPageTest {
     rule.onNodeWithText("Eliminare la domanda?").assertDoesNotExist()
   }
 
+  private fun showHistory(history: HistoryViewModel) {
+    rule.setContent {
+      PampaiTheme(EngineSettings()) { SessionModalRoot(1L) { AriaHistoryContent(history, {}, {}, {}, {}, {}, null, null, null, onBack = {}) } }
+    }
+    rule.waitForIdle()
+  }
+
+  /** In elenco non c'è niente, ma ci sono chat di soli comandi: «Elimina tutte» c'è, e dice quante e quali. */
+  @Test fun deleteAllCountsTheCommandChats() {
+    val f = fixture(chats = MutableStateFlow(emptyList()))
+    every { f.conversations.observeUtilityChatIds() } returns MutableStateFlow(listOf(71L, 72L, 73L))
+    showHistory(HistoryViewModel(f.conversations, f.runtime, f.engine))
+    rule.onNodeWithText("si trovano con la ricerca", substring = true).assertExists()
+    rule.onNodeWithContentDescription("Menu di Aria").performClick()
+    rule.waitForIdle()
+    rule.onNodeWithText("Elimina tutte le conversazioni").performClick()
+    rule.waitForIdle()
+    rule.onNodeWithText("Tutte le 3 conversazioni, di soli comandi rapidi", substring = true).assertExists()
+    rule.onNodeWithText("Elimina tutto").performClick()
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    rule.waitForIdle()
+    io.mockk.coVerify(exactly = 1) { f.conversations.deleteAll() }
+  }
+
+  /** Una chat trovata cercando si elimina da lì, anche se non è in elenco. */
+  @Test fun aFoundChatCanBeDeleted() {
+    val f = fixture()
+    every { f.conversations.observeUtilityChatIds() } returns MutableStateFlow(listOf(71L))
+    every { f.runtime.sessionConversationId } returns MutableStateFlow<Long?>(null)
+    coEvery { f.conversations.search(any(), any(), any()) } returns listOf(
+      dev.pampa.pampai.core.assistant.db.SearchHit(71L, "Timer per la pasta", 710L, dev.pampa.pampai.core.assistant.db.MessageRole.USER, "timer di 10 minuti", 1L))
+    val history = HistoryViewModel(f.conversations, f.runtime, f.engine)
+    history.setQuery("pasta")
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300))
+    showHistory(history)
+    val row = rule.onNodeWithTag(dev.pampa.pampai.feature.assistant.history.DrawerTags.hitTitle(71L), useUnmergedTree = false)
+    val actions = androidx.compose.ui.semantics.SemanticsActions.CustomActions
+    assertEquals(listOf("Elimina"), row.fetchSemanticsNode().config[actions].map { it.label })
+    row.performTouchInput { longClick() }
+    rule.waitForIdle()
+    rule.onNodeWithText("Elimina").performClick()
+    rule.waitForIdle()
+    rule.onNodeWithText("Eliminare la conversazione?").assertExists()
+    io.mockk.coVerify(exactly = 0) { f.conversations.delete(any()) }
+    rule.onNodeWithText("Elimina").performClick()
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    rule.waitForIdle()
+    io.mockk.coVerify(exactly = 1) { f.conversations.delete(71L) }
+  }
+
   @Test fun lockedDrawerHidesDrafts() {
     val keyguard = context.getSystemService(android.app.KeyguardManager::class.java)!!
     val f = fixture()

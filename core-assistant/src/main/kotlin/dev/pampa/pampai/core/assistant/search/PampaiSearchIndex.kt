@@ -459,7 +459,7 @@ class PampaiSearchIndex(
     val titleOnlySlot = HashMap<Long, Int>()
     val out = ArrayList<SearchHit>()
     var offset = 0
-    var pageSize = (limit * Overfetch).coerceIn(limit, MaxRequest)
+    var pageSize = (limit * Overfetch).coerceAtMost(MaxRequest)
     while (out.size < limit && offset < MaxScanDocs) {
       val matches = chats().search(
         PampaiSearchRequest(
@@ -624,7 +624,7 @@ class PampaiSearchIndex(
   private suspend fun fromAppsQuery(text: String, limit: Int): List<FromAppsSearchHit> {
     val out = ArrayList<FromAppsSearchHit>()
     var offset = 0
-    var pageSize = (limit * Overfetch).coerceIn(limit, MaxRequest)
+    var pageSize = (limit * Overfetch).coerceAtMost(MaxRequest)
     while (out.size < limit && offset < MaxScanDocs) {
       val matches = apps().search(
         PampaiSearchRequest(text = text, kinds = PampaiSearchKinds.FromApps, limit = pageSize, offset = offset),
