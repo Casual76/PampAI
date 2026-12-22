@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import dev.antigravity.fluidengine.aiui.chat.FluidPillAction
 import dev.antigravity.fluidengine.ui.fluid.FluidIcon
 import dev.antigravity.fluidengine.ui.fluid.icons.Check
 import dev.antigravity.fluidengine.ui.fluid.icons.Close
@@ -104,8 +105,8 @@ internal fun AlertsOfferCard(onYes: () -> Unit, onNo: () -> Unit, fieldTop: () -
           modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
         FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          TipAction(icon = FluidIcons.Check, label = ALERTS_YES, onClick = onYes)
-          TipAction(icon = FluidIcons.Close, label = ALERTS_NO, onClick = onNo)
+          FluidPillAction(icon = FluidIcons.Check, label = ALERTS_YES, onClick = onYes)
+          FluidPillAction(icon = FluidIcons.Close, label = ALERTS_NO, onClick = onNo)
         }
       }
     }
