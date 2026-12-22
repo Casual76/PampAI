@@ -266,10 +266,10 @@ abstract class RitocchiScenes(private val variant: String, private val dark: Boo
         onSetMemoryProposalAllowed = { _, _ -> }, onClearHistory = {}, onForgetMemories = {}, onForgetApp = {}, initialExpanded = "app.di.prova",
       )
     }
-    rule.onNodeWithTag("assist-app-list").performScrollToNode(androidx.compose.ui.test.hasTestTag("assist-app-allow-app.di.prova"))
+    rule.onNode(androidx.compose.ui.test.hasScrollToNodeAction()).performScrollToNode(androidx.compose.ui.test.hasTestTag("assist-app-allow-app.di.prova"))
     settle()
     shot(name)
-    rule.onNodeWithTag("assist-app-list").performScrollToKey("app-card-app.assente")
+    rule.onNode(androidx.compose.ui.test.hasScrollToNodeAction()).performScrollToKey("app-card-app.assente")
     settle()
     shot("$name-fondo")
   }
