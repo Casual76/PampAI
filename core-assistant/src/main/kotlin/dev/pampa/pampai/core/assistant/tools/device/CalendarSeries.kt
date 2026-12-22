@@ -78,10 +78,11 @@ internal data class RowState(val id: Long, private val values: Map<String, Strin
       Events.RRULE, Events.RDATE, Events.EXDATE, Events.EXRULE, Events._SYNC_ID, Events.ORIGINAL_ID, Events.ORIGINAL_SYNC_ID, Events.ORIGINAL_INSTANCE_TIME,
     )
 
+    /** `null` se la riga non c'e' piu', anche se Android la tiene ancora segnata come cancellata. */
     suspend fun of(ctx: PampaiToolContext, id: Long): RowState? = withContext(Dispatchers.IO) {
       runCatching {
-        ctx.app.contentResolver.query(ContentUris.withAppendedId(Events.CONTENT_URI, id), COLUMNS, null, null, null)
-          ?.use { c -> if (c.moveToFirst()) RowState(id, COLUMNS.withIndex().associate { (i, key) -> key to c.getString(i) }) else null }
+        ctx.app.contentResolver.query(ContentUris.withAppendedId(Events.CONTENT_URI, id), COLUMNS + Events.DELETED, null, null, null)
+          ?.use { c -> if (c.moveToFirst() && c.getString(COLUMNS.size) != "1") RowState(id, COLUMNS.withIndex().associate { (i, key) -> key to c.getString(i) }) else null }
       }.getOrNull()
     }
   }
@@ -161,7 +162,7 @@ internal object CalendarSeries {
     val row = row(ctx, id) ?: return CalendarTarget.Refused("evento #$id non trovato")
     val rawDay = args.str("data")
     val whole = args.bool("tutta_la_serie") == true
-    val day = rawDay?.let { Dates.moment(it, ctx.today)?.takeIf { m -> m.date != null } ?: return CalendarTarget.Refused("non capisco la data \"$it\": usa 2026-09-12") }
+    val day = rawDay?.let { Dates.moment(it, ctx.today)?.takeIf { m -> m.date != null } ?: return CalendarTarget.Refused(Dates.unclear(ctx.today)) }
     if (whole && day != null) return CalendarTarget.Refused("o una data sola (`data`) o tutta la serie, non tutte e due: chiedi all'utente quale")
     if (!row.repeats) {
       if (whole && row.originalId != null) return CalendarTarget.Refused("#$id e' una data cambiata a parte: per tutta la serie usa l'id #${row.originalId}")

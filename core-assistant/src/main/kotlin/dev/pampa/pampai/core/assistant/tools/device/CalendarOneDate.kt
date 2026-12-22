@@ -13,6 +13,7 @@ import android.provider.CalendarContract.Reminders
 import dev.antigravity.fluidengine.ai.tools.ToolOutput
 import dev.pampa.pampai.core.assistant.receipts.CalendarReceipts
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
+import dev.pampa.pampai.core.assistant.tools.badArguments
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -49,7 +50,8 @@ internal data class CalendarQuestion(val tool: String, val title: String, val de
 internal suspend fun <P> confirmFresh(ctx: PampaiToolContext, first: P, read: suspend () -> P, question: (P) -> CalendarQuestion?, why: (P) -> String): Pair<P?, ToolOutput?> {
   var plan = first
   repeat(3) { round ->
-    val asked = question(plan) ?: return null to ToolOutput.error(why(plan))
+    // Qui non si e' ancora chiesto ne' scritto niente: il modello puo' correggere e riprovare.
+    val asked = question(plan) ?: return null to badArguments(why(plan))
     val detail = if (round == 0) asked.detail else listOfNotNull("È cambiato mentre aspettavo: controlla di nuovo.", asked.detail).joinToString(" ")
     ctx.confirm(asked.tool, asked.title, detail)?.let { return null to it }
     val fresh = read()

@@ -95,7 +95,7 @@ class EventiRipetutiTest {
   }
 
   @Test fun deletesOnlyTheRequestedDate() {
-    for ((index, day) in listOf("2026-12-22", "2026-12-29 (mar)", "2027-01-12").withIndex()) {
+    for ((index, day) in listOf("2026-12-22", "2026-12-29", "2027-01-12").withIndex()) {
       setUp()
       asked.clear()
       val out = delete(context(), "id" to 77, "data" to day)
@@ -107,6 +107,9 @@ class EventiRipetutiTest {
       assertNull("nessuna scheda per una data tolta", out.result?.card)
       assertTrue(asked.single().second, asked.single().second.contains("solo di") && asked.single().second.contains("le altre date restano"))
     }
+    // Copiata com'e' dall'elenco, col giorno fra parentesi, non e' una forma certa: si riscrive.
+    setUp()
+    assertUntouched(delete(context(), "id" to 77, "data" to "2026-12-29 (mar)"))
   }
 
   @Test fun deleteReceiptIsConfirmedAgainLater() {
@@ -598,6 +601,31 @@ class EventiRipetutiTest {
     }
   }
 
+  /** La serie tolta all'ultimo istante: niente si scrive, e il motivo e' quello vero. */
+  @Test fun aSeriesDeletedInTheLastInstantSaysSo() {
+    val attempts = listOf<(PampaiToolContext) -> ToolOutput>(
+      { delete(it, "id" to 77, "data" to "2026-12-22") }, { modify(it, "id" to 77, "data" to "2026-12-22", "inizio" to "alle 18") },
+      { modify(it, "id" to 77, "tutta_la_serie" to true, "inizio" to "alle 18") }, { delete(it, "id" to 77, "tutta_la_serie" to true) },
+    )
+    for (phoneOnly in listOf(false, true)) for ((i, act) in attempts.withIndex()) {
+      setUp(); if (phoneOnly) local()
+      calendar.race = { rows[77L]!!.put(Events.DELETED, 1); expandAgain() }
+      val out = act(context())
+      assertTrue("$phoneOnly $i: ${out.text}", out.text.startsWith("errore") && out.text.contains("cambiato proprio adesso"))
+      assertEquals(setOf(77L), calendar.rows.keys)
+    }
+  }
+
+  /** «Da» e «a» dell'elenco: due date certe, nell'ordine giusto. */
+  @Test fun theListAsksWhenTheDaysAreNotClear() {
+    fun list(vararg pairs: Pair<String, Any>) = runBlocking { EventiCalendarioTool().run(args(*pairs), context()) }.text
+    assertTrue(list("da" to "2026-12-22", "a" to "2026-12-29").contains("2026-12-22 (mar) → 2026-12-29 (mar)"))
+    for (bad in listOf("venerdì 8 mattina", "8.05 pm", "2–6 gennaio", "dal 5 al 10", "boh")) {
+      assertTrue(bad, list("da" to bad).startsWith("errore")); assertTrue(bad, list("a" to bad).startsWith("errore"))
+    }
+    assertTrue(list("da" to "2026-12-29", "a" to "2026-12-22").startsWith("errore"))
+  }
+
   /** La sincronizzazione arriva fra la scrittura e il controllo: tornare indietro la cancellerebbe. */
   @Test fun undoNeverOverwritesSomeoneElse() {
     for (phoneOnly in listOf(true, false)) for (whole in listOf(true, false)) {
@@ -854,8 +882,8 @@ class EventiRipetutiTest {
     assertEquals(3 * 86_400_000L, created().getAsLong(Events.DTEND) - created().getAsLong(Events.DTSTART))
     create("inizio" to "8 gennaio", "fine" to "11 gennaio")
     assertTrue(asked.last().second, asked.last().second.contains("dall'8 gennaio 2027 all'11 gennaio 2027"))
-    create("inizio" to "2027-01-02", "fine" to "mercoledì")
-    assertEquals(utc("2027-01-07"), created().getAsLong(Events.DTEND))
+    // «Mercoledì» e' il primo da oggi, prima dell'inizio: si chiede, non si indovina quale.
+    assertTrue(create("inizio" to "2027-01-02", "fine" to "mercoledì").text.startsWith("errore"))
     create("inizio" to "2027-01-02")
     assertEquals(86_400_000L, created().getAsLong(Events.DTEND) - created().getAsLong(Events.DTSTART))
   }

@@ -22,6 +22,7 @@ import dev.pampa.pampai.core.assistant.tools.Dates
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import dev.pampa.pampai.core.assistant.tools.Text
+import dev.pampa.pampai.core.assistant.tools.badArguments
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -105,16 +106,18 @@ class EventiCalendarioTool : AiTool<PampaiToolContext> {
   override val description = "Gli eventi del calendario del telefono in un periodo (default: da oggi a 7 giorni), con id, orario, luogo. Per \"cosa ho domani?\", \"quando ho il dentista?\", \"sono libero venerdi' pomeriggio?\"."
   override val parameters = Schema.obj(
     mapOf(
-      "da" to Schema.str("dal giorno (\"oggi\", \"domani\", \"lunedi'\", \"2026-09-12\")"),
-      "a" to Schema.str("al giorno incluso"),
+      "da" to Schema.str("dal giorno: AAAA-MM-GG"),
+      "a" to Schema.str("al giorno incluso: AAAA-MM-GG"),
       "cerca" to Schema.str("parole nel titolo (facoltativo)"),
     ),
   )
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     Device.permission(ctx, "leggere il calendario", Manifest.permission.READ_CALENDAR)?.let { return it }
-    listOf("da", "a").forEach { key -> args.str(key)?.let { if (Dates.parse(it, ctx.today) == null) return ToolOutput.error("giorno non capito in `$key`: \"$it\"; usa 2026-09-12") } }
-    val range = Dates.range(args.str("da"), args.str("a"), ctx.today, defaultDays = 7)
+    val first = args.str("da")?.let { Dates.parse(it, ctx.today) ?: return badArguments(Dates.unclear(ctx.today)) }
+    val last = args.str("a")?.let { Dates.parse(it, ctx.today) ?: return badArguments(Dates.unclear(ctx.today)) }
+    val range = (first ?: ctx.today)..(last ?: (first ?: ctx.today).plusDays(7))
+    if (range.isEmpty()) return badArguments("`a` (${range.endInclusive}) viene prima di `da` (${range.start}): riscrivi le due date, AAAA-MM-GG")
     val from = range.start.atStartOfDay(ctx.zone).toInstant().toEpochMilli()
     val to = range.endInclusive.plusDays(1).atStartOfDay(ctx.zone).toInstant().toEpochMilli()
     val query = args.str("cerca")
@@ -150,9 +153,9 @@ class EventoCreaTool : AiTool<PampaiToolContext> {
   override val parameters = Schema.obj(
     mapOf(
       "titolo" to Schema.str("il titolo"),
-      "inizio" to Schema.str("giorno e ora: \"domani alle 15\", \"venerdi' 9:30\", \"2026-09-12 08:30\"; solo il giorno = tutto il giorno"),
+      "inizio" to Schema.str("AAAA-MM-GG HH:MM; solo AAAA-MM-GG = tutto il giorno"),
       "durata_minuti" to Schema.int("durata in minuti (default 60)", minimum = 5),
-      "fine" to Schema.str("in alternativa alla durata: giorno e ora di fine; per piu' giorni interi, l'ultimo giorno compreso"),
+      "fine" to Schema.str("in alternativa alla durata: AAAA-MM-GG HH:MM; per piu' giorni interi, l'ultimo giorno compreso"),
       "luogo" to Schema.str("il luogo (facoltativo)"),
       "note" to Schema.str("descrizione (facoltativo)"),
       "promemoria_minuti" to Schema.int("un avviso N minuti prima (facoltativo)"),
@@ -168,9 +171,8 @@ class EventoCreaTool : AiTool<PampaiToolContext> {
   }
 
   private fun plan(args: JsonObject, ctx: PampaiToolContext): Plan {
-    val from = Dates.moment(args.str("inizio"), ctx.today) ?: return Plan.Refused("non capisco l'inizio: usa \"domani alle 15\", \"venerdi' 9:30\"")
-    val rawEnd = args.str("fine")
-    val until = rawEnd?.let { Dates.momentAfter(it, ctx.today, from.date) ?: return Plan.Refused("non capisco la fine: usa \"2026-09-12\" o \"2026-09-12 18:30\"") }
+    val from = Dates.moment(args.str("inizio"), ctx.today) ?: return Plan.Refused(Dates.unclear(ctx.today))
+    val until = args.str("fine")?.let { Dates.moment(it, ctx.today) ?: return Plan.Refused(Dates.unclear(ctx.today)) }
     if (from.time == null) {
       val first = from.date ?: return Plan.Refused("manca il giorno d'inizio")
       if (until?.time != null) return Plan.Refused("la fine ha un'ora e l'inizio no: chiedi all'utente a che ora comincia")
@@ -211,7 +213,7 @@ class EventoCreaTool : AiTool<PampaiToolContext> {
     Device.permission(ctx, "scrivere nel calendario", Manifest.permission.WRITE_CALENDAR, Manifest.permission.READ_CALENDAR)?.let { return it }
     val title = args.str("titolo") ?: return ToolOutput.error("manca il titolo")
     val (start, end, allDay) = when (val plan = plan(args, ctx)) {
-      is Plan.Refused -> return ToolOutput.error(plan.why)
+      is Plan.Refused -> return badArguments(plan.why)
       is Plan.Ready -> plan
     }
     val confirmation = describe(args, ctx)!!
@@ -252,7 +254,7 @@ class EventoCreaTool : AiTool<PampaiToolContext> {
   }
 }
 
-private const val DAY_PARAM = "se l'evento si ripete: la data da toccare, com'e' adesso in eventi_calendario (2026-09-12)"
+private const val DAY_PARAM = "se l'evento si ripete: la data da toccare, com'e' adesso in eventi_calendario (AAAA-MM-GG)"
 private const val SERIES_PARAM = "true solo se l'utente ha chiesto in modo esplicito tutte le date"
 
 private fun utcMidnight(day: LocalDate): Long = day.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
@@ -266,7 +268,7 @@ class EventoModificaTool : AiTool<PampaiToolContext> {
       "id" to Schema.int("l'id dell'evento"),
       "data" to Schema.str(DAY_PARAM),
       "titolo" to Schema.str("nuovo titolo (facoltativo)"),
-      "inizio" to Schema.str("nuovo inizio, giorno e ora (facoltativo)"),
+      "inizio" to Schema.str("nuovo inizio: AAAA-MM-GG HH:MM, o solo HH:MM se il giorno resta (facoltativo)"),
       "durata_minuti" to Schema.int("nuova durata in minuti (facoltativo)"),
       "luogo" to Schema.str("nuovo luogo (facoltativo)"),
       "tutta_la_serie" to Schema.bool(SERIES_PARAM),
@@ -290,7 +292,7 @@ class EventoModificaTool : AiTool<PampaiToolContext> {
     val minutes = args.int("durata_minuti")
     if (raw == null && minutes == null) return null to null
     if (minutes != null && minutes <= 0) return null to "durata non valida"
-    val moment = raw?.let { Dates.moment(it, ctx.today) ?: return null to "inizio non valido: usa \"2026-09-12 08:30\"" }
+    val moment = raw?.let { Dates.moment(it, ctx.today) ?: return null to Dates.unclear(ctx.today) }
     val now = Instant.ofEpochMilli(begin).atZone(CalendarSeries.zoneOf(allDay, ctx)).toLocalDateTime()
     val day = moment?.date ?: now.toLocalDate()
     if (allDay && moment?.time == null) {
@@ -396,7 +398,7 @@ class EventoModificaTool : AiTool<PampaiToolContext> {
       changes += "durata → $minutes min"
     }
     if (raw == null) return null
-    val moment = Dates.moment(raw, ctx.today) ?: return "inizio non valido: per tutta la serie usa solo l'ora, \"alle 18\""
+    val moment = Dates.moment(raw, ctx.today) ?: return Dates.UNCLEAR_TIME
     val onlyHour = "di tutta la serie posso cambiare l'ora, non il giorno: per spostare il giorno serve l'app Calendario"
     val time = moment.time ?: return onlyHour
     if (moment.date != null && runCatching { CalendarSeries.occurrences(ctx, row, moment.date) }.getOrDefault(emptyList()).isEmpty()) return onlyHour
