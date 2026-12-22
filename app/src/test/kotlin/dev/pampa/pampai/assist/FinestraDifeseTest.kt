@@ -12,12 +12,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.unit.IntSize
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistReceipt
@@ -221,11 +226,52 @@ class FinestraDifeseTest {
   @Test
   fun escapeMeansNo() = runBlocking {
     val aperta = apri()
-    val finestra = rule.ultimaFinestra()!!
-    rule.runOnUiThread {
-      listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP).forEach { finestra.radice.dispatchKeyEvent(KeyEvent(it, KeyEvent.KEYCODE_ESCAPE)) }
-    }
+    rule.ultimaFinestra()!!.esc()
     assertEquals("ha risposto, non e' scaduta", ConfirmationOutcome.REJECTED, withTimeout(3_000) { aperta.esito.await() })
+  }
+
+  private fun FinestraVista.esc() {
+    rule.runOnUiThread { listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP).forEach { radice.dispatchKeyEvent(KeyEvent(it, KeyEvent.KEYCODE_ESCAPE)) } }
+    rule.waitForIdle()
+  }
+
+  /**
+   * Indietro, Esc e «Annulla» dicono «no» una volta sola, anche se arrivano di fila; un tocco fuori mai. Esc anche con un tasto
+   * gia' scelto da tastiera: Compose lo userebbe per spostare il fuoco, e servirebbe premerlo due volte.
+   */
+  @Test
+  fun everyWayOutIsOneNo() {
+    shadowOf(app.packageManager).addActivityIfNotPresent(ComponentName(app, ComponentActivity::class.java))
+    var modo: InputModeManager? = null
+    val vie = mapOf<String, FinestraVista.() -> Unit>(
+      "Indietro" to { indietro() },
+      "Esc" to { esc() },
+      "Esc da un tasto" to {
+        rule.runOnUiThread { modo!!.requestInputMode(InputMode.Keyboard) }
+        tasto("Conferma").requestFocus().assertIsFocused()
+        esc()
+      },
+      "Annulla" to { premi("Annulla") },
+    )
+    vie.forEach { (via, prima) ->
+      var no = 0
+      val finestra = Finestra(
+        titolo = "Pampa Mail: conferma", messaggio = "Riga di prova",
+        tasti = listOf(Finestra.Tasto("Annulla") { no++ }, Finestra.Tasto("Conferma") { no += 100 }),
+        avviso = { modo = LocalInputModeManager.current },
+      ) { no++ }
+      val controller = Robolectric.buildActivity(ComponentActivity::class.java).create().inPrimoPiano()
+      controller.get().setContent { PampaiTheme(EngineSettings()) { FinestraConferma(finestra) } }
+      val vista = rule.ultimaFinestra()!!
+      vista.toccaFuori()
+      assertEquals("tocco fuori", 0, no)
+      vista.prima()
+      assertEquals(via, 1, no)
+      vista.indietro()
+      vista.esc()
+      assertEquals("$via, poi Indietro ed Esc", 1, no)
+      controller.pause().stop().destroy()
+    }
   }
 
   /** Due richieste insieme: una finestra alla volta, e il sì alla prima non vale per la seconda. */

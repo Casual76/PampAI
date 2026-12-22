@@ -2,7 +2,6 @@ package dev.pampa.pampai.assist
 
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -166,10 +165,11 @@ internal fun FinestraConferma(finestra: Finestra) {
   val spazio = remember(densita, schermo, alta) { Spazio() }
   val stretta = spazio.stretta
   FluidAlert(
-    // Qui arrivano sia Indietro sia il tocco fuori: Indietro lo prendono BackHandler ed Esc qui sotto, il tocco fuori nessuno.
-    onDismissRequest = {},
+    onDismissRequest = finestra::chiudi,
+    dismissOnClickOutside = false,
     title = finestra.titolo,
     modifier = Modifier
+      // Con un tasto scelto da tastiera Compose prende Esc per spostare il fuoco: qui vale subito come Indietro.
       .onKeyEvent { tasto ->
         if (tasto.key != Key.Escape) return@onKeyEvent false
         if (tasto.type == KeyEventType.KeyUp) finestra.chiudi()
@@ -191,7 +191,6 @@ internal fun FinestraConferma(finestra: Finestra) {
     },
     inHost = false,
   ) {
-    BackHandler { finestra.chiudi() }
     // FluidAlert apre una finestra di dialogo propria: si protegge anche la sua radice.
     val view = LocalView.current
     SideEffect { view.rootView.filterTouchesWhenObscured = true }
