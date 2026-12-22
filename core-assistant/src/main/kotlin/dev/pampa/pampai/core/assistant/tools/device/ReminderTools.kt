@@ -33,8 +33,9 @@ class PromemoriaCreaTool : AiTool<PampaiToolContext> {
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     val text = args.str("testo") ?: return ToolOutput.error("manca il testo")
-    val at = Dates.parseDateTime(args.str("quando"), ctx.nowDateTime) ?: return ToolOutput.error("non capisco quando: usa \"domani alle 18\", \"alle 7\", \"lunedi' 8:00\"")
-    val millis = at.atZone(ctx.zone).toInstant().toEpochMilli()
+    val moment = Dates.moment(args.str("quando"), ctx.today) ?: return ToolOutput.error("non capisco quando: usa \"domani alle 18\", \"alle 7\", \"lunedi' 8:00\"; se manca l'ora chiedila")
+    val at = Dates.resolve(moment, ctx.nowDateTime).atZone(ctx.zone)
+    val millis = at.toInstant().toEpochMilli()
     if (millis < ctx.now() - 60_000) return ToolOutput.error("quel momento e' gia' passato (adesso: ${Dates.label(ctx.nowDateTime)})")
     val repeat = ReminderRepeat.parse(args.str("ripeti"))
     val entity = ctx.reminders.add(text, millis, repeat)
@@ -43,6 +44,7 @@ class PromemoriaCreaTool : AiTool<PampaiToolContext> {
       line("id", entity.id)
       line("testo", text)
       line("quando", Dates.label(at))
+      if (moment.time == null) line("nota", "nessuna ora indicata: messo alle ${"%02d:%02d".format(at.hour, at.minute)}; dillo all'utente")
       line("ripeti", repeat.label)
       if (!ctx.reminders.exactAllowed) line("nota", "senza il permesso \"sveglie precise\" puo' suonare con qualche minuto di ritardo [[impostazioni:permessi]]")
     }
@@ -87,7 +89,8 @@ class PromemoriaEliminaTool : AiTool<PampaiToolContext> {
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     val target = find(args, ctx) ?: return ToolOutput.error("promemoria non trovato: chiedi promemoria_elenco per gli id")
     val confirmation = describe(args, ctx)!!
-    ctx.confirm(name, confirmation.title, confirmation.detail)?.let { return it }
+    // I promemoria di PampAI restano permessi anche con "Azioni di Aria" spento: qui serve solo il si'.
+    ctx.confirmSafety(name, confirmation.title, confirmation.detail)?.let { return it }
     ctx.reminders.remove(target.id)
     return ToolText.output { line("fatto", "promemoria \"${target.text}\" cancellato") }
   }

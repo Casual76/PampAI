@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import android.provider.ContactsContract
+import android.telephony.PhoneNumberUtils
+import android.telephony.TelephonyManager
 import dev.antigravity.fluidengine.ai.tools.AiTool
 import dev.antigravity.fluidengine.ai.tools.AiToolGroup
 import dev.antigravity.fluidengine.ai.tools.Args.str
@@ -14,6 +16,7 @@ import dev.antigravity.fluidengine.ai.tools.ToolText
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import dev.pampa.pampai.core.assistant.tools.Text
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -83,6 +86,33 @@ internal object Contacts {
   }
 }
 
+/** I numeri come li vuole WhatsApp: col Paese davanti. In rubrica quasi nessuno lo scrive. */
+internal object InternationalNumber {
+  /** Le cifre col prefisso del Paese, senza `+`; `null` se non si puo' dire con certezza quale numero sia. */
+  fun digits(ctx: PampaiToolContext, number: String): String? {
+    val typed = number.trim()
+    val plain = typed.filter { it.isDigit() || it == '+' }
+    val abroad = when {
+      plain.startsWith("+") -> "+" + typed.substringAfter('+')
+      plain.startsWith("00") -> "+" + typed.substring(typed.indexOf("00") + 2)
+      else -> null
+    }
+    // Gia' internazionale: resta quello che e' (al massimo si toglie uno zero interno, "+44 (0)20").
+    if (abroad != null) return (e164(abroad, "ZZ") ?: abroad).filter { it.isDigit() }.takeIf { it.length >= 7 }
+    return country(ctx)?.let { e164(typed, it) }?.filter { it.isDigit() }
+  }
+
+  /** Il Paese della SIM, poi della rete, poi della lingua del telefono. */
+  private fun country(ctx: PampaiToolContext): String? {
+    val phone = ctx.app.getSystemService(TelephonyManager::class.java)
+    return listOf({ phone?.simCountryIso }, { phone?.networkCountryIso }, { ctx.locale.country })
+      .firstNotNullOfOrNull { read -> runCatching(read).getOrNull()?.takeIf { it.length == 2 } }
+      ?.uppercase(Locale.ROOT)
+  }
+
+  private fun e164(number: String, country: String): String? = runCatching { PhoneNumberUtils.formatNumberToE164(number, country) }.getOrNull()
+}
+
 class ContattoCercaTool : AiTool<PampaiToolContext> {
   override val name = "contatto_cerca"
   override val group: AiToolGroup = PampaiGroup.CONTATTI
@@ -141,6 +171,7 @@ class ChiamaTool : AiTool<PampaiToolContext> {
   }
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
+    ctx.requireActions()?.let { return it }
     if (args.str("contatto") != null) Device.permission(ctx, "leggere i contatti", Manifest.permission.READ_CONTACTS)?.let { return it }
     val (number, whoOrError) = Contacts.resolveNumber(ctx, args.str("contatto"), args.str("numero"))
     number ?: return ToolOutput.error(whoOrError ?: "numero non trovato")
@@ -168,18 +199,25 @@ class MessaggioPreparaTool : AiTool<PampaiToolContext> {
   override val isAction = true
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
+    ctx.requireActions()?.let { return it }
     if (args.str("contatto") != null) Device.permission(ctx, "leggere i contatti", Manifest.permission.READ_CONTACTS)?.let { return it }
     val text = args.str("testo") ?: return ToolOutput.error("manca il testo")
     val channel = args.str("canale") ?: "sms"
     val (number, whoOrError) = Contacts.resolveNumber(ctx, args.str("contatto"), args.str("numero"))
     if (number == null && channel != "telegram") return ToolOutput.error(whoOrError ?: "serve un contatto o un numero")
     val digits = number?.filter { it.isDigit() || it == '+' }.orEmpty()
+    val international = if (channel == "whatsapp" && number != null) InternationalNumber.digits(ctx, number) else null
     val intent = when (channel) {
-      "whatsapp" -> Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/${digits.trimStart('+')}?text=${Uri.encode(text)}")).setPackage("com.whatsapp")
+      // Senza un numero sicuro WhatsApp si apre senza destinatario: la persona sceglie la chat.
+      "whatsapp" -> Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/${international.orEmpty()}?text=${Uri.encode(text)}")).setPackage("com.whatsapp")
       "telegram" -> Intent(Intent.ACTION_VIEW, Uri.parse("tg://msg?text=${Uri.encode(text)}" + (digits.takeIf { it.isNotEmpty() }?.let { "&to=$it" } ?: "")))
       else -> Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${Uri.encode(number)}")).putExtra("sms_body", text)
     }
     if (!Device.launch(ctx, intent)) return ToolOutput.error("l'app per $channel non e' installata o non risponde")
+    if (channel == "whatsapp" && international == null) return ToolText.output {
+      line("fatto", "WhatsApp aperto col testo pronto ma SENZA destinatario: da $number non si ricava un numero col prefisso del Paese. Dillo all'utente: sceglie lui la chat e invia")
+      line("testo", text)
+    }
     return ToolText.output {
       line("fatto", "messaggio pronto in $channel per ${whoOrError ?: number ?: "il destinatario"}: l'utente lo invia lui")
       line("testo", text)
@@ -198,6 +236,7 @@ class EmailPreparaTool : AiTool<PampaiToolContext> {
   override val isAction = true
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
+    ctx.requireActions()?.let { return it }
     val text = args.str("testo") ?: return ToolOutput.error("manca il testo")
     var to = args.str("a")
     if (to != null && !to.contains("@")) {
@@ -221,6 +260,7 @@ class CondividiTool : AiTool<PampaiToolContext> {
   override val isAction = true
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
+    ctx.requireActions()?.let { return it }
     val text = args.str("testo") ?: return ToolOutput.error("manca il testo")
     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
     args.str("titolo")?.let { send.putExtra(Intent.EXTRA_SUBJECT, it) }

@@ -125,6 +125,8 @@ class AzioniRevisioneFunzionamentoTest {
     calendar = Calendar()
     ShadowContentResolver.registerProviderInternal(CalendarContract.AUTHORITY, calendar)
     ShadowContentResolver.registerProviderInternal(ContactsContract.AUTHORITY, PhoneBook())
+    // Il telefono di chi scrive ha una SIM italiana.
+    shadowOf(app.getSystemService(android.telephony.TelephonyManager::class.java)).setSimCountryIso("it")
   }
 
   /** D · «Togli la lezione di domani»: una lezione che si ripete ogni settimana. */
@@ -132,7 +134,12 @@ class AzioniRevisioneFunzionamentoTest {
     val ctx = context()
     val list = EventiCalendarioTool().run(buildJsonObject { put("da", "domani"); put("a", "domani") }, ctx).text
     assertTrue("il modello vede l'id della serie: $list", list.contains("#77"))
-    EventoEliminaTool().run(buildJsonObject { put("id", 77) }, ctx)
+    // Senza la data non si tocca niente e si chiede quale; con la data si toglie solo quella.
+    val unclear = EventoEliminaTool().run(buildJsonObject { put("id", 77) }, ctx).text
+    assertTrue(unclear, unclear.startsWith("errore") && unclear.contains("si ripete") && asked.isEmpty())
+    assertTrue(calendar.deleted.isEmpty() && calendar.inserted.isEmpty())
+    EventoEliminaTool().run(buildJsonObject { put("id", 77); put("data", "2026-12-22") }, ctx)
+    assertEquals(calendar.weeks.first(), calendar.inserted.single().getAsLong(CalendarContract.Events.ORIGINAL_INSTANCE_TIME))
     val wholeSeries = calendar.deleted.any { it == ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, 77L) }
     val warned = asked.single().contains(Regex("ripet|serie|tutte le", RegexOption.IGNORE_CASE))
     assertTrue("cancellata tutta la serie, e la conferma diceva solo: ${asked.single()}", !wholeSeries || warned)
@@ -185,7 +192,7 @@ class AzioniRevisioneFunzionamentoTest {
     assertTrue("promemoria chiesto per il 23 dicembre, messo: $at", at?.toLocalDate() == java.time.LocalDate.of(2026, 12, 23))
   }
 
-  /** L · «Azioni di Aria» spento: niente deve partire sul telefono ne' nelle altre app. */
+  /** L · «Azioni di Aria» spento: niente parte nelle altre app. I promemoria di PampAI restano permessi (scelta di Alessio). */
   @Test fun actionsSwitchOffStopsActions() = runBlocking {
     val reminders = mockk<dev.pampa.pampai.core.assistant.reminders.ReminderRepository>(relaxed = true)
     var added = 0
@@ -208,6 +215,6 @@ class AzioniRevisioneFunzionamentoTest {
     if (added > 0) done += "promemoria creato"
     MessaggioPreparaTool().run(buildJsonObject { put("contatto", "Prova Finta"); put("testo", "arrivo"); put("canale", "whatsapp") }, ctx)
     shadowOf(app).nextStartedActivity?.let { done += "WhatsApp aperta su ${it.data}" }
-    assertEquals("partite con le azioni spente", emptyList<String>(), done)
+    assertEquals("partite con le azioni spente", listOf("promemoria creato"), done)
   }
 }

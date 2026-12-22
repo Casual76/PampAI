@@ -1,6 +1,10 @@
 package dev.pampa.pampai.core.assistant.tools.calc
 
 import dev.pampa.pampai.core.assistant.tools.web.Currencies
+import io.mockk.mockk
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -27,6 +31,28 @@ class CalcSupportTest {
     assertEquals("1,5", 1.5.pretty())
     assertEquals("2", 2.0.pretty())
     assertEquals("0,333333", (1.0 / 3).pretty())
+  }
+
+  private fun calcola(expression: String): String = runBlocking {
+    CalcolaTool().run(buildJsonObject { put("espressione", expression) }, mockk(relaxed = true)).text
+  }
+
+  @Test
+  fun `il punto con tre cifre separa le migliaia, gli altri sono decimali`() {
+    val cases = mapOf(
+      "1.000 * 3" to "3000", "1.500 + 200" to "1700", "12.500,50 * 2" to "25001", "1.000.000 / 4" to "250000", "1.000 + 1.000.000" to "1001000",
+      "3.14 * 2" to "6,28", "0.125 * 8" to "1", "3,142 * 2" to "6,284", "2.5 * 2" to "5", "1000.500 * 2" to "2001", "340*0.15" to "51",
+      "1,234.50 * 2" to "2469", "20%" to "0,2", "sqrt(1.600)" to "40",
+    )
+    assertEquals(cases, cases.mapValues { (expression, _) -> calcola(expression).lines().first { it.startsWith("risultato") }.substringAfter(": ") })
+  }
+
+  @Test
+  fun `lo strumento dice come ha letto le migliaia`() {
+    assertTrue(calcola("1.500 * 2").contains("1.500 = 1500"))
+    assertTrue(calcola("12.500,50 * 2").contains("12.500,50 = 12500,50"))
+    assertTrue(!calcola("1500 * 2,5").contains("numeri letti"))
+    assertTrue(calcola("1.50.000 * 2").startsWith("errore"))
   }
 
   @Test

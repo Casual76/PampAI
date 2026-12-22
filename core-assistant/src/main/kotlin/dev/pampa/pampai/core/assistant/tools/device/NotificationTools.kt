@@ -56,6 +56,7 @@ class NotificaChiudiTool : AiTool<PampaiToolContext> {
   override val isAction = true
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
+    ctx.requireActions()?.let { return it }
     val (all, error) = ctx.notificationsOrError()
     error?.let { return it }
     val app = args.str("app")
@@ -83,8 +84,9 @@ class MediaSistemaTool : AiTool<PampaiToolContext> {
   override val isAction = true
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
-    if (!SpecialAccess.NOTIFICATIONS.granted(ctx.app)) return ToolOutput.error(SpecialAccess.NOTIFICATIONS.missingText())
     val action = args.str("azione") ?: "stato"
+    if (action != "stato") ctx.requireActions()?.let { return it }
+    if (!SpecialAccess.NOTIFICATIONS.granted(ctx.app)) return ToolOutput.error(SpecialAccess.NOTIFICATIONS.missingText())
     val appName = args.str("app")
     val sessions = PampaiNotificationListener.media(ctx.app) ?: return ToolOutput.error("impossibile leggere le sessioni multimediali")
     if (action == "stato") {
@@ -95,7 +97,6 @@ class MediaSistemaTool : AiTool<PampaiToolContext> {
         }
       }
     }
-    if (!ctx.actionsEnabled) return ToolOutput(dev.pampa.pampai.core.assistant.tools.ACTIONS_OFF)
     val packageName = appName?.let { n -> sessions.firstOrNull { Text.matches(n, it.appLabel) }?.packageName ?: return ToolOutput.error("nessuna sessione di $n; app che suonano: ${sessions.joinToString { it.appLabel }}") }
     val controller = PampaiNotificationListener.controller(ctx.app, packageName) ?: return ToolOutput.error("niente in riproduzione")
     val controls = controller.transportControls

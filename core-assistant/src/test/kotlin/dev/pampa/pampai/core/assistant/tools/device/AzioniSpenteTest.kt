@@ -1,0 +1,194 @@
+package dev.pampa.pampai.core.assistant.tools.device
+
+import android.app.Application
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.telephony.TelephonyManager
+import androidx.test.core.app.ApplicationProvider
+import dev.antigravity.fluidengine.ai.tools.AiTool
+import dev.antigravity.fluidengine.ai.tools.Schema
+import dev.antigravity.fluidengine.ai.tools.ToolOutput
+import dev.pampa.pampai.core.assistant.db.ReminderEntity
+import dev.pampa.pampai.core.assistant.music.MusicItem
+import dev.pampa.pampai.core.assistant.music.NowPlaying
+import dev.pampa.pampai.core.assistant.permissions.PermissionGate
+import dev.pampa.pampai.core.assistant.reminders.ReminderRepository
+import dev.pampa.pampai.core.assistant.tools.ACTIONS_OFF
+import dev.pampa.pampai.core.assistant.tools.PampaiGroup
+import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
+import dev.pampa.pampai.core.assistant.tools.RegistryHolder
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.mockk
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.util.Locale
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+/** «Azioni di Aria» spento, i promemoria che restano, e il numero giusto per WhatsApp. Dati inventati. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class AzioniSpenteTest {
+  private val app: Application = ApplicationProvider.getApplicationContext()
+  private val rome: ZoneId = ZoneId.of("Europe/Rome")
+
+  private fun context(actions: Boolean, now: LocalDateTime = LocalDateTime.of(2026, 12, 21, 9, 0), language: Locale = Locale.ITALY): PampaiToolContext {
+    val off = ToolOutput(ACTIONS_OFF)
+    val permissions = mockk<PermissionGate>()
+    coEvery { permissions.ensure(any(), *anyVararg()) } returns true
+    return mockk(relaxed = true) {
+      every { this@mockk.app } returns this@AzioniSpenteTest.app
+      every { this@mockk.zone } returns rome
+      every { this@mockk.locale } returns language
+      every { this@mockk.now } returns { now.atZone(rome).toInstant().toEpochMilli() }
+      every { this@mockk.today } returns now.toLocalDate()
+      every { this@mockk.nowDateTime } returns now
+      every { this@mockk.actionsEnabled } returns actions
+      every { this@mockk.permissions } returns permissions
+      every { requireActions() } returns if (actions) null else off
+      coEvery { confirm(any(), any(), any()) } returns if (actions) null else off
+      coEvery { confirmSafety(any(), any(), any()) } returns null
+      coEvery { memory.currentVaultProblem() } returns null
+      every { fluidify.installed } returns true
+      coEvery { fluidify.nowPlaying() } returns NowPlaying(MusicItem("prova", "Brano finto", null, null, false, null), true, 0L, 0L, false, 0, 1, 0)
+    }
+  }
+
+  private fun args(vararg pairs: Pair<String, Any>) = JsonObject(pairs.associate { (key, value) -> key to if (value is Number) JsonPrimitive(value) else JsonPrimitive(value.toString()) })
+
+  /** Con questi argomenti ogni strumento farebbe davvero qualcosa. Uno strumento nuovo che ne ha bisogno va aggiunto qui. */
+  private val working: Map<String, JsonObject> = mapOf(
+    "sveglia_crea" to args("ora" to "7"), "sveglia_disattiva" to args("quale" to "tutte"), "timer_crea" to args("durata" to "10 minuti"),
+    "evento_crea" to args("titolo" to "Prova", "inizio" to "domani alle 15"), "evento_modifica" to args("id" to 1, "titolo" to "Prova"), "evento_elimina" to args("id" to 1),
+    "chiama" to args("numero" to "333 000 0000"), "messaggio_prepara" to args("numero" to "333 000 0000", "testo" to "arrivo"),
+    "email_prepara" to args("testo" to "arrivo"), "condividi" to args("testo" to "prova"), "notifica_chiudi" to args("tutte" to "true"),
+    "media_sistema" to args("azione" to "pausa"), "torcia" to args("stato" to "on"), "volume" to args("livello" to "50"),
+    "modalita_suoneria" to args("modo" to "normale"), "luminosita" to args("livello" to "50"), "rotazione" to args("modo" to "auto"),
+    "non_disturbare" to args("stato" to "on"), "apri_app" to args("nome" to "orologio"), "apri_url" to args("url" to "https://example.org"),
+    "apri_impostazioni" to args("pagina" to "wifi"), "dimentica" to args("testo" to "prova"), "musica_riproduci" to args("cerca" to "prova"),
+    "musica_controllo" to args("azione" to "pausa"), "musica_shuffle_ripeti" to args("shuffle" to "true"), "musica_volume" to args("livello" to "50"),
+  )
+
+  /** Gli strumenti che agiscono anche con l'interruttore spento, e perche'. Aggiungerne uno e' una scelta di Alessio. */
+  private val exceptions: Map<String, String> = mapOf(
+    "promemoria_crea" to "i promemoria di PampAI restano sempre permessi (decisione del 21/12/2026)",
+    "promemoria_elimina" to "come sopra; la conferma si chiede lo stesso",
+    "ricorda" to "scrive solo nella memoria di Aria, non agisce sul telefono; quando serve chiede conferma",
+  )
+
+  private fun ignoring(tools: List<AiTool<PampaiToolContext>>): List<String> = runBlocking {
+    tools.filter { it.isAction && it.name !in exceptions }.mapNotNull { tool ->
+      while (shadowOf(app).nextStartedActivity != null) Unit
+      val out = tool.run(working[tool.name] ?: JsonObject(emptyMap()), context(actions = false))
+      val opened = shadowOf(app).nextStartedActivity
+      if (out.text == ACTIONS_OFF && opened == null) null else "${tool.name}: ${out.text}${opened?.let { " (aperto $it)" } ?: ""}"
+    }
+  }
+
+  @Test fun everyActionObeysTheSwitch() {
+    val tools = RegistryHolder().catalog.value.rawLocal
+    assertTrue("l'elenco degli strumenti non e' vuoto", tools.count { it.isAction } > 20)
+    assertEquals("strumenti che ignorano «Azioni di Aria»", emptyList<String>(), ignoring(tools))
+    assertEquals("eccezioni che non esistono piu'", emptySet<String>(), exceptions.keys - tools.filter { it.isAction }.map { it.name }.toSet())
+  }
+
+  @Test fun aNewActionThatForgetsTheSwitchIsCaught() {
+    val careless = object : AiTool<PampaiToolContext> {
+      override val name = "strumento_distratto"
+      override val group = PampaiGroup.SISTEMA
+      override val description = "prova"
+      override val parameters = Schema.obj(emptyMap())
+      override val isAction = true
+      override suspend fun run(args: JsonObject, ctx: PampaiToolContext) = ToolOutput("fatto: qualcosa")
+    }
+    assertEquals(listOf("strumento_distratto: fatto: qualcosa"), ignoring(listOf(careless)))
+  }
+
+  // I promemoria.
+
+  private fun reminders(ctx: PampaiToolContext): Pair<ReminderRepository, MutableList<Long>> {
+    val times = mutableListOf<Long>()
+    val repository = mockk<ReminderRepository>(relaxed = true)
+    coEvery { repository.add(any(), any(), any()) } answers { times += secondArg<Long>(); ReminderEntity(id = 1L, text = "prova", atMillis = secondArg(), repeat = "NONE") }
+    coEvery { repository.get(1L) } returns ReminderEntity(id = 1L, text = "prova", atMillis = 0L, repeat = "NONE")
+    every { ctx.reminders } returns repository
+    return repository to times
+  }
+
+  @Test fun remindersWorkWithActionsOff() = runBlocking {
+    val ctx = context(actions = false)
+    val (repository, times) = reminders(ctx)
+    PromemoriaCreaTool().run(args("testo" to "prova", "quando" to "domani alle 18"), ctx)
+    assertEquals(1, times.size)
+    PromemoriaEliminaTool().run(args("id" to 1), ctx)
+    coVerify(exactly = 1) { ctx.confirmSafety("promemoria_elimina", any(), any()) }
+    coVerify(exactly = 1) { repository.remove(1L) }
+  }
+
+  @Test fun reminderWithoutAnHourSaysNine() = runBlocking {
+    val ctx = context(actions = true)
+    val (_, times) = reminders(ctx)
+    val out = PromemoriaCreaTool().run(args("testo" to "prova", "quando" to "2026-12-23"), ctx).text
+    assertEquals(LocalDateTime.of(2026, 12, 23, 9, 0).atZone(rome).toInstant().toEpochMilli(), times.single())
+    assertTrue(out, out.contains("nessuna ora indicata: messo alle 09:00"))
+    val exact = PromemoriaCreaTool().run(args("testo" to "prova", "quando" to "2026-12-23 alle 9"), ctx).text
+    assertTrue(exact, !exact.contains("nessuna ora"))
+    assertTrue(PromemoriaCreaTool().run(args("testo" to "prova", "quando" to "domani sera"), ctx).text.startsWith("errore"))
+    assertEquals(2, times.size)
+  }
+
+  /** Il 28 marzo 2027 alle 2:30 non esiste: la risposta dice l'ora in cui suona davvero. */
+  @Test fun reminderInTheDaylightSavingGapSaysTheRealHour() = runBlocking {
+    val ctx = context(actions = true, now = LocalDateTime.of(2027, 3, 27, 12, 0))
+    reminders(ctx)
+    val out = PromemoriaCreaTool().run(args("testo" to "prova", "quando" to "domani alle 2:30"), ctx).text
+    assertTrue(out, out.contains("2027-03-28 (dom) 03:30"))
+  }
+
+  // WhatsApp.
+
+  private fun countries(sim: String, network: String) = shadowOf(app.getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager).run { setSimCountryIso(sim); setNetworkCountryIso(network) }
+
+  /** Il numero a cui si apre WhatsApp; `null` se si apre senza destinatario, e allora la risposta deve dirlo. */
+  private fun number(typed: String, language: Locale = Locale.ITALY): String? = runBlocking {
+    val component = ComponentName("com.whatsapp", "com.whatsapp.Prova")
+    shadowOf(app.packageManager).apply {
+      addActivityIfNotPresent(component)
+      addIntentFilterForActivity(component, IntentFilter(Intent.ACTION_VIEW).apply { addCategory(Intent.CATEGORY_DEFAULT); addDataScheme("https") })
+    }
+    val out = MessaggioPreparaTool().run(args("numero" to typed, "testo" to "arrivo", "canale" to "whatsapp"), context(actions = true, language = language)).text
+    val opened = checkNotNull(shadowOf(app).nextStartedActivity) { out }.data!!
+    assertEquals("arrivo", opened.getQueryParameter("text"))
+    opened.lastPathSegment.also { assertEquals(out, it == null, out.contains("SENZA destinatario")) }
+  }
+
+  @Test fun whatsappNumbersGetTheRightCountry() {
+    countries("it", "fr")
+    assertEquals("la SIM vince sulla rete", "393330000000", number("333 000 0000"))
+    assertEquals("393330000000", number("333-000.0000"))
+    assertEquals("il fisso tiene lo zero", "390550000000", number("055 0000000"))
+    assertEquals("393330000000", number("+39 333 000 0000"))
+    assertEquals("393330000000", number("0039 333 000 0000"))
+    assertEquals("un altro Paese resta com'e'", "447400000000", number("+44 7400 000000"))
+    assertEquals("447400000000", number("0044 7400 000000"))
+    assertNull("un numero breve non e' di nessun Paese", number("4040"))
+    countries("", "fr")
+    assertEquals("senza SIM, la rete", "33600000000", number("06 00 00 00 00", Locale.ITALY))
+    countries("", "")
+    assertEquals("senza rete, la lingua", "393330000000", number("333 000 0000", Locale.ITALY))
+    assertNull("senza Paese non si indovina", number("333 000 0000", Locale.ITALIAN))
+  }
+}

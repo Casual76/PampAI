@@ -176,6 +176,17 @@ class QuickCommandsTest {
   }
 
   @Test
+  fun `le migliaia si mostrano come sono state lette, e nel dubbio decide il modello`() {
+    fun expression(question: String) = QuickCommands.match(question)?.args?.get("espressione")
+    assertEquals("1000*3", expression("quanto fa 1.000*3"))
+    assertEquals("12500,50*2", expression("quanto fa 12.500,50*2"))
+    assertEquals("1000 + 1000000", expression("1.000 + 1.000.000"))
+    assertEquals("3.14*2", expression("quanto fa 3.14*2"))
+    assertEquals("0.125*8", expression("quanto fa 0.125*8"))
+    listOf("quanto fa 1.500*0.15", "quanto fa 1,500*2", "quanto fa 1.50.000*2", "quanto fa 1,234.50*2").forEach { assertNull(it, QuickCommands.match(it)) }
+  }
+
+  @Test
   fun `nel dubbio decide il modello`() {
     listOf(
       "imposta un timer di 10 minuti e poi cercami una ricetta",
