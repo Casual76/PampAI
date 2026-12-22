@@ -107,6 +107,7 @@ import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.core.assistant.tools.Surface
 import dev.pampa.pampai.core.assistant.tools.device.AppLauncher
 import dev.pampa.pampai.core.assistant.tools.web.canOfferLink
+import dev.pampa.pampai.core.assistant.tools.web.firstOfOthers
 import dev.pampa.pampai.core.assistant.tools.web.readSource
 import dev.pampa.pampai.core.assistant.tools.web.sourceOf
 import dev.pampa.pampai.core.assistant.usage.UsageRepository
@@ -916,7 +917,8 @@ class AssistantEngine @Inject constructor(
     val tools = toolNames.filter { it !in saved }.map { PampaiToolTrace(it, "", 0L, ok = true, chars = 0, preview = "") } + earlier.tools
     val exchanges = history.conversation.exchanges
     return EarlierMessages(
-      readSource = sourceOf(tools) { ProfileFieldLabels.appLabel(context, it) } ?: earlier.interruptedSource,
+      readSource = firstOfOthers(listOfNotNull(sourceOf(tools) { ProfileFieldLabels.appLabel(context, it) }) + earlier.interruptedSources),
+      shared = earlier.shared,
       attached = history.parts.isEmpty() && exchanges.any { it.attachments.isNotEmpty() },
       texts = exchanges.map { it.question } +
         exchanges.flatMap { it.messages }.filterIsInstance<Message.ToolResult>().filter { it.name in ADDRESS_TOOLS }.map { it.content },

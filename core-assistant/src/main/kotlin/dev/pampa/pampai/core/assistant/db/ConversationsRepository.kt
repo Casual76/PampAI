@@ -390,7 +390,9 @@ class EarlierReadings(
   val addresses: List<String> = emptyList(),
   /** Le fonti dei turni interrotti ([InterruptedTurn]), dalla piu' recente: dei loro strumenti non resta altro. */
   val interruptedOthers: String? = null,
-  val interruptedSource: String? = null,
+  val interruptedSources: List<String> = emptyList(),
+  /** Vero se una di quelle domande era un testo condiviso e non confermato. */
+  val shared: Boolean = false,
 )
 
 @Serializable
@@ -1235,7 +1237,8 @@ class ConversationsRepository internal constructor(
       tools = runs.flatMap { it.tools },
       addresses = runs.flatMap { run -> run.sources.web.map { it.url } },
       interruptedOthers = path.lastOrNull { it.othersSource != null }?.othersSource,
-      interruptedSource = path.lastOrNull { it.readSource != null }?.readSource,
+      interruptedSources = path.mapNotNull { it.readSource }.reversed(),
+      shared = withContext(Dispatchers.IO) { path.any { shareProvenance.isShared(conversationId, it.questionId) } },
     )
   }
 

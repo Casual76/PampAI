@@ -165,6 +165,13 @@ internal fun sourceOf(traces: List<PampaiToolTrace>, untrustedInput: Boolean = f
   return OWN_DATA.takeIf { read.any { it.name in OWN_DATA_READERS } }
 }
 
+/** Il testo di altri letto in un messaggio precedente e ancora in vista; null se non ce n'è. I dati della persona non contano. */
+internal fun earlierOthersText(ctx: PampaiToolContext): String? =
+  ctx.earlier.readSource?.takeIf { it.isNotBlank() && it != OWN_DATA } ?: "un testo condiviso".takeIf { ctx.earlier.shared }
+
+/** Fra più fonti, dalla più recente, la prima che è testo di altri: i dati della persona non la coprono. */
+internal fun firstOfOthers(sources: List<String>): String? = sources.firstOrNull { it != OWN_DATA } ?: sources.firstOrNull()
+
 /** Vero se Aria ha già letto testo di altri o dati della persona ([readSource]). */
 internal fun hasReadContent(ctx: PampaiToolContext): Boolean = readSource(ctx) != null
 
