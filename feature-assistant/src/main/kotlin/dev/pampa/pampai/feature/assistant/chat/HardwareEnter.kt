@@ -8,7 +8,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 
 /**
- * Invio di una tastiera vera, sopra un campo a più righe: manda. Con Maiusc va a capo, e lo fa il campo.
+ * Invio di una tastiera vera, sopra un campo a più righe: manda. Con Maiusc va a capo, e lo fa il campo; con Alt, Ctrl o Meta non
+ * manda.
  *
  * Quello che arriva dalla tastiera sullo schermo passa sempre al campo, che va a capo: alcune mandano Invio come un tasto,
  * e lì si manda solo con la freccia.
@@ -29,7 +30,7 @@ internal class HardwareEnter {
       if (!KeyEvent.isModifierKey(event.keyCode)) accent = event.unicodeChar and KeyCharacterMap.COMBINING_ACCENT != 0
       return false
     }
-    if (event.isShiftPressed) return false
+    if (event.isShiftPressed || event.isAltPressed || event.isCtrlPressed || event.isMetaPressed) return false
     taken = true
     when {
       // Il tasto tenuto premuto non manda due volte.
@@ -42,8 +43,8 @@ internal class HardwareEnter {
   }
 }
 
-private fun KeyEvent.fromRealKeyboard(): Boolean =
-  flags and KeyEvent.FLAG_SOFT_KEYBOARD == 0 && deviceId != KeyCharacterMap.VIRTUAL_KEYBOARD
+/** Una tastiera vera ha un numero suo: 0 e [KeyCharacterMap.VIRTUAL_KEYBOARD] non lo sono. */
+private fun KeyEvent.fromRealKeyboard(): Boolean = flags and KeyEvent.FLAG_SOFT_KEYBOARD == 0 && deviceId > 0
 
 /**
  * [HardwareEnter] sul campo. [composing]: la tastiera sta ancora componendo una parola; allora Invio la conferma

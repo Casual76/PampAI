@@ -290,7 +290,26 @@ class EnterKeyTest {
     every { flags } returns KeyEvent.FLAG_FROM_SYSTEM
     every { deviceId } returns 7
     every { isShiftPressed } returns false
+    every { isAltPressed } returns false
+    every { isCtrlPressed } returns false
+    every { isMetaPressed } returns false
     every { repeatCount } returns 0
+  }
+
+  /** Con Alt, Ctrl o Meta non è l'Invio di chi manda; e un dispositivo 0 non è una tastiera vera. */
+  @Test fun onlyThePlainEnterOfARealKeyboardSends() {
+    chat(ComposerState("Ciao"))
+    for (meta in listOf(KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON, KeyEvent.META_META_ON or KeyEvent.META_META_LEFT_ON)) {
+      press { realKey(KeyEvent.KEYCODE_ENTER, it, meta) }
+    }
+    assertTrue("$sent", sent.isEmpty())
+    val unknown = key(KeyEvent.KEYCODE_ENTER)
+    every { unknown.deviceId } returns 0
+    assertFalse(HardwareEnter().handle(unknown, composing = false, onConfirmWord = {}, onSend = { sent += "dispositivo 0" }))
+    assertTrue("$sent", sent.isEmpty())
+    field.performTextReplacement("Ciao")
+    press { realKey(KeyEvent.KEYCODE_ENTER, it) }
+    assertEquals(listOf("Ciao"), sent)
   }
 
   @Test fun wordsBeingComposedAreNeverSent() {
