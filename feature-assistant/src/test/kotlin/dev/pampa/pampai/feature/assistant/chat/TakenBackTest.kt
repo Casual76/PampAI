@@ -37,6 +37,7 @@ import io.mockk.coVerify
 import io.mockk.mockk
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -591,6 +592,36 @@ class TakenBackTest {
     assertTrue("il secondo ritaglio è partito col suggerimento", checkNotNull(runtime.takePendingRequest()).request.attachments.isEmpty())
     assertEquals(listOf(lastCrop), runtime.takenBack(second.token)?.request?.attachments)
     assertEquals(listOf(lastCrop), tray(f))
+  }
+
+  @Test fun voiceFromOutsideWaitsForTheQuestion() = voiceFromOutside(edit = false)
+  @Test fun voiceFromOutsideWaitsForTheEdit() = voiceFromOutside(edit = true)
+
+  /** La voce chiesta da fuori mentre una domanda scritta sta partendo non parte, e non ne prende la foto. */
+  private fun voiceFromOutside(edit: Boolean) = withRuntime { runtime, repo, _ ->
+    val id = savedChat(repo)
+    runtime.selectConversation(id)
+    val f = vmOn(runtime, repo, id)
+    f.vm.field = ComposerState("Guarda questa")
+    assertTrue(f.vm.acceptHandoff(DraftHandoffs.put(DraftHandoff(id, "", listOf(photo), null)), id))
+    val original = repo.observeMessages(id).first().first { it.role == MessageRole.USER }
+    val gate = CompletableDeferred<Unit>()
+    coEvery { f.engine.preflight(any()) } coAnswers { gate.await() }
+    coroutineScope {
+      val sending = async(start = CoroutineStart.UNDISPATCHED) {
+        if (edit) f.vm.editAndResend(original, "Guarda questa") else f.vm.send("Guarda questa")
+      }
+      while (sending.isActive && runCatching { coVerify { f.engine.preflight(any()) } }.isFailure) { idle(); kotlinx.coroutines.delay(5) }
+      f.vm.startVoice()
+      assertEquals(false, f.vm.preparingVoice.value)
+      idle()
+      assertEquals(1, tray(f).size)
+      gate.complete(Unit)
+      assertTrue(sending.await())
+    }
+    val request = checkNotNull(runtime.takePendingRequest()).request
+    assertEquals(AskMode.TEXT, request.mode)
+    assertEquals(1, request.attachments.size)
   }
 
   @Test fun cropDuringPreflightCannotSendOldBytes() = withTakenPhoto { runtime, _, f ->

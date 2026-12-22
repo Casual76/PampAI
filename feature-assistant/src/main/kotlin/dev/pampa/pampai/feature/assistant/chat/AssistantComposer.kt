@@ -111,6 +111,8 @@ internal fun AssistantComposer(
    * ridotto il fascio sta fermo (lo fa l'alone stesso).
    */
   dictationHalo: FluidComposerHalo? = null,
+  /** Cambia quando il testo arriva da fuori ed è uguale a quello che c'era: si riparte dalla fine lo stesso. */
+  rewrites: Int = 0,
 ) {
   val context = LocalContext.current
   // Il materiale della capsula, pubblicato per i tasti che ci stanno sopra: una lente appoggiata su
@@ -130,13 +132,17 @@ internal fun AssistantComposer(
     else micLauncher?.launch(Manifest.permission.RECORD_AUDIO)
   }
 
+  // Partendo con la freccia la parola in composizione si conferma: la tastiera ne comincia una nuova, e non corregge quella inviata.
+  val confirmWord = remember { arrayOf({}) }
+  val sendWithArrow = { confirmWord[0](); onSend() }
+
   // Barra di sistema e chat hanno gli stessi comandi e permessi, con impaginazioni diverse.
   val input: @Composable () -> Unit = {
     if (voiceActive && voiceLine != null) voiceLine()
     else if (imeLink != null) FluidImeLinkHost(imeLink) {
-      ComposerField(value, onValueChange, placeholder, onSend, maxLines, inputModifier.testTag(LINKED_FIELD_TAG), imeLink.keyboardOptions(LineKeyboard))
+      ComposerField(value, onValueChange, placeholder, onSend, maxLines, inputModifier.testTag(LINKED_FIELD_TAG), imeLink.keyboardOptions(LineKeyboard), confirmWord, rewrites)
     }
-    else ComposerField(value, onValueChange, placeholder, onSend, maxLines, inputModifier, LineKeyboard)
+    else ComposerField(value, onValueChange, placeholder, onSend, maxLines, inputModifier, LineKeyboard, confirmWord, rewrites)
   }
   val controls: @Composable RowScope.(GlassBackdropState) -> Unit = { buttons ->
     when (action) {
@@ -144,7 +150,7 @@ internal fun AssistantComposer(
       FluidComposerAction.StopAndQueue -> {
         FluidGlassRoundButton(Icons.Rounded.Stop, strings.stop, buttons, modifier = Modifier.size(48.dp), onClick = onStop)
         Spacer(Modifier.width(8.dp))
-        FluidGlassRoundButton(Icons.Rounded.ArrowUpward, strings.sendQueued, buttons, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary, onClick = onSend)
+        FluidGlassRoundButton(Icons.Rounded.ArrowUpward, strings.sendQueued, buttons, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary, onClick = sendWithArrow)
       }
       FluidComposerAction.Stop -> FluidGlassRoundButton(Icons.Rounded.Stop, strings.stop, buttons, modifier = Modifier.size(48.dp), onClick = onStop)
       FluidComposerAction.Mute -> FluidGlassRoundButton(Icons.AutoMirrored.Rounded.VolumeOff, strings.mute, buttons, modifier = Modifier.size(48.dp), onClick = onMute)
@@ -155,7 +161,7 @@ internal fun AssistantComposer(
         modifier = Modifier.size(48.dp),
         onClick = requestVoice,
       )
-      FluidComposerAction.Send -> FluidGlassRoundButton(Icons.Rounded.ArrowUpward, strings.send, buttons, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary, onClick = onSend)
+      FluidComposerAction.Send -> FluidGlassRoundButton(Icons.Rounded.ArrowUpward, strings.send, buttons, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary, onClick = sendWithArrow)
     }
   }
   val ready = action == FluidComposerAction.Send && sendEnabled || action == FluidComposerAction.StopAndQueue
@@ -212,7 +218,7 @@ internal fun AssistantComposer(
           FluidComposerAction.Stop -> onStop
           FluidComposerAction.Mute -> onMute
           FluidComposerAction.Voice -> requestVoice
-          FluidComposerAction.StopAndQueue, FluidComposerAction.Send -> onSend
+          FluidComposerAction.StopAndQueue, FluidComposerAction.Send -> sendWithArrow
         },
       )
     } else {
@@ -387,13 +393,19 @@ private fun ComposerField(
   maxLines: Int,
   modifier: Modifier,
   keyboard: KeyboardOptions,
+  /** Il campo ci mette come si conferma la parola che la tastiera sta componendo. */
+  confirmWord: Array<() -> Unit>,
+  rewrites: Int,
 ) {
   val scheme = MaterialTheme.colorScheme
   // Come il campo di Compose che prende una stringa, ma con la parola in composizione a portata di mano.
-  var edited by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+  var edited by remember(rewrites) { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
   // Un testo che arriva da fuori (una bozza, la dettatura, «Modifica») si continua dalla fine, e non ha parole a metà.
   val shown = if (edited.text == value) edited else TextFieldValue(value, TextRange(value.length))
-  SideEffect { edited = shown }
+  SideEffect {
+    edited = shown
+    confirmWord[0] = { edited = edited.copy(composition = null) }
+  }
   // Compose non dice niente se una modifica riporta il campo a com'è disegnato: una lettera scritta e cancellata nello stesso
   // fotogramma restava. Con un segno che non si vede, quello disegnato non è mai uguale a quello scritto.
   val drawn = shown.copy(annotatedString = remember(value) { buildAnnotatedString { append(value); addStringAnnotation("disegnato", "", 0, 0) } })
@@ -410,7 +422,7 @@ private fun ComposerField(
     cursorBrush = SolidColor(scheme.primary),
     keyboardOptions = keyboard,
     modifier = modifier.hardwareEnterSends(
-      onSend, composing = { edited.composition != null }, onConfirmWord = { edited = edited.copy(composition = null) },
+      onSend, composing = { edited.composition != null }, onConfirmWord = { confirmWord[0]() },
     ).fluidNotificationFocusedField().padding(horizontal = 10.dp, vertical = 12.dp),
     decorationBox = { inner ->
       Box {

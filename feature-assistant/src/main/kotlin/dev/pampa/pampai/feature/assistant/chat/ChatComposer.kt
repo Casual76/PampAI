@@ -133,6 +133,7 @@ import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.core.assistant.db.Message
 import dev.pampa.pampai.core.assistant.runtime.VoiceEvent
 import java.io.File
+import java.text.Normalizer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -173,6 +174,10 @@ internal class ComposerState(text: String = "", source: String = SOURCE_APP) {
   var editing by mutableStateOf<Edit?>(null)
     private set
 
+  /** Cresce quando [startEditing] riscrive il campo: il cursore riparte dalla fine anche se le parole sono le stesse. */
+  var rewrites by mutableIntStateOf(0)
+    private set
+
   /** Chiamato prima che [startEditing] riscriva il campo: quello che c'era e veniva da una bolla torna bolla. */
   internal var beforeRewrite: () -> Unit = {}
 
@@ -182,6 +187,7 @@ internal class ComposerState(text: String = "", source: String = SOURCE_APP) {
    */
   fun startEditing(message: Message, shared: Boolean = false) {
     beforeRewrite()
+    rewrites++
     editing = Edit(message.conversationId, message.id)
     text = message.text
     source = if (shared) SOURCE_SHARE else SOURCE_APP
@@ -209,9 +215,9 @@ internal class ComposerState(text: String = "", source: String = SOURCE_APP) {
     text = if (text.isBlank()) url else text.trimEnd() + " " + url
   }
 
-  /** La domanda [submitted] e' partita (o e' in coda): nel campo resta solo quello scritto dopo l'invio, e nessuna correzione. */
+  /** La domanda [submitted] e' partita (o e' in coda): nel campo resta quello che dice [leftAfter], e nessuna correzione. */
   fun sent(submitted: String = text) {
-    text = text.removePrefix(submitted).trimStart()
+    text = leftAfter(submitted, text) ?: return
     editing = null
     source = SOURCE_APP
   }
@@ -235,6 +241,20 @@ internal class ComposerState(text: String = "", source: String = SOURCE_APP) {
     )
   }
 }
+
+/**
+ * È partita la domanda [sent], e adesso nel campo c'è [now]: quello che resta, scritto dopo. Se il campo comincia ancora con lei, si
+ * toglie lei e basta; maiuscole e accenti della tastiera non ne fanno un'altra. Nel dubbio null, e non si tocca niente: meglio un
+ * pezzo in più che una parola persa.
+ */
+internal fun leftAfter(sent: String, now: String): String? {
+  val question = sent.trimEnd()
+  val rest = now.drop(question.length)
+  val corrected = rest.firstOrNull()?.isLetterOrDigit() != true && now.take(question.length).plain() == question.plain()
+  return if (now.startsWith(question) || corrected) rest.trimStart() else null
+}
+
+private fun String.plain() = Normalizer.normalize(this, Normalizer.Form.NFD).replace(Regex("[\\u0300-\\u036f]"), "").lowercase()
 
 @Composable
 internal fun rememberComposerState(vararg inputs: Any?): ComposerState = rememberSaveable(*inputs, saver = ComposerState.Saver) { ComposerState() }
@@ -751,7 +771,7 @@ internal fun Composer(
       try {
         val accepted = send()
         if (accepted) { sentLive = liveAtSend; sentHold = true }
-        if (accepted && composer.text.startsWith(submittedText)) composer.sent(submittedText)
+        if (accepted) composer.sent(submittedText)
       } finally { preparingSend = false; preparation = null }
     }
   }
@@ -896,6 +916,7 @@ internal fun Composer(
     maxLines = fieldLines,
     resampleIntervalMillis = resampleIntervalMillis,
     onPillsHeight = { pillsHeight = it },
+    rewrites = composer.rewrites,
   )
 
   cropping?.let { index ->

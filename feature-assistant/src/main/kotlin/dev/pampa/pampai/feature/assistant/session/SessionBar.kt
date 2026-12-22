@@ -21,6 +21,7 @@ import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
 import dev.pampa.pampai.feature.assistant.chat.AriaChatStrings
 import dev.pampa.pampai.feature.assistant.chat.AssistantComposer
 import dev.pampa.pampai.feature.assistant.chat.COMPOSER_MAX_LINES
+import dev.pampa.pampai.feature.assistant.chat.leftAfter
 import kotlinx.coroutines.flow.StateFlow
 
 /** Il segnaposto del campo del pop-up (P-80: la proposta della tastiera, decisa nella .8a). */
@@ -82,12 +83,13 @@ internal fun SessionBar(
   var preparing by remember { mutableStateOf(false) }
   var preparation by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
   fun submit() {
+    // Il testo di adesso: [text] è quello dell'ultimo disegno.
+    val captured = currentText()
     // SessionController has no queue contract. Keep the draft while the current request runs.
-    if (state.isBusy || (text.isBlank() && !hasAttachments)) return
+    if (state.isBusy || (captured.isBlank() && !hasAttachments)) return
     if (preparing || preparingVoice) return
     preparing = true
-    val captured = text
-    preparation = sendScope.launch { try { if (onAsk(captured) && currentText() == captured) onTextChange("") } finally { preparing = false; preparation = null } }
+    preparation = sendScope.launch { try { if (onAsk(captured)) leftAfter(captured, currentText())?.let(onTextChange) } finally { preparing = false; preparation = null } }
   }
   // A tastiera aperta (o con qualcosa da completare) il microfono detta nel campo; a tastiera chiusa chiede ad Aria.
   val voice: () -> Unit = { if (onDictate != null && (keyboardOpen || text.isNotBlank())) onDictate() else onVoice() }
@@ -103,7 +105,7 @@ internal fun SessionBar(
       busy = state.isBusy, listening = listening || transcribing, speaking = speaking)
       .let { if (it == FluidComposerAction.StopAndQueue) FluidComposerAction.Stop else it },
     preparing = preparing || preparingVoice,
-    onSend = ::submit, onStop = { if (preparing) preparation?.cancel() else onStop() }, onVoice = voice,
+    onSend = { submit() }, onStop = { if (preparing) preparation?.cancel() else onStop() }, onVoice = voice,
     onStopListening = { if (transcribing) onStop() else onStopVoice() }, onMute = onStopSpeaking,
     strings = AriaChatStrings, focusRequester = focus, maxLines = maxLines,
     // Session host owns microphone permission before it starts the voice session.

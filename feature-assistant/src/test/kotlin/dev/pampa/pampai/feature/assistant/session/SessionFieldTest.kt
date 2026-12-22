@@ -18,7 +18,10 @@ import dev.pampa.pampai.feature.assistant.chat.press
 import dev.pampa.pampai.feature.assistant.chat.realKey
 import dev.pampa.pampai.feature.assistant.chat.screenKey
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
+import io.mockk.coEvery
+import io.mockk.every
 import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,6 +33,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -111,6 +115,106 @@ class SessionFieldTest {
     sends(0)
     enter()
     sends(1)
+  }
+
+  private fun questions(): List<String> {
+    val asked = mutableListOf<dev.pampa.pampai.core.assistant.runtime.AssistantRequest>()
+    verify { rig.runtime.submitIfCurrent(capture(asked), any(), any()) }
+    return asked.map { it.question }
+  }
+
+  /** La domanda resta in partenza finché la prova non la lascia andare. */
+  private fun hold() = CompletableDeferred<Unit>().also { gate -> coEvery { rig.runtime.preflight(any()) } coAnswers { gate.await() } }
+  private fun press() = view.press { realKey(KeyEvent.KEYCODE_ENTER, it) }
+
+  /** Parte il testo che c'è adesso, anche se lo schermo non l'ha ancora disegnato, e non resta anche nel campo. */
+  @Test fun theLastLetterLeavesWithTheOthers() {
+    val ic = open()
+    ic.commitText("Ciao", 1)
+    advance()
+    rule.runOnUiThread { ic.commitText("!", 1); press() }
+    advance()
+    assertEquals(listOf("Ciao!"), questions())
+    assertEquals("", written())
+  }
+
+  @Test fun aWordAndEnterInTheSameFrame() {
+    val ic = open()
+    rule.runOnUiThread { ic.commitText("Ciao", 1); press() }
+    advance()
+    assertEquals(listOf("Ciao"), questions())
+    assertEquals("", written())
+  }
+
+  /** Mentre la domanda parte si scrive già la prossima: nel campo resta solo lei. */
+  @Test fun whatIsWrittenMeanwhileIsTheNextSentence() {
+    val ic = open()
+    ic.commitText("Ciao", 1)
+    advance()
+    val gate = hold()
+    rule.runOnUiThread { press() }
+    advance()
+    ic.commitText(" Aria", 1)
+    advance()
+    gate.complete(Unit)
+    advance()
+    assertEquals(listOf("Ciao"), questions())
+    assertEquals("Aria", written())
+  }
+
+  /** Rifiutata prima che lo schermo si ridisegni, mentre si scrive. */
+  @Test fun aRefusalInTheSameFrameLosesNothing() {
+    val ic = open()
+    ic.commitText("Uno", 1)
+    advance()
+    val gate = hold()
+    every { rig.runtime.submitIfCurrent(any(), any(), any()) } returns false
+    rule.runOnUiThread { press(); ic.commitText("Due", 1); gate.complete(Unit) }
+    shadowOf(android.os.Looper.getMainLooper()).idle()
+    rule.runOnUiThread { ic.commitText("!", 1) }
+    advance()
+    assertEquals(listOf("Uno"), questions())
+    assertEquals("UnoDue!", written())
+  }
+
+  /** La voce e la dettatura chieste da fuori aspettano che la domanda sia partita, e non ne prendono lo schermo allegato. */
+  @Test fun theVoiceDoesNotInterruptAQuestionLeaving() {
+    val ic = open()
+    rig.screen.beginShow(hasAssist = true, hasScreenshot = true, source = "assist", lockscreen = false)
+    rig.screen.setScreenshot(android.graphics.Bitmap.createBitmap(4, 4, android.graphics.Bitmap.Config.ARGB_8888))
+    assertTrue(rig.controller.attachScreen())
+    ic.commitText("Che cos'è?", 1)
+    advance()
+    val screen = rig.controller.attachments.value
+    assertEquals(1, screen.size)
+    val gate = hold()
+    rule.runOnUiThread { press() }
+    advance()
+    rig.controller.startVoice()
+    assertEquals(DictationStartResult.Busy, rig.controller.startDictation())
+    advance()
+    assertEquals(screen, rig.controller.attachments.value)
+    gate.complete(Unit)
+    advance()
+    verify(exactly = 0) { rig.runtime.startListening(any(), any(), any(), any(), any(), any(), any()) }
+    assertEquals(listOf("Che cos'è?"), questions())
+    assertEquals("partita, si può dettare", DictationStartResult.Started, rig.controller.startDictation())
+  }
+
+  /** Riaperto con la voce, il pop-up ha già annullato l'invio: la domanda resta scritta e la voce parte. */
+  @Test fun aSecondPressStillStartsTheVoice() {
+    val ic = open()
+    ic.commitText("Ciao", 1)
+    advance()
+    val gate = hold()
+    rule.runOnUiThread { press() }
+    advance()
+    rig.controller.begin(rig.controller.onShow(startVoice = true), startVoice = true, startInText = false)
+    gate.complete(Unit)
+    advance()
+    verify(exactly = 1) { rig.runtime.startListening(any(), any(), any(), any(), any(), any(), any()) }
+    sends(0)
+    assertEquals("Ciao", rig.controller.draft.value)
   }
 
   /** Svuotato da fuori a metà parola (la freccia), il campo ricomincia: il testo dopo parte col primo Invio. */

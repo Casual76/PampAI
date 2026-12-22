@@ -1383,7 +1383,7 @@ class ChatViewModel @Inject constructor(
    * @return false se non e' partita ne' e' in coda (vuota, o Aria spenta con le chiavi): il
    *   composer allora tiene il testo.
    */
-  suspend fun send(text: String, sourceOverride: String? = null, suggestion: Boolean = false, onStarted: () -> Unit = {}): Boolean {
+  suspend fun send(text: String, sourceOverride: String? = null, suggestion: Boolean = false, onStarted: () -> Unit = {}): Boolean = whileDeparting {
     // Una domanda nuova ferma il riprovo da solo della risposta di prima.
     retryClock.cancel()
     val epoch = textPreparationGeneration
@@ -1438,6 +1438,14 @@ class ChatViewModel @Inject constructor(
     // Il testo condiviso e' partito (o e' in coda, con la sua provenienza nella richiesta): i turni dopo sono della persona.
     draftLeft(capturedSource)
     return true
+  }
+
+  /** La domanda scritta che sta partendo: finché vale, la voce chiesta da fuori non parte e non ne prende gli allegati. */
+  private var departing: Long? = null
+
+  private inline fun whileDeparting(send: () -> Boolean): Boolean {
+    departing = textPreparationGeneration
+    try { return send() } finally { departing = null }
   }
 
   /** La chiave provvisoria del runtime basta per la fila. Solo il motore crea una chat, all'inizio del turno. */
@@ -1593,7 +1601,7 @@ class ChatViewModel @Inject constructor(
   fun startVoice() = startVoice(hasComposerText = false)
 
   fun startVoice(hasComposerText: Boolean) {
-    if (runtime.isBusy) return
+    if (runtime.isBusy || departing == textPreparationGeneration) return
     // F12.pampai.6b2, giro 1 di correzioni (nota 11 dell'interfaccia): il microfono e' una domanda nuova. «Ferma» torna
     // «Leggi» subito, col motivo giusto; prima la voce la fermava il runtime e il tasto restava «Ferma» per 1,5 s, poi `fine`.
     silenceReading("domanda")
@@ -2248,7 +2256,7 @@ class ChatViewModel @Inject constructor(
     return true
   }
 
-  suspend fun editAndResend(message: Message, newText: String, sourceOverride: String? = null, onStarted: () -> Unit = {}): Boolean {
+  suspend fun editAndResend(message: Message, newText: String, sourceOverride: String? = null, onStarted: () -> Unit = {}): Boolean = whileDeparting {
     retryClock.cancel()
     val epoch = textPreparationGeneration
     if (message.conversationId != runtime.activeConversationId.value) return false

@@ -446,7 +446,15 @@ class SessionController(
     }
   }
 
+  /** La bozza che sta partendo: finché vale, la voce e la dettatura chieste da fuori non partono e non ne prendono gli allegati. */
+  @Volatile private var asking: Long? = null
+
   suspend fun askPrepared(text: String): Boolean {
+    asking = draftGeneration
+    try { return askNow(text) } finally { asking = null }
+  }
+
+  private suspend fun askNow(text: String): Boolean {
     if (!visible) return false
     val generation = draftGeneration
     val runtimeGeneration = runtime.sessionGeneration
@@ -474,7 +482,7 @@ class SessionController(
   }
 
   fun startVoice() {
-    if (!visible || runtime.sessionBusy) return
+    if (!visible || runtime.sessionBusy || asking == draftGeneration) return
     if (!microphoneGranted()) {
       // Il «no» al microfono: la voce non parte (finirebbe in «microfono non disponibile»), si torna al testo e lo si dice.
       textMode.value = true
@@ -561,7 +569,7 @@ class SessionController(
         if (promoted) return DictationStartResult.AlreadyListening
         synchronized(dictationLock) { if (token == dictationToken) dictationFlow.value = false }
       }
-    } else if (runtime.sessionBusy || preparingVoice.value) {
+    } else if (runtime.sessionBusy || preparingVoice.value || asking == draftGeneration) {
       return DictationStartResult.Busy
     }
     notice.value = null
