@@ -228,6 +228,8 @@ fun ChatRoute(
     LaunchedEffect(scroll) { scroll.positioned = true }
   } else ChatFollow(scroll)
   val turns = remember(state.messages) { chatTurns(state.messages) }
+  // Da un risultato della ricerca la chat si apre sul messaggio trovato, che si illumina per un attimo.
+  val spotlight = rememberChatSpotlight(scrollKey)
   val lastTurnAnswerId = remember(turns) { turns.lastOrNull()?.answer?.id }
   val hasTurns = turns.isNotEmpty() || state.live != null
   val followLog by rememberUpdatedState(LocalChatFollowLog.current)
@@ -309,9 +311,25 @@ fun ChatRoute(
   // Un menu, un foglio o il cassetto aperti sopra registrano il loro Indietro dopo, e passano prima.
   dev.antigravity.fluidengine.ui.fluid.FluidBackHandler(enabled = state.returnsToBranch) { viewModel.backToBranch() }
 
+  val searched by viewModel.searched.collectAsStateWithLifecycle()
+  val banner = remoteBanner(remote)
   // Giro 3 (N-T3) · Dove comincia il campo (in coordinate della radice): la riga delle azioni che si apre sotto di lui fa
   // scorrere la pagina fino a stare sopra (ChatReveal, letta dalle risposte).
   val composerTop = remember { androidx.compose.runtime.mutableFloatStateOf(Float.POSITIVE_INFINITY) }
+  val veilBottom = with(LocalDensity.current) { FluidScreenDefaults.topOverlayInset().toPx() }
+  ChatSearchArrival(
+    destination = searched,
+    conversationId = state.conversation?.id,
+    scroll = scroll,
+    spotlight = spotlight,
+    turns = turns,
+    itemsBefore = if (banner == null) 0 else 1,
+    answering = state.anyBusy,
+    top = { veilBottom },
+    bottom = { composerTop.floatValue },
+    onArrived = { searched?.let(viewModel::searchArrived) },
+    onNotice = { viewModel.notices.tryEmit(it) },
+  )
   // F12.pampai.6c (C10, il campo) · La domanda che passa dal campo alla bolla con un movimento solo.
   val rise = remember { FieldRise() }
   LaunchedEffect(scrollKey) { rise.disarm() }
@@ -617,6 +635,7 @@ fun ChatRoute(
         topVeilWithIme = FluidTopVeilWithIme.controlRowWhenTight(ChatTopVeilMinRoom),
         modifier = Modifier
           .drawWithContent { if (scroll.positioned) drawContent() }
+          .drawWithContent { if (!spotlight.aiming) drawContent() }
           .testTag(CHAT_PAGE_TAG),
         toolbar = {
           button("menu", FluidIcons.ArrowBackIosNew, "Conversazioni", onClick = onOpenMenu, placement = FluidToolbarPlacement.Navigation)
@@ -691,7 +710,7 @@ fun ChatRoute(
           }
         },
       ) {
-        remoteBanner(remote)?.let { banner ->
+        banner?.let { banner ->
           item(key = "remoto") {
             ChatBanner(banner.title, banner.message, banner.urgent, action = if (banner.update) "Cerca l'aggiornamento" else null, onAction = onOpenUpdate)
           }
@@ -718,6 +737,9 @@ fun ChatRoute(
                 Box(Modifier.fieldRise(flight)) {
                 UserBubble(
                   shown,
+                  modifier = Modifier.spotlight(spotlight, shown.id, lineOnly = true),
+                  expanded = spotlight.questionOpen(shown.id),
+                  onExpandedChange = { spotlight.onQuestionOpen(shown.id, it) },
                   showEdit = shown.id == lastUserId && shown.version != null,
                   onEdit = { composer.startEditing(shown) },
                   onOpenAttachment = { attachment ->
@@ -748,6 +770,7 @@ fun ChatRoute(
                   live = liveFor(shown, state.live, liveId),
                   pending = state.pending,
                   actions = answerActions,
+                  modifier = Modifier.spotlight(spotlight, shown.id),
                   expandedAnswer = expandedAnswer,
                   autoRetry = countdown,
                   limited = limitedState.value[shown.parentId].orEmpty(),

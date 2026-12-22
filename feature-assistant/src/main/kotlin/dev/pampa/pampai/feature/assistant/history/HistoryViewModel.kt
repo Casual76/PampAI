@@ -10,6 +10,10 @@ import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
 import dev.pampa.pampai.core.assistant.runtime.AssistantEngine
 import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
 import dev.pampa.pampai.core.assistant.runtime.NewChat
+import dev.pampa.pampai.feature.assistant.chat.FoundPassage
+import dev.pampa.pampai.feature.assistant.chat.HIT_BUSY
+import dev.pampa.pampai.feature.assistant.chat.HIT_GONE
+import dev.pampa.pampai.feature.assistant.chat.SearchDestination
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.FlowPreview
@@ -146,19 +150,32 @@ class HistoryViewModel @Inject constructor(
   fun rename(id: Long, title: String) = viewModelScope.launch { conversations.rename(id, title, auto = false) }
 
   /**
-   * Un passaggio trovato cercando: il ramo che lo contiene diventa quello attivo, poi [open] apre la
-   * conversazione (passando dalla chat, che tiene plugin e temporanea). Se il messaggio non c'e'
-   * piu' si apre lo stesso la conversazione del risultato.
+   * Un passaggio trovato cercando: [open] apre la conversazione su quel messaggio (passando dalla chat, che tiene plugin e
+   * temporanea). Se sta in un'altra versione, il ramo che lo contiene diventa quello mostrato. Se non c'e' piu' si apre lo
+   * stesso la conversazione, dicendolo.
    */
-  fun openHit(hit: SearchHit, open: (Long) -> Unit) = viewModelScope.launch {
-    val id = try {
-      conversations.activateMessage(hit.messageId)
-    } catch (e: CancellationException) {
-      throw e
-    } catch (ignored: Exception) {
-      null
-    } ?: hit.conversationId
-    if (rows.value.saved.any { it.id == id }) open(id)
+  internal fun openHit(hit: SearchHit, open: (SearchDestination) -> Unit) = viewModelScope.launch {
+    val destination = destinationOf(hit)
+    if (rows.value.saved.any { it.id == hit.conversationId }) open(destination)
+  }
+
+  private suspend fun destinationOf(hit: SearchHit): SearchDestination {
+    val id = hit.conversationId
+    // Trovata solo per il titolo: il messaggio e' uno qualunque, e non c'e' un punto da mostrare.
+    val word = hit.snippetHighlights.firstOrNull() ?: return SearchDestination(id)
+    val shown = tried { conversations.observeMessages(id).first().any { it.id == hit.messageId } } == true
+    // Come le frecce delle versioni: mentre Aria lavora in quella chat il ramo non si cambia.
+    if (!shown && runtime.workingOn(id)) return SearchDestination(id, notice = HIT_BUSY)
+    if (!shown && tried { conversations.activateMessage(hit.messageId) } == null) return SearchDestination(id, notice = HIT_GONE)
+    return SearchDestination(id, FoundPassage(hit.messageId, hit.snippet, word))
+  }
+
+  private suspend fun <T> tried(read: suspend () -> T): T? = try {
+    read()
+  } catch (e: CancellationException) {
+    throw e
+  } catch (ignored: Exception) {
+    null
   }
 
   fun delete(id: Long) = viewModelScope.launch {

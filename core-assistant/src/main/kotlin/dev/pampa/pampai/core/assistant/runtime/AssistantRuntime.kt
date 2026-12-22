@@ -249,6 +249,9 @@ class AssistantRuntime @Inject constructor(
   /** Una risposta di chat (non del solo pop-up) è in corso: uscendo adesso un avviso servirebbe. */
   val chatAnswering: Boolean get() = synchronized(lock) { turns.answering(appKey) }
 
+  /** Aria sta lavorando in questa chat, o una sua domanda aspetta: cambiarle ramo la staccherebbe da dove è stata fatta. */
+  fun workingOn(conversationId: Long): Boolean = synchronized(lock) { conversationId in turns.keys }
+
   /** Le notifiche possono essersi appena accese: quella di avanzamento, che Android aveva nascosto, si rimanda. */
   fun alertsTurnedOn() {
     activeCount.value.takeIf { it > 0 }?.let(notifications::updateProgress)

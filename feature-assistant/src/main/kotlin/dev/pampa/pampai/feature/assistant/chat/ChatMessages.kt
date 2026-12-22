@@ -196,15 +196,22 @@ internal fun LazyItemScope.EmptyGreeting(
 internal fun UserBubble(
   message: Message,
   onEdit: () -> Unit,
+  modifier: Modifier = Modifier,
   onOpenAttachment: (Attachment) -> Unit = {},
   showEdit: Boolean = true,
   /** Falso mentre Aria lavora su questa conversazione: frecce e modifica aspettano. */
   versionsEnabled: Boolean = true,
   onVersion: (Long) -> Unit = {},
+  /** Una domanda lunga aperta o chiusa da chi la mostra; null: ci pensa la bolla. */
+  expanded: Boolean? = null,
+  onExpandedChange: ((Boolean) -> Unit)? = null,
 ) {
   val context = androidx.compose.ui.platform.LocalContext.current
   FluidUserBubble(
     text = message.text,
+    modifier = modifier,
+    expanded = expanded,
+    onExpandedChange = onExpandedChange,
     actions = listOf(
       FluidMessageAction("Copia", Icons.Rounded.ContentCopy) { copy(context, message.text) },
       FluidMessageAction("Modifica e rinvia", Icons.Rounded.Edit, onEdit),

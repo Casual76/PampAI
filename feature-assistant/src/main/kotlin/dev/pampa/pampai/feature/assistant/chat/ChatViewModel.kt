@@ -1900,6 +1900,7 @@ class ChatViewModel @Inject constructor(
 
   fun newConversation() {
     branchReturn.value = null
+    searchedFlow.value = null
     retryClock.cancel()
     silenceReading("altra")
     cancelShare()
@@ -1929,6 +1930,20 @@ class ChatViewModel @Inject constructor(
     refreshToday(locked = false, temporary = true)
   }
 
+  /** Dove portare la pagina, aperta da un risultato della ricerca: la chat lo usa una volta ([ChatSearchArrival]). */
+  private val searchedFlow = MutableStateFlow<SearchDestination?>(null)
+  internal val searched: StateFlow<SearchDestination?> = searchedFlow
+
+  /** Un risultato della ricerca: si apre la sua chat, e la pagina va al messaggio. */
+  internal fun open(destination: SearchDestination) {
+    open(destination.conversationId)
+    if (destination.found != null || destination.notice != null) searchedFlow.value = destination
+  }
+
+  internal fun searchArrived(destination: SearchDestination) {
+    searchedFlow.compareAndSet(destination, null)
+  }
+
   fun open(conversationId: Long) {
     val target = if (conversationId < 0) runtime.resolveChat(conversationId) ?: return else conversationId
     openConversation(target, keep = null)
@@ -1941,6 +1956,7 @@ class ChatViewModel @Inject constructor(
   private fun openConversation(conversationId: Long, keep: Long?) {
     // Giro 3 (N-E) · Ogni apertura toglie il ritorno alla copia; [openForkOrigin] lo rimette dopo.
     branchReturn.value = null
+    searchedFlow.value = null
     clearToday()
     val switching = conversationId != runtime.liveTrack.value.pageKey
     if (switching) {
