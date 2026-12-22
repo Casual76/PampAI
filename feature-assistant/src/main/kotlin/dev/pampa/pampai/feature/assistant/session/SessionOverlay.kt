@@ -37,10 +37,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Close
 import dev.antigravity.fluidengine.aiui.chat.FluidGlassRoundButton
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -50,6 +48,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -94,7 +93,6 @@ import dev.antigravity.fluidengine.imelink.rememberFluidImeLink
 import dev.antigravity.fluidengine.imelink.rememberFluidVoiceLink
 import dev.antigravity.fluidengine.ui.fluid.fluidReadingWidth
 import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
-import dev.antigravity.fluidengine.ui.fluid.FluidChip
 import dev.antigravity.fluidengine.ui.fluid.FluidLiveDictationText
 import dev.antigravity.fluidengine.ui.fluid.FluidMotion
 import dev.antigravity.fluidengine.ui.fluid.FluidRadius
@@ -112,6 +110,7 @@ import dev.antigravity.fluidengine.ui.fluid.rememberGlassBackdrop
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
 import dev.pampa.pampai.core.assistant.prompt.AriaChips
 import dev.pampa.pampai.feature.assistant.chat.AriaSessionMark
+import dev.pampa.pampai.feature.assistant.chat.AttachmentTile
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.combine
 
@@ -471,7 +470,7 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
               !locked && exchange == null && !state.isBusy && draft.isBlank() && attachments.isEmpty() && suggestions.isNotEmpty() ->
                 SessionSuggestionsRow(suggestions, onAsk = { prompt -> controller.ask(prompt) }, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
             }
-            if (attachments.isNotEmpty()) AttachmentChips(attachments, backdrop, controller::removeAttachment)
+            if (attachments.isNotEmpty()) SessionAttachments(attachments, controller::removeAttachment)
             Box(Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
               SessionBar(preparingVoice = controller.preparingVoice.collectAsStateWithLifecycle().value, text = draft,
                 currentText = { controller.draft.value }, onTextChange = { controller.draft.value = it }, stamp = shownStamp,
@@ -560,30 +559,17 @@ private fun SessionHeader(
 }
 
 /**
- * Gli allegati in attesa, sopra la barra. Il vetro anche qui: senza, i chip stanno su un pezzo
- * qualunque dell'app sotto e "schermo-ritaglio.jpg" si legge sopra il testo di un'altra app.
+ * Gli allegati in attesa, sopra la barra: gli stessi riquadri della chat ([AttachmentTile]). Si tolgono solo dalla X, che ha il
+ * suo bersaglio di 48 dp e il suo nome per TalkBack; sporge sopra il riquadro, da qui il margine in alto.
  */
 @Composable
-private fun AttachmentChips(
-  attachments: List<PendingAttachment>,
-  backdrop: GlassBackdropState,
-  onRemove: (Int) -> Unit,
-) {
+private fun SessionAttachments(attachments: List<PendingAttachment>, onRemove: (Int) -> Unit) {
   Row(
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
-    modifier = Modifier
-      .padding(bottom = 8.dp)
-      .horizontalScroll(rememberScrollState())
-      .glassSurface(state = backdrop, tint = GlassDefaults.floatingTint(), shape = ContinuousCornerShape(FluidRadius.Control), role = GlassRole.Floating)
-      .padding(horizontal = 8.dp, vertical = 6.dp),
+    horizontalArrangement = Arrangement.spacedBy(6.dp),
+    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, top = 16.dp),
   ) {
     attachments.forEachIndexed { index, attachment ->
-      FluidChip(
-        label = attachment.name.take(24),
-        selected = false,
-        onClick = { onRemove(index) },
-        leading = { Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp)) },
-      )
+      key(attachment) { AttachmentTile(attachment, onRemove = { onRemove(index) }, onOpen = null) }
     }
   }
 }
