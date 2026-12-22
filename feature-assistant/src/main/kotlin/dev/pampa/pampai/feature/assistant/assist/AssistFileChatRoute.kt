@@ -226,7 +226,8 @@ internal fun AssistFileChatScreen(
     toolbar = {
       // La chat si apre in fondo, lontano dagli avvisi in cima: che non e' fidata lo dice anche la barra, e il tocco ci porta.
       if (state.untrusted) button("non-fidata", FluidIcons.Warning, UNTRUSTED_CHAT, onClick = {
-        scope.launch { if (reducedMotion) scroll.list.scrollToItem(0) else scroll.list.animateScrollToItem(0) }
+        // Il salto si chiede al seguito: a uno fatto alle sue spalle la chat risponde tornando in fondo.
+        if (reducedMotion) scroll.requestReadingPosition(0) else scope.launch { scroll.list.animateScrollToItem(0) }
       })
       button("elimina-chat", FluidIcons.Delete, DELETE_CHAT, onClick = { confirmDelete = true })
     },
