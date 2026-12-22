@@ -545,6 +545,8 @@ class AssistantEngine @Inject constructor(
       conversations.delete(id)
     }
 
+    override fun unsentQuestions(): Int = runtime.unsentInSavedChats
+
     override suspend fun deleteAll() {
       runtime.selectConversation(null)
       runtime.selectSessionConversation(null)

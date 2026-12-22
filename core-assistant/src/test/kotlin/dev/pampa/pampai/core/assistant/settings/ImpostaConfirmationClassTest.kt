@@ -162,6 +162,17 @@ class ImpostaConfirmationClassTest {
     applied = { assertEquals(1, cleanup.deletedAll) },
   )
 
+  /** Con la cronologia se ne vanno anche le domande non inviate: il foglio di Aria le conta. */
+  @Test fun deleteHistoryNamesTheUnsentQuestions() = runBlocking {
+    val lost = mapOf(0 to "", 1 to "Se ne va anche 1 domanda in coda o non inviata. ", 3 to "Se ne vanno anche 3 domande in coda o non inviate. ")
+    for ((count, words) in lost) SettingWorld(denied.first()).use { w ->
+      w.cleanup.unsent = count
+      val chat = w.chat()
+      assertTrue(w.impose(w.ctx(conversationId = chat, messageId = w.answer(chat)), "cancella_cronologia").notConfirmed())
+      assertEquals("${words}Non si potrà annullare.", w.asked.single().second)
+    }
+  }
+
   @Test fun forgetMemoriesNeedsTap() = classB(
     case = { impose(it, "cancella_ricordi") },
     unchanged = { assertEquals(0, ports.forgotAll) },

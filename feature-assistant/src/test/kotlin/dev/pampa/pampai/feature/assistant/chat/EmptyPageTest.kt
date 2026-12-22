@@ -1391,6 +1391,22 @@ class EmptyPageTest {
     io.mockk.coVerify(exactly = 1) { f.conversations.deleteAll() }
   }
 
+  /** Il foglio dice anche le domande in coda o non inviate, e segue il conto se intanto cambia. */
+  @Test fun deleteAllNamesTheUnsentQuestions() {
+    val f = fixture()
+    f.track.value = f.track.value.copy(outsideRoom = 2)
+    showHistory(HistoryViewModel(f.conversations, f.runtime, f.engine))
+    rule.onNodeWithContentDescription("Menu di Aria").performClick()
+    rule.waitForIdle()
+    rule.onNodeWithText("Elimina tutte le conversazioni").performClick()
+    rule.waitForIdle()
+    rule.onNodeWithText("Tutte le 2 conversazioni, con messaggi e allegati. Se ne vanno anche 2 domande in coda o non inviate. Non si può annullare.").assertExists()
+    f.track.value = f.track.value.copy(outsideRoom = 1)
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    rule.waitForIdle()
+    rule.onNodeWithText("Se ne va anche 1 domanda in coda o non inviata.", substring = true).assertExists()
+  }
+
   /** Una chat trovata cercando si elimina da lì, anche se non è in elenco. */
   @Test fun aFoundChatCanBeDeleted() {
     val f = fixture()

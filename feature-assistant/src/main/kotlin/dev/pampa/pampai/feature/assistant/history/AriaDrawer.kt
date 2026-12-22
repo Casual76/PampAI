@@ -81,6 +81,7 @@ import dev.pampa.pampai.core.assistant.db.Conversation
 import dev.pampa.pampai.core.assistant.db.SearchHit
 import dev.pampa.pampai.feature.assistant.chat.SearchDestination
 import dev.pampa.pampai.core.assistant.runtime.NewChat
+import dev.pampa.pampai.core.assistant.runtime.unsentLoss
 import java.text.DateFormat
 import java.time.Instant
 import java.time.LocalDate
@@ -165,6 +166,7 @@ internal fun AriaHistoryContent(
   val query: String = if (viewModel != null) viewModel.query.collectAsStateWithLifecycle().value else ""
   val search: HistorySearch = if (viewModel != null) viewModel.results.collectAsStateWithLifecycle().value else HistorySearch()
   val unlisted = if (viewModel != null && !locked) viewModel.unlisted.collectAsStateWithLifecycle().value else emptyList()
+  val unsent: Int = if (viewModel != null) viewModel.unsent.collectAsStateWithLifecycle().value else 0
   val results = remember(search, items, unlisted) { search.forExistingChats(items, unlisted) }
   var renaming by remember { mutableStateOf<Conversation?>(null) }
   // Titolo, testo e azione della conferma.
@@ -262,7 +264,7 @@ internal fun AriaHistoryContent(
     FluidAlert(
       onDismissRequest = { deletingAll = false },
       title = "Eliminare tutto?",
-      message = deleteAllMessage(items.size, unlisted.size),
+      message = deleteAllMessage(items.size, unlisted.size, unsent),
       actions = listOf(
         FluidAlertAction("Annulla", { deletingAll = false }),
         FluidAlertAction("Elimina tutto", {
@@ -289,10 +291,11 @@ private const val HistoryTileTextDp = 124f
 
 /**
  * La domanda di «Elimina tutte le conversazioni». [listed] sono quelle in elenco, [commands] quelle di soli comandi rapidi, che
- * in elenco non ci sono ma se ne vanno anche loro.
+ * in elenco non ci sono ma se ne vanno anche loro, [unsent] le domande in coda o non inviate di qualunque chat.
  */
-internal fun deleteAllMessage(listed: Int, commands: Int = 0): String {
+internal fun deleteAllMessage(listed: Int, commands: Int = 0, unsent: Int = 0): String {
   val all = listed + commands
+  if (all == 0 && unsent > 0) return unsentLoss(unsent, alone = true) + "Non si può annullare."
   val which = when {
     all == 1 && commands == 1 -> "L'unica conversazione che hai, di soli comandi rapidi e quindi fuori dall'elenco"
     all == 1 -> "L'unica conversazione che hai"
@@ -301,7 +304,7 @@ internal fun deleteAllMessage(listed: Int, commands: Int = 0): String {
     commands == 1 -> "Tutte le $all conversazioni, compresa 1 di soli comandi rapidi che non è in elenco"
     else -> "Tutte le $all conversazioni, comprese $commands di soli comandi rapidi che non sono in elenco"
   }
-  return "$which, con messaggi e allegati. Non si può annullare."
+  return "$which, con messaggi e allegati. ${unsentLoss(unsent)}Non si può annullare."
 }
 
 /** Cosa si puo' fare con una riga: aprirla, le voci del suo menu, un passaggio trovato, «elimina tutte». */

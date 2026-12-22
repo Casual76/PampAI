@@ -157,6 +157,42 @@ class TakenBackTest {
   @Test fun crossThenDeleteChat() = crossThenDelete(false)
   @Test fun crossThenDeleteAll() = crossThenDelete(true)
 
+  @Test fun review5DeleteAllWithUnsent() = withRuntime { runtime, repo, _ ->
+    val saved = savedChat(repo)
+    runtime.selectConversation(null)
+    runtime.submit(AssistantRequest(null, "La domanda da riprovare", AskMode.TEXT))
+    fail(runtime)
+    val rows = repo.chatRows(runtime).first()
+    val shown = dev.pampa.pampai.feature.assistant.history.deleteAllMessage(rows.saved.size, repo.observeUtilityChatIds().first().size, runtime.liveTrack.value.outsideRoom)
+    assertEquals(1, rows.saved.size)
+    assertEquals("La domanda da riprovare", rows.pending.single().title)
+    assertEquals(1, unsent(runtime).size)
+    val history = HistoryViewModel(repo, runtime, vmOn(runtime, repo, null).engine)
+    val job = history.deleteAll()
+    kotlinx.coroutines.withTimeout(10_000) { while (!job.isCompleted) { idle(); kotlinx.coroutines.delay(2) } }
+    assertEquals(null, repo.conversation(saved))
+    assertTrue("foglio=$shown prima=${rows.pending.map { it.title }} dopo=${unsent(runtime).size}",
+      unsent(runtime).size == 1 || "non inviat" in shown)
+  }
+
+  @Test fun review5DeleteOnlyTheHit() = withRuntime { runtime, repo, _ ->
+    val other = savedChat(repo)
+    val ids = (1..3).map { n ->
+      val id = repo.createConversation("Timer", n.toLong())
+      val turn = repo.startTurn(id, Anchor.Continue, "Timer di 5 minuti per le uova", AskMode.TEXT, emptyList(), 100L + n)
+      repo.complete(turn.assistantId, "Fatto", emptyList())
+      repo.addFailedRun(id, turn.assistantId, 3, 4, "local", null, quick = true)
+      id
+    }
+    val hit = repo.search("uova").first { it.conversationId == ids[1] }
+    val history = HistoryViewModel(repo, runtime, vmOn(runtime, repo, null).engine)
+    val job = history.delete(hit.conversationId)
+    kotlinx.coroutines.withTimeout(10_000) { while (!job.isCompleted) { idle(); kotlinx.coroutines.delay(2) } }
+    assertEquals(null, repo.conversation(ids[1]))
+    assertEquals(listOf(other), repo.observeConversations().first().map { it.id })
+    assertEquals(setOf(ids[0], ids[2]), repo.search("uova").map { it.conversationId }.toSet())
+  }
+
   /** Una chat di soli comandi rapidi non è nel cassetto, ma cercandola si trova e si apre. Cancellata, non si apre una pagina vuota. */
   @Test fun searchOpensACommandChat() = withRuntime { runtime, repo, _ ->
     val id = repo.createConversation("Timer", 1)
