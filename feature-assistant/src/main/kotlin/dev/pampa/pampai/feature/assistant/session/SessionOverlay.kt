@@ -112,6 +112,7 @@ import dev.pampa.pampai.core.assistant.prompt.AriaChips
 import dev.pampa.pampai.feature.assistant.chat.AriaSessionMark
 import dev.pampa.pampai.feature.assistant.chat.AttachmentTile
 import dev.pampa.pampai.feature.assistant.chat.FIELD_VERTICAL_PADDING
+import dev.pampa.pampai.feature.assistant.chat.ScreenAwake
 import dev.pampa.pampai.feature.assistant.chat.fieldLinesBelowVeil
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.combine
@@ -253,6 +254,7 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
   }
   LaunchedEffect(bridge, voiceLink) { controller.dictationOutcome.collect { bridge.consumeOutcome() } }
   val listening = state is AssistantState.Listening
+  ScreenAwake(listening = listening, speaking = speaking, signs = { controller.voiceSigns })
   // Il livello alla tastiera solo in ascolto: il modulo lo limita a 20 al secondo.
   LaunchedEffect(listening, voiceLink) { if (listening) controller.micLevel.collect { bridge.level(it.level) } }
 

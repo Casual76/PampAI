@@ -213,6 +213,7 @@ fun ChatRoute(
     typing = typingHaptics,
     speaking = { currentSpeaking },
   )
+  ScreenAwake(listening = state.live is AssistantState.Listening, speaking = speaking, signs = { viewModel.voiceSigns })
   // Giro 2 (Sonnet 5): TalkBack dice «Risposta pronta.» e la frase di un errore, una volta.
   ChatAnnouncer(viewModel.announcements)
 

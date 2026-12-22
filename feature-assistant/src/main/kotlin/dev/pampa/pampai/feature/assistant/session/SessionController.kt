@@ -128,6 +128,8 @@ class SessionController(
   val partial = runtime.partialTranscript
   val pendingConfirmation = runtime.sessionConfirmation
   val speaking = runtime.speaking
+  /** I segni della voce che legge, per lo schermo acceso. */
+  internal val voiceSigns get() = runtime.voiceSigns
   val screenState = screen.state
 
   val messages: StateFlow<List<Message>> = conversationId

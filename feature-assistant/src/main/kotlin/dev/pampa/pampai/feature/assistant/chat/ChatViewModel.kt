@@ -1529,6 +1529,9 @@ class ChatViewModel @Inject constructor(
 
   fun cancelVoice() { voicePreparation.cancel(); runtime.cancelListening(Surface.APP) }
 
+  /** I segni della voce che legge, per lo schermo acceso ([ScreenAwake]). */
+  internal val voiceSigns get() = runtime.voiceSigns
+
   /** «Zitta» nel campo: la voce si ferma, anche quella di «Leggi ad alta voce». */
   fun stopSpeaking() {
     runtime.stopSpeaking()
