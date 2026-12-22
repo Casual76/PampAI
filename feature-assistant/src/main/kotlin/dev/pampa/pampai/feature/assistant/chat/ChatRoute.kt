@@ -145,7 +145,7 @@ fun ChatRoute(
   viewModel: ChatViewModel = hiltViewModel(),
 ) {
   val state by viewModel.state.collectAsStateWithLifecycle()
-  val draft by viewModel.draft.collectAsStateWithLifecycle()
+  val shared by viewModel.shared.collectAsStateWithLifecycle()
   val handoffDraft by viewModel.handoffDraft.collectAsStateWithLifecycle()
   val speaking by viewModel.speaking.collectAsStateWithLifecycle()
   val plugins by viewModel.plugins.collectAsStateWithLifecycle()
@@ -192,14 +192,6 @@ fun ChatRoute(
     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.onChatVisible() }
   }
   androidx.compose.runtime.SideEffect { viewModel.field = composer }
-  // Un testo da fuori ("Condividi con Aria") si aggiunge al campo. Si prende una volta sola, e solo se è ancora lui: intanto può
-  // esserne arrivato un altro, o la chat può essere cambiata e questo campo sta per sparire.
-  LaunchedEffect(draft, composer) {
-    val incoming = draft ?: return@LaunchedEffect
-    if (composerEpoch == viewModel.composerEpoch.value && viewModel.draft.compareAndSet(incoming, null)) {
-      composer.fill(incoming, viewModel.currentDraftSource())
-    }
-  }
   // R11: se la bozza e' stata ripristinata da ComposerState.Saver dopo morte del processo, riallinea il ViewModel.
   LaunchedEffect(composer.source) {
     if (composer.source == ComposerState.SOURCE_SHARE && composer.text.isNotBlank()) viewModel.markNextShare()
@@ -221,6 +213,7 @@ fun ChatRoute(
     typing = typingHaptics,
     speaking = { currentSpeaking },
   )
+  ScreenAwake(listening = state.live is AssistantState.Listening, speaking = speaking, signs = { viewModel.voiceSigns })
   // Giro 2 (Sonnet 5): TalkBack dice «Risposta pronta.» e la frase di un errore, una volta.
   ChatAnnouncer(viewModel.announcements)
 
@@ -236,6 +229,8 @@ fun ChatRoute(
     LaunchedEffect(scroll) { scroll.positioned = true }
   } else ChatFollow(scroll)
   val turns = remember(state.messages) { chatTurns(state.messages) }
+  // Da un risultato della ricerca la chat si apre sul messaggio trovato, che si illumina per un attimo.
+  val spotlight = rememberChatSpotlight(scrollKey)
   val lastTurnAnswerId = remember(turns) { turns.lastOrNull()?.answer?.id }
   val hasTurns = turns.isNotEmpty() || state.live != null
   val followLog by rememberUpdatedState(LocalChatFollowLog.current)
@@ -317,9 +312,25 @@ fun ChatRoute(
   // Un menu, un foglio o il cassetto aperti sopra registrano il loro Indietro dopo, e passano prima.
   dev.antigravity.fluidengine.ui.fluid.FluidBackHandler(enabled = state.returnsToBranch) { viewModel.backToBranch() }
 
+  val searched by viewModel.searched.collectAsStateWithLifecycle()
+  val banner = remoteBanner(remote)
   // Giro 3 (N-T3) · Dove comincia il campo (in coordinate della radice): la riga delle azioni che si apre sotto di lui fa
   // scorrere la pagina fino a stare sopra (ChatReveal, letta dalle risposte).
   val composerTop = remember { androidx.compose.runtime.mutableFloatStateOf(Float.POSITIVE_INFINITY) }
+  val veilBottom = with(LocalDensity.current) { FluidScreenDefaults.topOverlayInset().toPx() }
+  ChatSearchArrival(
+    destination = searched,
+    conversationId = state.conversation?.id,
+    scroll = scroll,
+    spotlight = spotlight,
+    turns = turns,
+    itemsBefore = if (banner == null) 0 else 1,
+    answering = state.anyBusy,
+    top = { veilBottom },
+    bottom = { composerTop.floatValue },
+    onArrived = { searched?.let(viewModel::searchArrived) },
+    onNotice = { viewModel.notices.tryEmit(it) },
+  )
   // F12.pampai.6c (C10, il campo) · La domanda che passa dal campo alla bolla con un movimento solo.
   val rise = remember { FieldRise() }
   LaunchedEffect(scrollKey) { rise.disarm() }
@@ -481,10 +492,7 @@ fun ChatRoute(
         val edit = composer.editing
         val target = edit?.resolve(viewModel.state.value.messages)
         val source = composer.source.takeIf { composer.text.isNotBlank() }
-        // C10 · La bolla di questa domanda (o quella in coda, con Aria al lavoro) salira' dal campo.
-        val now = viewModel.state.value
-        rise.arm(now.messages.filter { it.role == MessageRole.USER }.mapTo(HashSet()) { it.id }, if (now.anyBusy) now.queued.size else null)
-        val accepted = try {
+        rise.sending(viewModel.state.value) {
           when {
             edit == null -> {
               val key = turnKey(viewModel.state.value.messages.lastOrNull()?.id)
@@ -499,13 +507,14 @@ fun ChatRoute(
               false
             }
           }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-          rise.disarm()
-          throw e
         }
-        if (!accepted) rise.disarm()
-        accepted
       },
+      onAsk = { ask ->
+        val now = viewModel.state.value
+        val key = turnKey(now.messages.lastOrNull()?.id)
+        rise.sending(now) { viewModel.askShared(ask, onStarted = { currentRevealTurn(key) }) }
+      },
+      onRemoveShared = viewModel::removeShared,
       onStop = viewModel::cancel,
       onVoice = { viewModel.startVoice(hasComposerText = composer.text.isNotBlank()) },
       onMicDenied = viewModel::microphoneDenied,
@@ -551,6 +560,7 @@ fun ChatRoute(
     temporary = state.temporary,
     webSearch = webSearch,
     actionsHintSeen = actionsHintSeen,
+    shared = shared,
   )
   // Col pannello aperto la pagina finisce sopra di lui, che ne consuma gli inset in fondo (la barra di sistema compresa):
   // il composer e la pillola ↓ (`navigationBarsPadding`, `imePadding`) gia' lo sanno, il margine della lista no
@@ -623,6 +633,7 @@ fun ChatRoute(
         topVeilWithIme = FluidTopVeilWithIme.controlRowWhenTight(ChatTopVeilMinRoom),
         modifier = Modifier
           .drawWithContent { if (scroll.positioned) drawContent() }
+          .drawWithContent { if (!spotlight.aiming) drawContent() }
           .testTag(CHAT_PAGE_TAG),
         toolbar = {
           button("menu", FluidIcons.ArrowBackIosNew, "Conversazioni", onClick = onOpenMenu, placement = FluidToolbarPlacement.Navigation)
@@ -697,7 +708,7 @@ fun ChatRoute(
           }
         },
       ) {
-        remoteBanner(remote)?.let { banner ->
+        banner?.let { banner ->
           item(key = "remoto") {
             ChatBanner(banner.title, banner.message, banner.urgent, action = if (banner.update) "Cerca l'aggiornamento" else null, onAction = onOpenUpdate)
           }
@@ -724,6 +735,9 @@ fun ChatRoute(
                 Box(Modifier.fieldRise(flight)) {
                 UserBubble(
                   shown,
+                  modifier = Modifier.spotlight(spotlight, shown.id, lineOnly = true),
+                  expanded = spotlight.questionOpen(shown.id),
+                  onExpandedChange = { spotlight.onQuestionOpen(shown.id, it) },
                   showEdit = shown.id == lastUserId && shown.version != null,
                   onEdit = { composer.startEditing(shown) },
                   onOpenAttachment = { attachment ->
@@ -754,6 +768,7 @@ fun ChatRoute(
                   live = liveFor(shown, state.live, liveId),
                   pending = state.pending,
                   actions = answerActions,
+                  modifier = Modifier.spotlight(spotlight, shown.id),
                   expandedAnswer = expandedAnswer,
                   autoRetry = countdown,
                   limited = limitedState.value[shown.parentId].orEmpty(),
@@ -856,6 +871,19 @@ internal fun modelChipWidth(named: Boolean, fontScale: Float, screenWidthDp: Int
 /** Il tag della pagina della chat (la FluidScreen). */
 internal const val CHAT_PAGE_TAG = "chat-page"
 
+/** C10 · Un invio dal campo: la bolla di questa domanda (o quella in coda, con Aria al lavoro) salira' dal campo. */
+private suspend fun FieldRise.sending(now: ChatUiState, send: suspend () -> Boolean): Boolean {
+  arm(now.messages.filter { it.role == MessageRole.USER }.mapTo(HashSet()) { it.id }, if (now.anyBusy) now.queued.size else null)
+  val accepted = try {
+    send()
+  } catch (e: kotlinx.coroutines.CancellationException) {
+    disarm()
+    throw e
+  }
+  if (!accepted) disarm()
+  return accepted
+}
+
 /** Lambda costante per gli item non ultimi, cosi' non si ricompongono quando cambia la bozza del composer. */
 private val AlwaysFalse: () -> Boolean = { false }
 
@@ -923,8 +951,11 @@ internal fun androidx.compose.foundation.lazy.LazyItemScope.ChatEmptyPage(
     (history.saved.isNotEmpty() || history.pending.isNotEmpty())
   val showToday = activeChatId == null && state.conversation == null && !state.temporary && !locked && today.tiles.isNotEmpty()
   val resume = resumeTarget(lastChat, state.conversation?.id, state.temporary).takeUnless { locked }
+  // Un testo di un'altra app ha già i suoi tasti sopra il campo: gli altri suggerimenti aspettano.
+  val shared by viewModel.shared.collectAsStateWithLifecycle()
   EmptyGreeting(
     domains = domains,
+    showSuggestions = shared == null,
     hasLastChat = resume != null,
     hasRecent = showRecent || showToday,
     onResumeLast = { resume?.let(viewModel::open) },

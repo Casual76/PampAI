@@ -66,6 +66,20 @@ class ComposerUnderVeilTest {
     assertEquals("la bozza resta tutta, e scorre dentro il campo", long, draft.text)
   }
 
+  /** In verticale c'è posto: il campo supera quattro righe, e metà dello spazio resta alla conversazione. */
+  @Config(qualifiers = "w400dp-h860dp-xxhdpi")
+  @Test fun longDraftGrowsAndLeavesHalfThePage() {
+    val long = (1..20).joinToString("\n") { "Riga $it della domanda lunga" }
+    draft.text = long
+    show(keyboardDp = 300)
+    val field = rule.onNode(hasSetTextAction(), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    val height = dp(field.height)
+    assertTrue("il campo è alto $height dp, più di quattro righe", height > 5 * 24)
+    val half = veil.value + (dp(field.bottom) - veil.value) / 2
+    assertTrue("comincia a ${dp(field.top)} dp, dopo la metà ($half dp)", dp(field.top) >= half - 1f)
+    assertEquals("la bozza resta tutta", long, draft.text)
+  }
+
   /**
    * Punto 2 · Si corregge una domanda lunga: la pillola «Modifico il messaggio», l'unico modo di annullare la modifica, sta
    * sopra il campo. Pillola e campo stanno tutti e due fuori dal velo (il campo perde righe, la pillola no), e la pillola si

@@ -322,6 +322,26 @@ class ChatViewModel @Inject constructor(
 
   internal fun currentDraftSource(): String = draftSource
 
+  /** Il testo di un'altra app che aspetta sopra il campo. Solo in memoria: nello stato salvato non ci va mai. */
+  private val sharedText = MutableStateFlow<SharedText?>(null)
+  internal val shared: StateFlow<SharedText?> = sharedText
+
+  /** Un testo condiviso o selezionato in un'altra app: aspetta, e parte solo con un tocco della persona. */
+  internal fun quoteShared(text: String) {
+    sharedText.value = SharedText.of(text)
+  }
+
+  internal fun removeShared() {
+    sharedText.value = null
+  }
+
+  /** «Riassumi», «Traduci» o «Spiega» sul testo in attesa. Una chiamata sola: la lingua si riconosce qui. */
+  internal suspend fun askShared(ask: SharedAsk, onStarted: () -> Unit = {}): Boolean {
+    val waiting = sharedText.value ?: return false
+    val question = withContext(Dispatchers.Default) { ask.question(waiting.text) }
+    return sharedText.value === waiting && send(question, onStarted = onStarted)
+  }
+
   /** I plugin fra cui scegliere: le categorie del catalogo, app collegate e aree del telefono. */
   val plugins: StateFlow<List<PluginOption>> = registryHolder.catalog
     // F12.pampai.2a: le altre app collegate sono differite (fuori da `categories`), ma restano plugin sceglibili.
@@ -1303,11 +1323,14 @@ class ChatViewModel @Inject constructor(
     runtime.modelSelection.loaded.first { it }
     if (epoch != textPreparationGeneration || runtime.activeConversationId.value != sendTarget) return false
     if (!stillInTray(attachments)) return false
-    if (text.isBlank() && attachments.isEmpty()) return false
+    // Il testo di un'altra app parte con la domanda della persona, come citazione. Un suggerimento parla d'altro.
+    val quoted = if (suggestion) null else sharedText.value
+    if (text.isBlank() && attachments.isEmpty() && quoted == null) return false
     if (state.value.blockedByConsent) {
       notices.tryEmit("Aria è spenta: accendila nelle impostazioni.")
       return false
     }
+    val question = quoted?.under(text) ?: text
     val capturedConversation = runtime.activeConversationId.value
     val capturedPlugin = plugin.value
     val capturedTemporary = temporaryNext.value
@@ -1315,20 +1338,21 @@ class ChatViewModel @Inject constructor(
     val capturedDeep = deepNext.value && staying.none { it.request.deep }
     val capturedWebSearch = webSearchNext.value && staying.none { it.request.forceWebSearch }
     // R11: se il composer conserva ancora una bozza condivisa (es. voce avviata e annullata), la provenienza resta `share`.
-    val capturedSource = if (sourceOverride == SOURCE_SHARE || draftSource == SOURCE_SHARE) SOURCE_SHARE else SOURCE_APP
+    val capturedSource = if (quoted != null || sourceOverride == SOURCE_SHARE || draftSource == SOURCE_SHARE) SOURCE_SHARE else SOURCE_APP
     val policy = selectedPolicy(capturedConversation)
     val request = AssistantRequest(
-      capturedConversation, text, AskMode.TEXT, attachments, Surface.APP,
+      capturedConversation, question, AskMode.TEXT, attachments, Surface.APP,
       plugin = capturedPlugin, deep = capturedDeep, temporary = capturedTemporary, modelPolicy = policy,
       source = capturedSource, shareConfirmed = false, forceWebSearch = capturedWebSearch,
     )
     try { if (!SendAdmission(engine::preflight).admit(request) {
         epoch == textPreparationGeneration && capturedConversation == runtime.activeConversationId.value &&
-          stillInTray(attachments) && !state.value.blockedByConsent
+          stillInTray(attachments) && !state.value.blockedByConsent && (quoted == null || sharedText.value === quoted)
       }) return false }
     catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: Exception) { notices.emit(e.message ?: "Impossibile leggere le immagini; bozza conservata."); return false }
     if (!submitPrepared(request, epoch, sending, onStarted)) return false
+    if (quoted != null) sharedText.value = null
     emitHaptic(FluidHapticEvent.Confirm)
     // § 4.2 · Una domanda nuova ferma «Leggi». Il runtime ferma la risposta a voce della stessa chat.
     silenceReading("domanda")
@@ -1491,7 +1515,7 @@ class ChatViewModel @Inject constructor(
     val policy = selectedPolicy(id)
     val epoch = composerEpoch.value
     // C11: la voce parla sopra una bozza condivisa (e i suoi allegati): la domanda a voce porta la stessa provenienza.
-    val source = draftSource
+    val source = if (sharedText.value != null) SOURCE_SHARE else draftSource
     fun stillOwned() = epoch == composerEpoch.value && id == runtime.activeConversationId.value &&
       !runtime.isBusy && stillInTray(attached) && !state.value.blockedByConsent
     var admitted = false
@@ -1511,6 +1535,9 @@ class ChatViewModel @Inject constructor(
   fun stopVoice() = runtime.stopListening()
 
   fun cancelVoice() { voicePreparation.cancel(); runtime.cancelListening(Surface.APP) }
+
+  /** I segni della voce che legge, per lo schermo acceso ([ScreenAwake]). */
+  internal val voiceSigns get() = runtime.voiceSigns
 
   /** «Zitta» nel campo: la voce si ferma, anche quella di «Leggi ad alta voce». */
   fun stopSpeaking() {
@@ -1869,7 +1896,7 @@ class ChatViewModel @Inject constructor(
     composerEpoch.value++
     savedStateHandle[KEY_COMPOSER_EPOCH] = composerEpoch.value
     pendingAttachments.value = emptyList()
-    draft.value = null
+    sharedText.value = null
     handoffDraft.value = null
     handoffPolicy = null
     draftSource = SOURCE_APP
@@ -1883,6 +1910,7 @@ class ChatViewModel @Inject constructor(
 
   fun newConversation() {
     branchReturn.value = null
+    searchedFlow.value = null
     retryClock.cancel()
     silenceReading("altra")
     cancelShare()
@@ -1912,6 +1940,20 @@ class ChatViewModel @Inject constructor(
     refreshToday(locked = false, temporary = true)
   }
 
+  /** Dove portare la pagina, aperta da un risultato della ricerca: la chat lo usa una volta ([ChatSearchArrival]). */
+  private val searchedFlow = MutableStateFlow<SearchDestination?>(null)
+  internal val searched: StateFlow<SearchDestination?> = searchedFlow
+
+  /** Un risultato della ricerca: si apre la sua chat, e la pagina va al messaggio. */
+  internal fun open(destination: SearchDestination) {
+    open(destination.conversationId)
+    if (destination.found != null || destination.notice != null) searchedFlow.value = destination
+  }
+
+  internal fun searchArrived(destination: SearchDestination) {
+    searchedFlow.compareAndSet(destination, null)
+  }
+
   fun open(conversationId: Long) {
     val target = if (conversationId < 0) runtime.resolveChat(conversationId) ?: return else conversationId
     openConversation(target, keep = null)
@@ -1924,6 +1966,7 @@ class ChatViewModel @Inject constructor(
   private fun openConversation(conversationId: Long, keep: Long?) {
     // Giro 3 (N-E) · Ogni apertura toglie il ritorno alla copia; [openForkOrigin] lo rimette dopo.
     branchReturn.value = null
+    searchedFlow.value = null
     clearToday()
     val switching = conversationId != runtime.liveTrack.value.pageKey
     if (switching) {
@@ -2092,12 +2135,6 @@ class ChatViewModel @Inject constructor(
     val last = conversations.latest()
     if (last != null) open(last.id) else newConversation()
   }
-
-  /**
-   * Un testo che deve finire nel campo: "Condividi con Aria". Lo
-   * consuma la chat, che lo aggiunge a quello che c'e' gia' scritto invece di sostituirlo.
-   */
-  val draft = MutableStateFlow<String?>(null)
 
   /**
    * Modifica e rinvia: una versione nuova della domanda, sorella di quella di prima, con un ramo

@@ -79,6 +79,7 @@ import dev.antigravity.fluidengine.ui.fluid.rememberFluidContextMenu
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidDrawerState
 import dev.pampa.pampai.core.assistant.db.Conversation
 import dev.pampa.pampai.core.assistant.db.SearchHit
+import dev.pampa.pampai.feature.assistant.chat.SearchDestination
 import dev.pampa.pampai.core.assistant.runtime.NewChat
 import java.text.DateFormat
 import java.time.Instant
@@ -100,7 +101,7 @@ import java.util.Date
  * «Impostazioni». Ogni scelta chiude il cassetto.
  */
 @Composable
-fun AriaDrawer(
+internal fun AriaDrawer(
   state: FluidDrawerState,
   backdrop: GlassBackdropState?,
   onOpenSettings: () -> Unit,
@@ -118,6 +119,8 @@ fun AriaDrawer(
   onOpenReminders: (() -> Unit)? = null,
   onOpenFromApps: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
+  /** Un risultato della ricerca: la chat si apre sul messaggio trovato. */
+  onOpenHit: (SearchDestination) -> Unit,
   /**
    * Vero quando la home c'e' (e quindi il tasto che lo apre): solo allora si prende la cronologia (Room, il runtime),
    * come quando il cassetto stava nella home. Il cassetto resta composto comunque, chiuso.
@@ -130,7 +133,7 @@ fun AriaDrawer(
   val viewModel: HistoryViewModel? = if (enabled || onScreen) hiltViewModel() else null
   AriaHistoryContent(
     viewModel = viewModel, drawer = state, backdrop = backdrop, modifier = modifier,
-    onOpen = onOpen, onNewChat = onNewChat, onSettings = onOpenSettings, onUsage = onOpenUsage,
+    onOpen = onOpen, onOpenHit = onOpenHit, onNewChat = onNewChat, onSettings = onOpenSettings, onUsage = onOpenUsage,
     onPersonality = onOpenPersonality, onMemoryPage = onOpenMemoryPage, onReminders = onOpenReminders,
     onFromApps = onOpenFromApps,
   )
@@ -152,6 +155,7 @@ internal fun AriaHistoryContent(
   drawer: FluidDrawerState? = null,
   backdrop: GlassBackdropState? = null,
   onBack: (() -> Unit)? = null,
+  onOpenHit: (SearchDestination) -> Unit = { onOpen(it.conversationId) },
 ) {
   val locked = dev.pampa.pampai.feature.assistant.chat.rememberLocked()
   val rows = if (viewModel != null && !locked) viewModel.rows.collectAsStateWithLifecycle().value else ChatRows()
@@ -174,7 +178,7 @@ internal fun AriaHistoryContent(
       delete = { deleting = Triple("Eliminare la conversazione?", "\"${it.title}\" sparisce con tutti i suoi messaggi e allegati.") { viewModel.delete(it.id) } },
       deleteUnsent = { deleting = Triple("Eliminare la domanda?", "\"${it.title}\" sparisce con i suoi allegati.") { viewModel.deleteUnsent(it) } },
       pin = { viewModel.pin(it.id, !it.pinned) },
-      openHit = { hit -> drawer?.close(); viewModel.openHit(hit, onOpen) },
+      openHit = { hit -> drawer?.close(); viewModel.openHit(hit, onOpenHit) },
       deleteAll = { deletingAll = true },
       retrySearch = viewModel::retrySearch,
     )

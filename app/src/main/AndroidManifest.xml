@@ -81,6 +81,20 @@
       </intent-filter>
     </activity-alias>
 
+    <!-- "Chiedi ad Aria": nel menu di un testo selezionato in un'altra app, vicino a «Copia». Il testo arriva come una
+         condivisione, in una chat nuova, e non parte finche' la persona non tocca. -->
+    <activity-alias
+        android:name=".AskAriaActivity"
+        android:targetActivity=".MainActivity"
+        android:label="@string/ask_aria"
+        android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.PROCESS_TEXT" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:mimeType="text/plain" />
+      </intent-filter>
+    </activity-alias>
+
     <!-- Il tasto "assistente" di tastiere e auricolari. -->
     <activity
         android:name=".assist.AssistTrampolineActivity"

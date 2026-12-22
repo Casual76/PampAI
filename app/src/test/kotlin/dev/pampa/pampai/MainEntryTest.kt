@@ -313,6 +313,39 @@ class MainEntryTest {
     }
   }
 
+  private fun selected(text: CharSequence = "una frase selezionata, inventata") = Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain")
+    .putExtra(Intent.EXTRA_PROCESS_TEXT, text).putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, false)
+
+  /** «Chiedi ad Aria» su un testo selezionato arriva come una condivisione, anche coi suoi stili, e una volta sola. */
+  @Test fun selectedTextIsAShare() {
+    val styled = android.text.SpannableString("una frase in grassetto").apply { setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), 0, 3, 0) }
+    listOf("una frase selezionata, inventata" to selected(), "una frase in grassetto" to selected(styled)).forEach { (text, intent) ->
+      val entry = MainActivity.entryOf(intent)!!
+      assertEquals(text, entry.sharedText)
+      assertTrue(entry.sharedUris.isEmpty())
+      assertNull(entry.conversationId)
+      assertFalse(entry.voice)
+      assertFalse(entry.home)
+      assertFalse("tolto dall'intent", intent.hasExtra(Intent.EXTRA_PROCESS_TEXT) || intent.hasExtra(Intent.EXTRA_PROCESS_TEXT_READONLY))
+      assertNull("una rotazione non lo ripete", MainActivity.entryOf(intent))
+    }
+    assertNull("niente da chiedere", MainActivity.entryOf(selected("  \n ")))
+    assertNull(MainActivity.entryOf(Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain")))
+    assertEquals("un testo con gli stili condiviso", "una frase in grassetto",
+      MainActivity.entryOf(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, styled))?.sharedText)
+  }
+
+  /** Come una condivisione: non resta nello stato salvato, e riaprendo dalle recenti non riparte. */
+  @Test fun selectedTextIsNeverSavedNorReplayed() {
+    val state = killedAfter(notice(34L), selected("un testo selezionato e riservato"))
+    val values = state.keys().map { state.get<Any?>(it).toString() }
+    assertFalse("$values", values.any { it.contains("riservato") || it.contains("34") })
+    assertTrue(reopened(state).pending.value!!.newChat)
+    val task = EntryHolderViewModel(androidx.lifecycle.SavedStateHandle())
+    task.created(MainActivity.entryOf(selected()), replayed = true)
+    assertNull(task.pending.value!!.sharedText)
+  }
+
   /** La chiave provvisoria di una chat non ancora salvata vale solo nel processo che l'ha data. */
   @Test fun provisionalChatKeyDiesWithTheProcess() {
     val back = reopened(killedAfter(notice(-345L))).pending.value!!

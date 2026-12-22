@@ -253,6 +253,8 @@ internal data class ComposerModel(
   val temporary: Boolean = false,
   val webSearch: Boolean = false,
   val actionsHintSeen: Boolean = true,
+  /** Il testo di un'altra app che aspetta sopra il campo. */
+  val shared: SharedText? = null,
 )
 
 /**
@@ -295,6 +297,9 @@ internal class ComposerActions(
   val onWebSearch: (Boolean) -> Unit = {},
   val onActionsHintShown: () -> Unit = {},
   val onNotice: (String) -> Unit = {},
+  /** Un tocco su «Riassumi», «Traduci» o «Spiega»: manda, e torna falso se non è partita (come [onSend]). */
+  val onAsk: suspend (SharedAsk) -> Boolean = { true },
+  val onRemoveShared: () -> Unit = {},
 )
 
 /** Le sorgenti delle altre app per il «+» (MyCloud Gallery quando espone il contratto, stessa firma). */
@@ -689,7 +694,9 @@ internal fun Composer(
   // appena compare, e resta finche' non si apre il «+», non lo si toglie o non parte una domanda.
   // Aspetta il suo turno: non si impila sopra «Aggiungi una chiave» o «Aria e' spenta», e in orizzontale sul telefono non c'e'
   // posto (toccava i suggerimenti). Finche' non si vede non si segna come visto.
-  val hintFits = state.hasKeys && !state.blockedByConsent && LocalConfiguration.current.screenHeightDp >= HINT_MIN_HEIGHT_DP
+  // Con un testo di un'altra app sopra il campo ci sono già i suoi tasti: aspetta anche allora.
+  val shared = model.shared
+  val hintFits = state.hasKeys && !state.blockedByConsent && shared == null && LocalConfiguration.current.screenHeightDp >= HINT_MIN_HEIGHT_DP
   var hintArmed by rememberSaveable { mutableStateOf(false) }
   var hintVisible by rememberSaveable { mutableStateOf(false) }
   LaunchedEffect(model.actionsHintSeen, hintFits) {
@@ -730,10 +737,7 @@ internal fun Composer(
     kotlinx.coroutines.delay(SENT_HOLD_MS)
     sentHold = false
   }
-  fun submit() {
-    val submittedText = composer.text
-    val query = submittedText.trim()
-    if (query.isEmpty() && state.attachments.isEmpty()) return
+  fun deliver(submittedText: String, send: suspend () -> Boolean) {
     if (preparingSend || model.preparingVoice) return
     preparingSend = true
     val liveAtSend = state.live
@@ -742,11 +746,17 @@ internal fun Composer(
     hintDone()
     preparation = sendScope.launch {
       try {
-        val accepted = actions.onSend(query)
+        val accepted = send()
         if (accepted) { sentLive = liveAtSend; sentHold = true }
         if (accepted && composer.text.startsWith(submittedText)) composer.sent(submittedText)
       } finally { preparingSend = false; preparation = null }
     }
+  }
+  fun submit() {
+    val submittedText = composer.text
+    val query = submittedText.trim()
+    if (query.isEmpty() && state.attachments.isEmpty() && shared == null) return
+    deliver(submittedText) { actions.onSend(query) }
   }
 
   // La strada per le impostazioni resta in vista quando serve: senza chiavi (i comandi rapidi
@@ -759,9 +769,21 @@ internal fun Composer(
   // FluidPasteButton: si offre solo se negli appunti c'e' un'immagine o un link (senza leggerli prima del tocco).
   val pasteImage = rememberFluidPasteOffer(FluidPasteKind.Image)
   val pasteLink = rememberFluidPasteOffer(FluidPasteKind.Link)
+  // Una proposta alla volta: con un testo di un'altra app in attesa, i tasti incolla aspettano.
+  val offerImage = pasteImage.available && shared == null
+  val offerLink = pasteLink.available && shared == null
   val hasPills = editing != null || state.attachments.isNotEmpty() || plus.deliveries.isNotEmpty() || chosenPlugin != null ||
-    settingsPill != null || model.webSearch || hintVisible || pasteImage.available || pasteLink.available
-  val hasInput = text.isNotBlank() || state.attachments.isNotEmpty()
+    settingsPill != null || model.webSearch || hintVisible || offerImage || offerLink || shared != null
+  val hasInput = text.isNotBlank() || state.attachments.isNotEmpty() || shared != null
+  // I tre tasti sul testo in attesa: solo in una chat nuova, col campo vuoto, e se Aria può rispondere (se no c'è [settingsPill]).
+  val asks = state.isNew && text.isBlank() && editing == null && settingsPill == null && !voiceActive && !preparingSend && !model.preparingVoice
+  // Con poco posto (la tastiera, il telefono in orizzontale) la scheda finirebbe sotto la barra in alto: si accorcia. Il
+  // fondo del campo non dipende dalla scheda, quindi la misura non rincorre se stessa.
+  val sharedSize by remember(density, veilBottom) {
+    derivedStateOf {
+      composerRect?.let { with(density) { SharedTextSize.of(it.bottom.toDp().value - veilBottom.value, fontScale) } } ?: SharedTextSize.Full
+    }
+  }
 
   AssistantComposer(
     modifier = Modifier.testTag("aria-composer").onGloballyPositioned { composerRect = it.boundsInRoot() },
@@ -791,6 +813,7 @@ internal fun Composer(
     onMute = actions.onStopSpeaking,
     pills = if (!hasPills) null else ({
       settingsPill?.let { FluidComposerPill(if (state.hasKeys) Icons.Rounded.PowerSettingsNew else Icons.Rounded.Key, it, accent = true, removable = false, trailingLink = Icons.Rounded.ChevronRight, onClick = actions.onOpenSettings) }
+      shared?.let { SharedTextCard(it, asks, sharedSize, onAsk = { ask -> deliver("") { actions.onAsk(ask) } }, onRemove = actions.onRemoveShared) }
       if (editing != null) FluidComposerPill(Icons.Rounded.Edit, "Modifico il messaggio", accent = true, onClick = { composer.cancelEditing(state.messages) })
       // C7 · «Cerca sul web»: accentata, la X la toglie; parte con la domanda (anche in coda) e poi si spegne.
       if (model.webSearch) FluidComposerPill(Icons.Rounded.TravelExplore, ComposerActionKind.WebSearch.pillLabel, accent = true,
@@ -799,10 +822,10 @@ internal fun Composer(
       if (hintVisible) FluidComposerPill(Icons.Rounded.Lightbulb, ACTIONS_HINT,
         removeDescription = "Togli il suggerimento", onClick = { hintVisible = false }, modifier = Modifier.testTag(ACTIONS_HINT_TAG))
       chosenPlugin?.let { FluidComposerPill(Icons.Rounded.Extension, it.label, accent = true, onClick = { actions.onPlugin(null) }) }
-      if (pasteImage.available) FluidPasteButton(FluidPasteKind.Image, onPaste = { pasted ->
+      if (offerImage) FluidPasteButton(FluidPasteKind.Image, onPaste = { pasted ->
         if (pasted is FluidPasted.Image) plus.attach(pasted.uri)
       }, label = "Incolla l'immagine", modifier = Modifier.testTag(PASTE_IMAGE_TAG))
-      if (pasteLink.available) FluidPasteButton(FluidPasteKind.Link, onPaste = { pasted ->
+      if (offerLink) FluidPasteButton(FluidPasteKind.Link, onPaste = { pasted ->
         if (pasted is FluidPasted.Link) composer.appendLink(pasted.url)
       }, label = "Incolla il link", modifier = Modifier.testTag(PASTE_LINK_TAG))
       plus.deliveries.forEach { delivery ->
@@ -1065,8 +1088,11 @@ internal suspend fun exportCrop(cropper: FluidImageEditorState, attachment: Pend
   target.delete()
 }
 
-/** Le righe del campo al massimo, con spazio: come prima del giro 2. */
+/** Le righe che il campo prende comunque, se stanno sotto il velo. */
 internal const val COMPOSER_MAX_LINES = 4
+
+/** Le righe del campo al più, quando c'è posto. Oltre, il testo scorre dentro. */
+internal const val COMPOSER_ROOMY_LINES = 10
 
 /** F12.pampai.6b2 (D-H) · Per quanto, al piu', dopo un invio partito il tasto resta Stop aspettando Aria al lavoro. */
 internal const val SENT_HOLD_MS = 1_000L
@@ -1087,14 +1113,17 @@ internal const val KEYBOARD_HIDE_TIMEOUT_MS = 600L
 
 /**
  * Giro 2, punto 3, e giro 3, punti 1 e 2 · Quante righe del campo stanno, con le pillole sopra, tutte sotto il velo della
- * barra in alto ([veilBottom], `FluidScreenDefaults.topOverlayInset`), fra 1 e [COMPOSER_MAX_LINES]. Il composer cresce
+ * barra in alto ([veilBottom], `FluidScreenDefaults.topOverlayInset`), fra 1 e [COMPOSER_MAX_LINES]; di più, fino a
+ * [COMPOSER_ROOMY_LINES], solo finché metà dello spazio sotto il velo resta alla conversazione. Il composer cresce
  * verso l'alto dal suo fondo ([composerBottom]): il campo alto [fieldPadding] piu' [line] per riga, e sopra le pillole,
  * alte [pills] col loro margine (zero senza pillole). Senza posto si scende fino a una riga: il resto della bozza scorre
  * dentro il campo, le pillole non si toccano. Senza misura, le righe di sempre.
  */
 internal fun fieldLinesBelowVeil(composerBottom: Float?, veilBottom: Float, pills: Float, fieldPadding: Float, line: Float): Int {
   if (composerBottom == null || line <= 0f) return COMPOSER_MAX_LINES
-  return kotlin.math.floor((composerBottom - pills - veilBottom - fieldPadding) / line).toInt().coerceIn(1, COMPOSER_MAX_LINES)
+  fun lines(room: Float) = kotlin.math.floor((room - pills - fieldPadding) / line).toInt()
+  val room = composerBottom - veilBottom
+  return maxOf(lines(room).coerceIn(1, COMPOSER_MAX_LINES), lines(room / 2).coerceAtMost(COMPOSER_ROOMY_LINES))
 }
 
 /**

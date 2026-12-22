@@ -131,6 +131,8 @@ internal fun LazyItemScope.EmptyGreeting(
   hasLastChat: Boolean = false,
   onResumeLast: () -> Unit = {},
   hasRecent: Boolean = false,
+  /** Falso quando sopra il campo c'è già una proposta più vicina a quello che la persona vuole fare. */
+  showSuggestions: Boolean = true,
   onSuggestion: (String) -> Unit = {},
 ) {
   val greeting = remember(hour) { Greetings.greeting(hour = hour, pick = Random.nextLong()) }
@@ -150,7 +152,7 @@ internal fun LazyItemScope.EmptyGreeting(
       )
       // I chip del saluto R36 hanno una sola riga. Prima di inviare al tocco si deve
       // poter leggere la frase completa anche con caratteri grandi o in finestra stretta.
-      FlowRow(
+      if (showSuggestions) FlowRow(
         modifier = Modifier.padding(horizontal = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -196,15 +198,22 @@ internal fun LazyItemScope.EmptyGreeting(
 internal fun UserBubble(
   message: Message,
   onEdit: () -> Unit,
+  modifier: Modifier = Modifier,
   onOpenAttachment: (Attachment) -> Unit = {},
   showEdit: Boolean = true,
   /** Falso mentre Aria lavora su questa conversazione: frecce e modifica aspettano. */
   versionsEnabled: Boolean = true,
   onVersion: (Long) -> Unit = {},
+  /** Una domanda lunga aperta o chiusa da chi la mostra; null: ci pensa la bolla. */
+  expanded: Boolean? = null,
+  onExpandedChange: ((Boolean) -> Unit)? = null,
 ) {
   val context = androidx.compose.ui.platform.LocalContext.current
   FluidUserBubble(
     text = message.text,
+    modifier = modifier,
+    expanded = expanded,
+    onExpandedChange = onExpandedChange,
     actions = listOf(
       FluidMessageAction("Copia", Icons.Rounded.ContentCopy) { copy(context, message.text) },
       FluidMessageAction("Modifica e rinvia", Icons.Rounded.Edit, onEdit),

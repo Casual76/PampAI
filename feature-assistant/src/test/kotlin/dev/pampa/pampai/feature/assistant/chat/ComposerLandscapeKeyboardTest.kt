@@ -55,7 +55,9 @@ class ComposerLandscapeKeyboardTest {
     val padding = 24f * density
     val pill = 48f * density
     assertEquals("senza misura, le righe di sempre", COMPOSER_MAX_LINES, fieldLinesBelowVeil(null, veil, 0f, padding, line))
-    assertEquals("con spazio, quattro", 4, fieldLinesBelowVeil(700f * density, veil, 0f, padding, line))
+    assertEquals("con tanto spazio, dieci", COMPOSER_ROOMY_LINES, fieldLinesBelowVeil(800f * density, veil, 0f, padding, line))
+    assertEquals("in verticale con la tastiera, metà dello spazio", 8, fieldLinesBelowVeil(550f * density, veil, 0f, padding, line))
+    assertEquals("e con una scheda sopra, le quattro di sempre", 4, fieldLinesBelowVeil(550f * density, veil, 130f * density, padding, line))
     assertEquals("in orizzontale con la tastiera", 3, fieldLinesBelowVeil(222f * density, veil, 0f, padding, line))
     assertEquals("con una pillola sopra, il campo perde righe", 1, fieldLinesBelowVeil(222f * density, veil, pill, padding, line))
     assertEquals("mai meno di una", 1, fieldLinesBelowVeil(142f * density, veil, pill, padding, line))

@@ -102,7 +102,7 @@ class EntryHomeTest {
         openLast = { events += "ultima" },
         newConversation = { events += "nuova" },
         attach = { events += "allegato" },
-        setDraft = { events += "bozza" },
+        quoteShared = { events += "testo" },
         startVoice = { events += "voce" },
       )
     }

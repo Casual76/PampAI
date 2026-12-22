@@ -118,6 +118,9 @@ import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
 import dev.pampa.pampai.core.assistant.prompt.AriaChips
 import dev.pampa.pampai.feature.assistant.chat.AriaSessionMark
 import dev.pampa.pampai.feature.assistant.chat.AttachmentTile
+import dev.pampa.pampai.feature.assistant.chat.FIELD_VERTICAL_PADDING
+import dev.pampa.pampai.feature.assistant.chat.ScreenAwake
+import dev.pampa.pampai.feature.assistant.chat.fieldLinesBelowVeil
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.combine
 
@@ -258,6 +261,7 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
   }
   LaunchedEffect(bridge, voiceLink) { controller.dictationOutcome.collect { bridge.consumeOutcome() } }
   val listening = state is AssistantState.Listening
+  ScreenAwake(listening = listening, speaking = speaking, signs = { controller.voiceSigns })
   // Il livello alla tastiera solo in ascolto: il modulo lo limita a 20 al secondo.
   LaunchedEffect(listening, voiceLink) { if (listening) controller.micLevel.collect { bridge.level(it.level) } }
 
@@ -413,7 +417,7 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
       val cardShowsStatus = exchange != null && live?.forCard() != null &&
         (live.isBusy || live is AssistantState.Failed || live is AssistantState.Cancelled)
       Box(
-        Modifier.align(Alignment.BottomCenter).fluidReadingWidth(max = 640.dp).fillMaxWidth().heightIn(max = availableHeight * 0.85f)
+        Modifier.align(Alignment.BottomCenter).fluidReadingWidth(max = 640.dp).fillMaxWidth().heightIn(max = availableHeight * SheetHeightShare)
           .testTag(SessionOverlayTags.Sheet)
           .graphicsLayer { alpha = if (selecting) 0f else 1f }
           .pointerInput(selecting) {
@@ -488,7 +492,8 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
                 backdrop = backdrop, micLevel = controller.micLevel, onAsk = controller::askPrepared,
                 onVoice = controller::startVoice, onStopVoice = controller::stopVoice, onStop = controller::cancel,
                 onStopSpeaking = controller::stopSpeaking, onAttachScreen = { controller.attachScreen() },
-                imeLink = imeLink, onDictate = { bridge.dictateFromField() }, keyboardOpen = imeVisible)
+                imeLink = imeLink, onDictate = { bridge.dictateFromField() }, keyboardOpen = imeVisible,
+                maxLines = sheetFieldLines(availableHeight * SheetHeightShare, attachments.isNotEmpty()))
             }
           }
         }
@@ -647,6 +652,28 @@ private fun SelectionMarquee(rect: Rect, colour: Color) {
 private fun Rect.normalized(): Rect = Rect(minOf(left, right), minOf(top, bottom), maxOf(left, right), maxOf(top, bottom))
 
 private const val ScrimAlpha = 0.45f
+
+/** Quanto dello spazio libero può prendere il foglio. */
+private const val SheetHeightShare = 0.85f
+
+/** L'intestazione del foglio e la fila degli allegati: quello che sta sopra il campo e non cede. */
+private val SheetHeaderHeight = 56.dp
+private val SheetAttachmentsHeight = 80.dp
+
+/** Le righe del campo del pop-up: come nella chat, metà del foglio resta alla risposta. */
+@Composable
+private fun sheetFieldLines(sheetHeight: Dp, attachments: Boolean): Int {
+  val line = MaterialTheme.typography.bodyLarge.lineHeight
+  return with(LocalDensity.current) {
+    fieldLinesBelowVeil(
+      composerBottom = sheetHeight.toPx(),
+      veilBottom = SheetHeaderHeight.toPx(),
+      pills = if (attachments) SheetAttachmentsHeight.toPx() else 0f,
+      fieldPadding = FIELD_VERTICAL_PADDING.toPx(),
+      line = if (line.isSp) line.toPx() else 0f,
+    )
+  }
+}
 
 /**
  * Il selettore del modello nell'overlay, con i cataloghi e «Solo modelli gratuiti» come nella chat (F6b1, giro 2, punto 2).

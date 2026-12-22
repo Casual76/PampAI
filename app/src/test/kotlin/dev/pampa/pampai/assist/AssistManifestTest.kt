@@ -134,4 +134,20 @@ class AssistManifestTest {
     assertTrue(photoInt!!, photoInt.contains("""android:exported="false""""))
     assertTrue(photoInt, photoInt.contains("""android:taskAffinity="""""))
   }
+
+  /**
+   * Il menu di un testo selezionato: una voce sola di PampAI, col suo nome. Non torna niente all'app che la apre: PampAI ha
+   * un task suo (`singleTask`), e a chi aspetta un risultato Android risponde subito che non c'è.
+   */
+  @Test
+  fun selectedTextMenuHasOneEntry() {
+    val menu = pm.queryIntentActivities(Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain").setPackage(context.packageName), 0)
+    val entry = menu.single()
+    assertEquals("Chiedi ad Aria (prova)", entry.loadLabel(pm).toString())
+    assertEquals(dev.pampa.pampai.MainActivity::class.java.name, entry.activityInfo.targetActivity)
+    assertTrue(entry.activityInfo.exported)
+    assertEquals(android.content.pm.ActivityInfo.LAUNCH_SINGLE_TASK, entry.activityInfo.launchMode)
+    val share = pm.queryIntentActivities(Intent(Intent.ACTION_SEND).setType("text/plain").setPackage(context.packageName), 0).single()
+    assertEquals("Condividi con Aria", share.loadLabel(pm).toString())
+  }
 }

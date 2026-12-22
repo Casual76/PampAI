@@ -9,4 +9,7 @@
 -->
 <resources>
   <string name="app_name">PampAI debug</string>
+  <!-- Nel menu di un testo selezionato non ci sono icone: con tutte e due le app installate due voci uguali non si
+       distinguono. -->
+  <string name="ask_aria">Chiedi ad Aria (prova)</string>
 </resources>

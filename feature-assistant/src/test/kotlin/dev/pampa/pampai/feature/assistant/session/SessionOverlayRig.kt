@@ -57,6 +57,8 @@ internal class SessionRig(
   val conversation = MutableStateFlow<Long?>(null)
   val apps = MutableStateFlow(connected)
   val screen = ScreenContextStore()
+  val speaking = MutableStateFlow(false)
+  val voiceSigns = MutableStateFlow(0L)
   val runtime = mockk<AssistantRuntime>(relaxed = true)
   val conversations = mockk<ConversationsRepository>(relaxed = true)
 
@@ -107,7 +109,8 @@ internal class SessionRig(
     every { runtime.micLevel } returns micLevel
     every { runtime.partialTranscript } returns partial
     every { runtime.sessionConfirmation } returns MutableStateFlow<PendingConfirmation?>(null)
-    every { runtime.speaking } returns MutableStateFlow(false)
+    every { runtime.speaking } returns speaking
+    every { runtime.voiceSigns } returns voiceSigns
     every { runtime.sessionBusy } answers { state.value.isBusy }
     every { runtime.sessionGeneration } returns 0L
     every { runtime.submitIfCurrent(any(), any(), any()) } returns true

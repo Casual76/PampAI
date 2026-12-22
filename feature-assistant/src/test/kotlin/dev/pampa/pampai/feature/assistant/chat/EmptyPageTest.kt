@@ -64,7 +64,6 @@ import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.feature.assistant.history.chatRows
 import io.mockk.mockk
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.produceIn
@@ -273,9 +272,7 @@ class EmptyPageTest {
     try {
       block(runtime, repo, db)
     } finally {
-      kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-        runtime.scope.coroutineContext[kotlinx.coroutines.Job]?.cancelAndJoin()
-      }
+      ChatVmFixture.stopWork(runtime)
       db.close()
     }
   }
@@ -624,10 +621,10 @@ class EmptyPageTest {
       when (door) {
         "avviso" -> vm.open(other)
         "nuova" -> vm.newConversation()
-        "condividi" -> { vm.newConversation(); vm.draft.value = "Testo condiviso" }
+        "condividi" -> { vm.newConversation(); vm.quoteShared("Testo condiviso") }
       }
       tick(20)
-      if (door == "condividi") assertEquals("Testo condiviso", fieldText())
+      if (door == "condividi") rule.onNodeWithText("Testo condiviso").assertExists()
       vm.open(id)
       rule.waitUntil(5_000) { tick(1); vm.state.value.messages.size == 2 }
       tick(20)
@@ -709,9 +706,10 @@ class EmptyPageTest {
         vm.unqueue(vm.state.value.unsent.single())
         tick(frames)
         vm.newConversation()
-        vm.draft.value = "Testo condiviso"
+        vm.quoteShared("Testo condiviso")
         tick(20)
-        assertEquals("Testo condiviso", fieldText())
+        rule.onNodeWithText("Testo condiviso").assertExists()
+        assertEquals("", fieldText())
         assertTrue(back().isEmpty())
         vm.open(id)
         rule.waitUntil(5_000) { tick(1); vm.state.value.messages.size == 2 }

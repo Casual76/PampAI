@@ -1,6 +1,8 @@
 package dev.pampa.pampai.feature.assistant.chat
 
 import android.content.Context
+import android.os.Looper
+import androidx.lifecycle.viewModelScope
 import dev.antigravity.fluidengine.ai.keys.AiKeyStore
 import dev.antigravity.fluidengine.ai.keys.AiSettings
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
@@ -33,9 +35,14 @@ import dev.pampa.pampai.core.assistant.tools.Surface
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.withContext
+import org.robolectric.Shadows.shadowOf
 
 /**
  * F12.pampai.6b1 · Un `ChatViewModel` vero sopra un runtime e un archivio finti: lo stato del runtime, la conversazione
@@ -209,9 +216,32 @@ internal class ChatVmFixture(
     savedStateHandle = savedState,
     alerts = alerts,
     todayBriefing = todayBriefing?.let { b -> dagger.Lazy { b } },
-  )
+  ).also { vm -> queueRuntime?.let { onRealData += it to vm } }
 
   companion object {
+    /** I ViewModel nati su un runtime e un archivio veri: li ferma [stopWork]. */
+    private val onRealData = mutableListOf<Pair<AssistantRuntime, ChatViewModel>>()
+
+    /**
+     * Da chiamare prima di chiudere l'archivio: ferma i ViewModel e il runtime, e aspetta che abbiano finito davvero. Chi sta
+     * ancora leggendo mentre il database si chiude fa cadere la prova che viene dopo, in un'altra classe.
+     */
+    suspend fun stopWork(runtime: AssistantRuntime) = withContext(NonCancellable) {
+      val mine = onRealData.filter { it.first === runtime }.also { onRealData -= it.toSet() }
+      mine.forEach { (_, vm) ->
+        val job = vm.viewModelScope.coroutineContext[Job] ?: return@forEach
+        job.cancel()
+        // Il loro lavoro torna sul filo principale, che è questo: va fatto girare.
+        val limit = System.nanoTime() + 30_000_000_000L
+        while (!job.isCompleted) {
+          check(System.nanoTime() < limit) { "Un ViewModel della prova non si è fermato" }
+          shadowOf(Looper.getMainLooper()).idle()
+          Thread.sleep(1)
+        }
+      }
+      runtime.scope.coroutineContext[Job]?.cancelAndJoin()
+    }
+
     fun conversation(id: Long, temporary: Boolean = false) = Conversation(
       id = id, title = "Conversazione di prova", createdAtMillis = 1L, updatedAtMillis = 1L, lastProvider = null, source = "app",
       pinned = false, loadedGroups = emptyList(), autoTitled = true, temporary = temporary,

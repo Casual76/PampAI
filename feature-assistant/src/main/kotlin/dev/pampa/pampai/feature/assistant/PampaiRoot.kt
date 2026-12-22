@@ -68,6 +68,7 @@ import dev.pampa.pampai.feature.assistant.chat.ChatRoute
 import dev.pampa.pampai.feature.assistant.chat.ChatViewModel
 import dev.pampa.pampai.feature.assistant.chat.findActivity
 import dev.pampa.pampai.feature.assistant.chat.Microphone
+import dev.pampa.pampai.feature.assistant.chat.SearchDestination
 import dev.pampa.pampai.feature.assistant.chat.rememberChatBackdrops
 import dev.pampa.pampai.feature.assistant.consent.consentItems
 import dev.pampa.pampai.feature.assistant.history.AriaDrawer
@@ -153,7 +154,7 @@ data class EntryRequest(
  * F12.pampai.6a · Quello che la home da' al cassetto, che sta alla radice e non nella home: aprire una conversazione e
  * cominciarne una nuova passano dalla chat (il suo `ChatViewModel`), che la home registra finche' e' composta.
  */
-internal class HomeDrawerActions(val open: (Long) -> Unit, val newChat: () -> Unit)
+internal class HomeDrawerActions(val open: (Long) -> Unit, val openHit: (SearchDestination) -> Unit, val newChat: () -> Unit)
 
 /**
  * La radice dell'app: `FluidNavHost`, le pagine del design system (opache, da destra, il back sotto
@@ -305,6 +306,7 @@ fun PampaiRoot(
                 viewModel = hiltViewModel<HistoryViewModel>(historyOwner),
                 onBack = { finish {} },
                 onOpen = { id -> finish { chat.open(id) } },
+                onOpenHit = { hit -> finish { chat.open(hit) } },
                 onNewChat = { finish(chat::newConversation) },
                 onSettings = { navController.navigate(Routes.Settings) },
                 onUsage = { navController.navigate(Routes.Usage) },
@@ -386,6 +388,7 @@ fun PampaiRoot(
           // Il cassetto rifrange la chat, mai se stesso.
           backdrop = chatStack,
           onOpen = { id -> homeDrawer?.open?.invoke(id) },
+          onOpenHit = { hit -> homeDrawer?.openHit?.invoke(hit) },
           onNewChat = { homeDrawer?.newChat?.invoke() },
           onOpenSettings = { navController.navigate(Routes.Settings) },
           onOpenUsage = { navController.navigate(Routes.Usage) },
@@ -509,7 +512,7 @@ private fun Home(
   val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
   // Il cassetto (alla radice) apre e comincia le conversazioni passando da questa chat, finche' c'e'.
   DisposableEffect(chat) {
-    val unregister = registerDrawer(HomeDrawerActions(open = chat::open, newChat = chat::newConversation))
+    val unregister = registerDrawer(HomeDrawerActions(open = chat::open, openHit = chat::open, newChat = chat::newConversation))
     onDispose { unregister() }
   }
 
@@ -525,7 +528,7 @@ private fun Home(
     openLast = chat::openLast,
     newConversation = chat::newConversation,
     attach = chat::attach,
-    setDraft = { chat.draft.value = it },
+    quoteShared = chat::quoteShared,
     onShareIncoming = chat::markNextShare,
     isListening = { chat.state.value.live is AssistantState.Listening },
     startVoice = chat::startVoice,
@@ -745,7 +748,7 @@ internal fun EntryRequestEffect(
   openLast: () -> Unit = {},
   newConversation: () -> Unit = {},
   attach: (Uri) -> Unit = {},
-  setDraft: (String) -> Unit = {},
+  quoteShared: (String) -> Unit = {},
   onShareIncoming: () -> Unit = {},
   isListening: () -> Boolean = { false },
   startVoice: () -> Unit = {},
@@ -769,8 +772,9 @@ internal fun EntryRequestEffect(
       request.newChat || request.sharedText != null || request.sharedUris.isNotEmpty() -> newConversation()
     }
     request.sharedUris.forEach(attach)
-    request.sharedText?.let(setDraft)
-    if (request.sharedText != null || request.sharedUris.isNotEmpty()) onShareIncoming()
+    // Un testo porta con sé la sua provenienza, i file no: per loro la ricorda la bozza.
+    request.sharedText?.let(quoteShared)
+    if (request.sharedUris.isNotEmpty()) onShareIncoming()
     if (request.voice) {
       when {
         isListening() -> stopVoice()
