@@ -379,21 +379,21 @@ class SessionController(
 
   /**
    * L'ultima domanda mandata da qui, per [retry]: i suoi allegati e l'ultimo messaggio che c'era nella chat ([after]). Quella
-   * salvata dopo e' la sua; se non c'e', la domanda non e' arrivata. Il testo non basta a riconoscerla: si puo' chiedere due
+   * salvata dopo e' la sua; se non c'e', la domanda non e' arrivata. Null: la chat non si leggeva, e non si sa. Il testo non basta a riconoscerla: si puo' chiedere due
    * volte la stessa cosa. [question]: rifacendo una risposta la domanda non si riscrive, ed e' questa.
    */
-  private class Sent(val attachments: List<PendingAttachment>, val after: Long, val question: Long? = null)
+  private class Sent(val attachments: List<PendingAttachment>, val after: Long?, val question: Long? = null)
 
   private var lastSent: Sent? = null
   private var retryJob: Job? = null
 
-  /** L'ultimo messaggio di una chat. Se non si legge nessuna domanda risulta salvata dopo: nel dubbio non si rifa' una risposta. */
-  private suspend fun lastMessage(id: Long?): Long = if (id == null) 0L else try {
+  /** L'ultimo messaggio di una chat, 0 se e' vuota; null se il database non risponde. */
+  private suspend fun lastMessage(id: Long?): Long? = if (id == null) 0L else try {
     conversations.observeMessages(id).first().maxOfOrNull { it.id } ?: 0L
   } catch (e: kotlinx.coroutines.CancellationException) {
     throw e
-  } catch (e: Exception) {
-    Long.MAX_VALUE
+  } catch (_: Exception) {
+    null
   }
 
   /**
@@ -415,10 +415,14 @@ class SessionController(
     // Un ascolto non riuscito non ha una domanda: non e' lui da rifare.
     val failed = (runtime.sessionState.value as? AssistantState.Failed)?.takeIf { it.question != null }
     val sent = lastSent.takeIf { failed != null }
+    // Non si sa se la domanda era arrivata: mandarla da capo potrebbe ripetere un'azione, rifare la risposta sbagliata pure.
+    if (sent != null && sent.after == null) { notice.value = CANNOT_RETRY; return }
     modelSelection.loaded.first { it }
     val policy = modelSelection.state.value.selected(id)
-    val saved = if (id == null) emptyList() else conversations.observeMessages(id).first()
-    val question = saved.lastOrNull { it.role == MessageRole.USER }?.takeIf { sent == null || it.id > sent.after || it.id == sent.question }
+    val saved = try { if (id == null) emptyList() else conversations.observeMessages(id).first() }
+    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+    catch (_: Exception) { notice.value = CANNOT_NOW; return }
+    val question = saved.lastOrNull { it.role == MessageRole.USER }?.takeIf { sent?.after == null || it.id > sent.after || it.id == sent.question }
     // Una risposta gia' finita si rifa' solo se e' della domanda appena fallita, e sempre rigenerando: nel dubbio non si ripete.
     val answer = question?.let { q -> saved.lastOrNull { it.role == MessageRole.ASSISTANT && it.parentId == q.id } }
       ?.takeIf { sent != null || it.status != MessageStatus.DONE }
@@ -434,7 +438,7 @@ class SessionController(
     }
     try { runtime.preflight(request) }
     catch (e: kotlinx.coroutines.CancellationException) { throw e }
-    catch (e: Exception) { notice.value = e.message ?: "Non riesco a riprovare adesso."; return }
+    catch (e: Exception) { notice.value = e.message ?: CANNOT_NOW; return }
     if (!visible || opening != shownStamp || id != conversationId.value) return
     if (runtime.submitIfCurrent(request, runtimeGeneration, replaceBusy = false)) {
       notice.value = null
@@ -482,7 +486,7 @@ class SessionController(
     val id = conversationId.value
     val policy = modelSelection.state.value.selected(id)
     var admitted = false
-    var after = 0L
+    var after: Long? = null
     voicePreparation.start(preflight = {
       after = lastMessage(id)
       try { runtime.preflight(AssistantRequest(id, "", AskMode.VOICE, attached, Surface.SESSION, locked = locked, modelPolicy = policy)); admitted = true }
@@ -761,6 +765,9 @@ class SessionController(
 
   private companion object {
     const val CONTINUE_WINDOW_MILLIS = 120_000L
+
+    /** La chat non si legge o la domanda non parte: fra poco potrebbe riuscire. */
+    const val CANNOT_NOW = "Non riesco a riprovare adesso."
 
     /** Non si sa piu' con che allegati era partita, o se Aria aveva gia' risposto: riprovare da soli potrebbe sbagliare. */
     const val CANNOT_RETRY = "Questa domanda non si può riprovare da qui: scrivila di nuovo."

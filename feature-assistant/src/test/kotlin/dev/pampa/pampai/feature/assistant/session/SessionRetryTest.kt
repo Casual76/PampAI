@@ -13,6 +13,7 @@ import io.mockk.every
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -115,6 +116,40 @@ class SessionRetryTest {
     runCurrent()
     assertTrue(sent.isEmpty())
     assertEquals("Questa domanda non si può riprovare da qui: scrivila di nuovo.", rig.controller.notice.value)
+  }
+
+  /**
+   * Prima dell'invio il database non rispondeva, quindi non si sa che cosa c'era gia' nella chat. La domanda e' arrivata e
+   * l'azione puo' essere partita: non si manda da capo, e lo si dice.
+   */
+  @Test
+  fun unreadableChatBeforeSendingNeverRepeatsTheQuestion() = runTest {
+    val rig = rig(emptyList())
+    every { rig.conversations.observeMessages(any()) } answers { flow { throw IllegalStateException("disco di prova") } }
+    rig.controller.askPrepared("Scrivi un appunto")
+    saved = listOf(ChatVmFixture.question(10, "Scrivi un appunto"), ChatVmFixture.answer(11, 10, text = "Fatto."))
+    every { rig.conversations.observeMessages(any()) } answers { flowOf(saved) }
+    sent.clear()
+    rig.state.value = failed("Scrivi un appunto")
+    rig.controller.retry()
+    runCurrent()
+    assertTrue("$sent", sent.isEmpty())
+    assertEquals("Questa domanda non si può riprovare da qui: scrivila di nuovo.", rig.controller.notice.value)
+  }
+
+  /** Il database non risponde proprio adesso: si dice, il pop-up resta in piedi e il tocco dopo riesce. */
+  @Test
+  fun unreadableChatWhileRetryingIsSaid() = runTest {
+    val rig = rig(listOf(ChatVmFixture.question(10), ChatVmFixture.answer(11, 10, status = MessageStatus.FAILED, failureKind = FailureKind.NETWORK)))
+    every { rig.conversations.observeMessages(any()) } answers { flow { throw IllegalStateException("disco di prova") } }
+    rig.controller.retry()
+    runCurrent()
+    assertTrue(sent.isEmpty())
+    assertEquals("Non riesco a riprovare adesso.", rig.controller.notice.value)
+    every { rig.conversations.observeMessages(any()) } answers { flowOf(saved) }
+    rig.controller.retry()
+    runCurrent()
+    assertEquals(Anchor.Regenerate(11L), sent.single().anchor)
   }
 
   @Test
