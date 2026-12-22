@@ -241,12 +241,13 @@ class AssistFileChatLossTest {
 
   @Test
   fun deletingTheChatStopsTheAnswer() {
+    val started = CompletableDeferred<Unit>()
     val stopped = CompletableDeferred<Unit>()
-    val vm = viewModel { _, _, _ -> try { awaitCancellation() } finally { stopped.complete(Unit) } }
+    val vm = viewModel { _, _, _ -> try { started.complete(Unit); awaitCancellation() } finally { stopped.complete(Unit) } }
     deleteChat = { stopped.await(); true }
     watching(vm) {
       vm.send("Riassumi")
-      vm.state.first { it.busy }
+      started.await()
       vm.delete()
       withTimeout(3_000) { stopped.await() }
     }
