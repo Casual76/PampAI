@@ -26,6 +26,14 @@ internal object RepeatWishes {
     else -> RepeatWish.UNCLEAR
   }
 
+  /**
+   * Vero se il messaggio salvato [message], letto senza le righe citate («> …»), dice solo di continuare. Di un messaggio salvato
+   * non si sa quali parole erano della persona: serve solo a guardare piu' indietro, cioe' a chiedere di piu'. Che cosa vuole la
+   * persona lo dice [of], sulle parole di adesso.
+   */
+  fun mayResume(message: String): Boolean =
+    of(message.lineSequence().filterNot { it.startsWith('>') }.joinToString("\n")) == RepeatWish.CONTINUE
+
   private fun phrases(vararg all: String): Set<String> = all.mapTo(HashSet(), ::words)
   private fun words(text: String): String = Text.normalize(text).replace(Regex("[^a-z0-9]+"), " ").trim()
   private fun plain(question: String): String = words(words(question).replace(courtesy, " "))

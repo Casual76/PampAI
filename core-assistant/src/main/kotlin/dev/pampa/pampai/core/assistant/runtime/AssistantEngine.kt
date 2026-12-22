@@ -700,11 +700,12 @@ class AssistantEngine @Inject constructor(
     if (savedShared || anchor is Anchor.Regenerate && request.source == "share") run.words = ""
     val attached = if (anchor !is Anchor.Continue) conversations.pendingAttachmentsOf(started.questionId) else request.attachments
     run.request = request.copy(question = run.question, attachments = attached, words = run.words)
-    // Dopo una risposta interrotta il registro guarda anche le azioni gia' partite li'. Rifarle lo chiedono solo le parole della
-    // persona; a cercare piu' indietro basta un messaggio che dice di continuare, chiunque l'abbia scritto: si chiede di piu'.
-    val interrupted = conversations.interruptedBefore(started) { RepeatWishes.of(it) == RepeatWish.CONTINUE }
+    // Dopo una risposta interrotta il registro guarda anche le azioni gia' partite li'. Le parole della persona si leggono una
+    // volta sola: decidono se rifarle e fin dove cercarle. Nei messaggi salvati basta che uno possa essere una ripresa.
+    val wish = RepeatWishes.of(run.words)
+    val interrupted = conversations.interruptedBefore(started, resuming = wish == RepeatWish.CONTINUE, RepeatWishes::mayResume)
       .takeIf { it.isNotEmpty() }
-      ?.let { InterruptedBefore(it, RepeatWishes.of(run.words)) }
+      ?.let { InterruptedBefore(it, wish) }
     val toolAttempt = operationLedger.attempt(started.conversationId, started.questionId.toString(), started.assistantId, isWrite = { SourceBridgePolicy.actionFor(it, registry.find(it)?.isAction == true) }, interrupted = interrupted, reconcile = receiptActions::reconcile)
     // A voce, da bloccato o da un'altra app il foglio di una ripetizione non si puo' mostrare.
     val canAsk = request.mode != AskMode.VOICE && !run.locked && !request.fromExternalApp && request.surface != Surface.ASSIST

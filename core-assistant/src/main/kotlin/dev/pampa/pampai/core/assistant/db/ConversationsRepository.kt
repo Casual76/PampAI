@@ -1183,34 +1183,37 @@ class ConversationsRepository internal constructor(
    * adesso.
    *
    * Una domanda nuova guarda quelle subito sopra, finche' le risposte sono interrotte: dopo una risposta finita e' un'altra
-   * cosa. Una che chiede solo di continuare ([goesOn]) non chiede un'azione nuova, e non dice quale cosa riprende: da lei in su
-   * si guardano **tutte** le domande interrotte del cammino, qualunque cosa ci sia in mezzo, anche se intanto erano state
-   * modificate. Mai le domande di un altro ramo. Vuoto se non si era interrotto niente.
+   * cosa. Una che chiede solo di continuare non chiede un'azione nuova, e non dice quale cosa riprende: da lei in su si guardano
+   * **tutte** le domande interrotte del cammino, qualunque cosa ci sia in mezzo, anche se intanto erano state modificate. Mai le
+   * domande di un altro ramo. Vuoto se non si era interrotto niente.
+   *
+   * [resuming]: lo dicono le parole della persona di adesso. [mayResume] lo legge dal testo di un messaggio salvato, dove puo'
+   * esserci anche un testo di altri.
    */
-  suspend fun interruptedBefore(turn: Turn, goesOn: (String) -> Boolean): Set<String> {
+  suspend fun interruptedBefore(turn: Turn, resuming: Boolean, mayResume: (String) -> Boolean): Set<String> {
     val asked = messageDao.get(turn.questionId) ?: return emptySet()
     val cut = interruptedQuestions(turn.conversationId)
-    var resuming = goesOn(asked.text)
+    var wholePath = resuming || mayResume(asked.text)
     val lineages = LinkedHashSet(replacedBy(asked, cut))
     var interrupted = lineages.isNotEmpty()
     // Di solito la prima risposta e' conclusa e ci si ferma li': bastano poche righe. La chat intera solo se serve risalire.
     var all = emptyMap<Long, MessageEntity>()
     suspend fun find(id: Long?): MessageEntity? {
-      if (resuming && all.isEmpty()) all = messageDao.listByConversation(turn.conversationId).associateBy { it.id }
+      if (wholePath && all.isEmpty()) all = messageDao.listByConversation(turn.conversationId).associateBy { it.id }
       return id?.let { all[it] ?: messageDao.get(it) }
     }
     var answer = find(turn.historyLeafId)
     while (answer != null && answer.role == MessageRole.ASSISTANT.name) {
       val question = find(answer.parentId) ?: break
-      val resumes = goesOn(question.text)
-      resuming = resuming || resumes
-      val replaced = if (resuming) replacedBy(question, cut) else emptyList()
+      val resumes = mayResume(question.text)
+      wholePath = wholePath || resumes
+      val replaced = if (wholePath) replacedBy(question, cut) else emptyList()
       val stopped = answer.status in InterruptedTurns.STATUSES || replaced.isNotEmpty() || cut.any { it.id == question.id }
       if (stopped || resumes) {
         interrupted = interrupted || stopped
         lineages += question.id.toString()
         lineages += replaced
-      } else if (!resuming) break
+      } else if (!wholePath) break
       answer = find(question.parentId)
     }
     return if (interrupted) lineages else emptySet()
