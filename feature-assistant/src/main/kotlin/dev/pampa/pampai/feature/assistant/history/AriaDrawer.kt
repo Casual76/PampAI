@@ -30,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -172,7 +173,9 @@ internal fun AriaHistoryContent(
   // Titolo, testo e azione della conferma.
   var deleting by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
   var deletingAll by remember { mutableStateOf(false) }
-  val closing: (() -> Unit) -> () -> Unit = { action -> { drawer?.close(); action() } }
+  // Chi esce di qui ha scelto altro: un risultato che si sta ancora aprendo si lascia perdere.
+  val closing: (() -> Unit) -> () -> Unit = { action -> { viewModel?.cancelOpening(); drawer?.close(); action() } }
+  DisposableEffect(viewModel) { onDispose { viewModel?.cancelOpening() } }
   val rowActions = if (viewModel != null) {
     DrawerRowActions(
       unread = unread,
@@ -211,16 +214,16 @@ internal fun AriaHistoryContent(
     )
   } else {
     PhoneHistoryPage(
-      query = query, onQuery = { viewModel?.setQuery(it) }, onBack = requireNotNull(onBack),
-      onNewChat = onNewChat,
+      query = query, onQuery = { viewModel?.setQuery(it) }, onBack = closing(requireNotNull(onBack)),
+      onNewChat = closing(onNewChat),
       menu = {
         buildList {
-          onFromApps?.let { add(FluidContextAction("Dalle app", Icons.Rounded.Apps, onClick = it)) }
-          add(FluidContextAction(PERSONALITY_LABEL, Icons.Rounded.Face, onClick = onPersonality))
-          onMemoryPage?.let { add(FluidContextAction("Cosa ricordo di te", Icons.Rounded.Psychology, onClick = it)) }
-          onReminders?.let { add(FluidContextAction("Promemoria", Icons.Rounded.NotificationsActive, onClick = it)) }
-          add(FluidContextAction("Consumi", Icons.Rounded.Insights, onClick = onUsage))
-          add(FluidContextAction("Impostazioni", Icons.Rounded.Settings, onClick = onSettings))
+          onFromApps?.let { add(FluidContextAction("Dalle app", Icons.Rounded.Apps, onClick = closing(it))) }
+          add(FluidContextAction(PERSONALITY_LABEL, Icons.Rounded.Face, onClick = closing(onPersonality)))
+          onMemoryPage?.let { add(FluidContextAction("Cosa ricordo di te", Icons.Rounded.Psychology, onClick = closing(it))) }
+          onReminders?.let { add(FluidContextAction("Promemoria", Icons.Rounded.NotificationsActive, onClick = closing(it))) }
+          add(FluidContextAction("Consumi", Icons.Rounded.Insights, onClick = closing(onUsage)))
+          add(FluidContextAction("Impostazioni", Icons.Rounded.Settings, onClick = closing(onSettings)))
           if (query.isBlank() && (items.isNotEmpty() || unlisted.isNotEmpty()) && rowActions != null) {
             add(FluidContextAction("Elimina tutte le conversazioni", Icons.Rounded.DeleteSweep,
               destructive = true, startsSection = true, onClick = rowActions.deleteAll))
@@ -483,7 +486,8 @@ internal fun LazyListScope.drawerHistory(
         DrawerNote("Risultati per «${results.query}»", Modifier.testTag(DrawerTags.HitsFor))
       }
       !current -> item(key = "hits-none") { DrawerNote("Cerco «$asked»…") }
-      drafts.isEmpty() -> item(key = "hits-none") { DrawerNote("Niente per «$asked»") }
+      // Le chat in vista possono essere state eliminate tutte: con altri passaggi da mostrare, non è «niente».
+      drafts.isEmpty() && !results.more -> item(key = "hits-none") { DrawerNote("Niente per «$asked»") }
     }
     // Un gruppo per conversazione, nell'ordine del primo passaggio trovato.
     hits.groupBy { it.conversationId }.forEach { (conversationId, found) ->

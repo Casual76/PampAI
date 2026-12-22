@@ -317,7 +317,12 @@ class ChatSearchArrivalTest {
 
   /** Vale l'ultima scelta: il risultato di prima, anche se finisce tardi, non cambia versione e non apre niente. */
   @Test fun theLastChoiceWins() {
-    for (then in listOf("un altro risultato", "un'altra chat")) {
+    val taps = mapOf<String, (HistoryViewModel) -> Unit>(
+      "un altro risultato" to {}, "un'altra chat" to {}, "la stessa parola" to { it.setQuery("viaggio") },
+      "un'altra parola" to { it.setQuery("treno") }, "Riprova" to { it.retrySearch() }, "Mostra altri" to { it.showMore() },
+      "Elimina" to { it.delete(1L) }, "Elimina tutto" to { it.deleteAll() },
+    )
+    for ((then, tap) in taps) {
       val slow = CompletableDeferred<Unit>()
       val f = ChatVmFixture(context) { repo ->
         coEvery { repo.activateMessage(any(), any()) } returns 1L
@@ -327,18 +332,24 @@ class ChatSearchArrivalTest {
       every { f.runtime.openings } answers { openings }
       every { f.conversations.observeMessages(1L) } returns flow { slow.await(); emit(f.messages.value) }
       every { f.conversations.observeMessages(2L) } returns f.messages
+      every { f.runtime.sessionConversationId } returns MutableStateFlow(null)
       val history = HistoryViewModel(f.conversations, f.runtime, f.engine)
+      history.setQuery("viaggio")
       val looper = shadowOf(Looper.getMainLooper())
       val opened = mutableListOf<SearchDestination>()
       fun hit(chat: Long, message: Long) = SearchHit(chat, "Prova", message, MessageRole.ASSISTANT, "il viaggio dura", 1L, listOf(3..8))
       history.openHit(hit(1L, 11L)) { opened += it }
       looper.idle()
-      if (then == "un'altra chat") openings++ else history.openHit(hit(2L, 22L)) { opened += it }
+      if (then == "un'altra chat") openings++
+      if (then == "un altro risultato") history.openHit(hit(2L, 22L)) { opened += it }
+      tap(history)
       looper.idle()
       slow.complete(Unit)
       looper.idle()
-      assertEquals(then, if (then == "un'altra chat") emptyList() else listOf(2L), opened.map { it.conversationId })
-      coVerify(exactly = 0) { f.conversations.activateMessage(11L, any()) }
+      // Il campo può ripetere la parola che c'è già: non è una scelta nuova.
+      val same = then == "la stessa parola"
+      assertEquals(then, if (same) listOf(1L) else if (then == "un altro risultato") listOf(2L) else emptyList(), opened.map { it.conversationId })
+      coVerify(exactly = if (same) 1 else 0) { f.conversations.activateMessage(11L, any()) }
     }
   }
 

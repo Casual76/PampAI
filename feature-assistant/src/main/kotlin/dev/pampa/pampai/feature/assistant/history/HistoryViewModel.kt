@@ -158,17 +158,20 @@ class HistoryViewModel @Inject constructor(
   }
 
   fun setQuery(query: String) {
+    if (query != queryFlow.value) cancelOpening()
     queryFlow.value = query
   }
 
   /** «Riprova» sotto una ricerca non riuscita. Intanto la pagina dice che sta cercando. */
   fun retrySearch() {
+    cancelOpening()
     resultsFlow.value = HistorySearch()
     searchRetries.update { it + 1 }
   }
 
   /** «Mostra altri»: la stessa parola, con il doppio dei passaggi. Intanto restano quelli di prima. */
   fun showMore() {
+    cancelOpening()
     val now = results.value
     if (now.more) wanted.value = now.query to now.hits.size * 2
   }
@@ -182,7 +185,8 @@ class HistoryViewModel @Inject constructor(
    * temporanea). Se sta in un'altra versione, il ramo che lo contiene diventa quello mostrato. Se non c'e' piu' si apre lo
    * stesso la conversazione, dicendolo.
    *
-   * Vale l'ultima scelta: un altro risultato, una chat o «Nuova chat» toccati intanto annullano questa apertura.
+   * Vale l'ultima scelta: un altro risultato, una chat o «Nuova chat» toccati intanto annullano questa apertura, come ogni altro
+   * tocco nella pagina ([cancelOpening]).
    */
   internal fun openHit(hit: SearchHit, open: (SearchDestination) -> Unit): Job {
     val before = opening
@@ -197,6 +201,11 @@ class HistoryViewModel @Inject constructor(
   }
 
   private var opening: Job? = null
+
+  /** La persona ha scelto altro, o è uscita: il risultato che si stava aprendo si lascia perdere. */
+  internal fun cancelOpening() {
+    opening?.cancel()
+  }
 
   /** Null se intanto la persona ha scelto altro: il ramo di una chat non si cambia per niente. */
   private suspend fun destinationOf(hit: SearchHit, wanted: () -> Boolean): SearchDestination? {
@@ -224,6 +233,7 @@ class HistoryViewModel @Inject constructor(
   }
 
   fun delete(id: Long) = viewModelScope.launch {
+    cancelOpening()
     // Si ferma solo il lavoro su questa conversazione: una risposta dell'overlay su un'altra resta.
     runtime.cancelBeforeDelete(id)
     if (runtime.sessionConversationId.value == id) runtime.selectSessionConversation(null)
@@ -232,9 +242,13 @@ class HistoryViewModel @Inject constructor(
     conversations.delete(id)
   }
 
-  fun deleteUnsent(row: NewChat) = runtime.deleteUnsent(row)
+  fun deleteUnsent(row: NewChat) {
+    cancelOpening()
+    runtime.deleteUnsent(row)
+  }
 
   fun deleteAll() = viewModelScope.launch {
+    cancelOpening()
     runtime.cancelAllBeforeDelete()
     runtime.selectSessionConversation(null)
     runtime.selectConversation(null)

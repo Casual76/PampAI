@@ -162,6 +162,63 @@ class HistorySearchHonestyTest {
     assertEquals(HistorySearch("altro", all.take(SearchLimit), more = true), history.results.value)
   }
 
+  /** Eliminate tutte le chat in vista, con altri passaggi da mostrare: non si dice che non c'è niente. */
+  @Test fun moreIsNotNothing() {
+    val gone = chats[0].copy(id = 3L, title = "Chat eliminata")
+    results = HistorySearch("viag", listOf(hit(gone, 31L, "un viaggio")), more = true).forExistingChats(chats)
+    show()
+    rule.onNodeWithText("Niente per", substring = true).assertDoesNotExist()
+    rule.onNodeWithTag(DrawerTags.ShowMore).assertIsDisplayed()
+    rule.runOnIdle { results = results.copy(more = false) }
+    rule.waitForIdle()
+    rule.onNodeWithText("Niente per «viag»").assertIsDisplayed()
+  }
+
+  /** Chi esce dalla pagina ha scelto altro: il risultato toccato prima non si apre più e non cambia versione alla chat. */
+  @Test fun leavingThePageLetsTheResultGo() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    var there by mutableStateOf(true)
+    var f by mutableStateOf<ChatVmFixture?>(null)
+    val looper = shadowOf(Looper.getMainLooper())
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        SessionModalRoot(1L) {
+          val now = f
+          if (there && now != null) androidx.compose.runtime.key(now) {
+            AriaHistoryContent(viewModel = androidx.compose.runtime.remember { HistoryViewModel(now.conversations, now.runtime, now.engine).also { it.setQuery("viag") } },
+              onOpen = {}, onNewChat = {}, onSettings = {}, onUsage = {}, onPersonality = {}, onMemoryPage = null, onReminders = null, onFromApps = null,
+              onBack = {}, onOpenHit = { opened += it.conversationId })
+          }
+        }
+      }
+    }
+    for (leaving in listOf(false, true)) {
+      val slow = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val fixture = ChatVmFixture(context) { repo ->
+        io.mockk.every { repo.observeConversations() } returns kotlinx.coroutines.flow.MutableStateFlow(chats)
+        io.mockk.every { repo.observeUtilityChatIds() } returns kotlinx.coroutines.flow.flowOf(emptyList())
+        coEvery { repo.search(any(), any(), any()) } returns listOf(hit(chats[0], 11L, "il viaggio dura tre ore").copy(snippetHighlights = listOf(3..8)))
+        coEvery { repo.activateMessage(any(), any()) } returns 1L
+      }
+      io.mockk.every { fixture.conversations.observeMessages(1L) } returns kotlinx.coroutines.flow.flow { slow.await(); emit(emptyList()) }
+      opened.clear()
+      there = true
+      f = fixture
+      rule.waitForIdle()
+      looper.idleFor(Duration.ofMillis(SearchDebounceMillis + 50))
+      rule.waitForIdle()
+      rule.onNodeWithTag(DrawerTags.hit(11L)).performClick()
+      rule.waitForIdle()
+      if (leaving) there = false
+      rule.waitForIdle()
+      slow.complete(Unit)
+      looper.idle()
+      rule.waitForIdle()
+      assertEquals("uscita: $leaving", if (leaving) emptyList() else listOf(1L), opened)
+      coVerify(exactly = if (leaving) 0 else 1) { fixture.conversations.activateMessage(11L, any()) }
+    }
+  }
+
   @Test fun showMoreIsOnlyThereWhenThereIsMore() {
     results = HistorySearch("viag", listOf(hit(chats[0], 11L, "il viaggio dura tre ore")), more = true)
     show()
