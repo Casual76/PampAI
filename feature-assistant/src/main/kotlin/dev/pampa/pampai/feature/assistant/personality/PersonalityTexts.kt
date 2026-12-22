@@ -33,6 +33,10 @@ internal object PersonalityTexts {
   const val UNCHANGED = "Non è cambiato niente."
   const val RESTORED_DEFAULT = "Tornata al testo di partenza."
   const val RESTORED_VERSION = "Tornata alla versione scelta."
+  const val LEAVE_TITLE = "Uscire senza salvare?"
+  const val LEAVE_MESSAGE = "Quello che hai cambiato nella personalità andrà perso."
+  const val LEAVE_STAY = "Resta qui"
+  const val LEAVE_CONFIRM = "Esci senza salvare"
   const val EXPORT_FAILED = "Non sono riuscita a preparare il file."
   const val CHOOSER = "Scarica soul.md"
 

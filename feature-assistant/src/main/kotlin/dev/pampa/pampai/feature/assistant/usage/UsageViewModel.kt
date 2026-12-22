@@ -224,9 +224,9 @@ class UsageViewModel internal constructor(
       } catch (e: CancellationException) {
         throw e
       } catch (_: SpendCapSyncFailure) {
-        _actionError.value = "Non sono riuscito ad aggiornare il tetto giornaliero e il salvataggio non è allineato. Riprova a impostare il limite."
+        _actionError.value = "Non sono riuscita ad aggiornare il tetto giornaliero e il salvataggio non è allineato. Riprova a impostare il limite."
       } catch (e: Throwable) {
-        _actionError.value = "Non sono riuscito ad aggiornare il tetto giornaliero (${e::class.java.simpleName}). Il limite precedente resta attivo."
+        _actionError.value = "Non sono riuscita ad aggiornare il tetto giornaliero. Il limite precedente resta attivo."
       }
     }
   }
@@ -239,7 +239,7 @@ class UsageViewModel internal constructor(
       } catch (e: CancellationException) {
         throw e
       } catch (e: Throwable) {
-        _actionError.value = "Non sono riuscito ad azzerare i consumi (${e::class.java.simpleName})."
+        _actionError.value = "Non sono riuscita ad azzerare i consumi. Riprova."
       }
     }
   }

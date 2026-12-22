@@ -12,6 +12,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -155,8 +156,9 @@ class AssistUiTest {
     rule.onAllNodesWithText("Fluid Weather").onFirst().assertIsDisplayed()
     rule.onNodeWithTag("from-apps-bg-req-0-1").assertIsDisplayed()
     rule.onAllNodesWithText("In sottofondo").onFirst().assertIsDisplayed()
-    // Testo semplice: URL e sintassi immagine restano testo letterale, mai caricati (Promessa 6).
-    rule.onNodeWithText("Sole previsto ![img](https://esempio.invalid/x.png)").assertIsDisplayed()
+    // Testo semplice: dell'immagine resta al piu' il suo nome, mai i segni ne' un caricamento (Promessa 6).
+    rule.onNodeWithText("Sole previsto", substring = true).assertIsDisplayed()
+    assertEquals(0, rule.onAllNodesWithText("![", substring = true).fetchSemanticsNodes().size)
     // Azione sicura "Apri in Fluid Weather" visibile solo per URI valido (req-0-1), assente per javascript: (req-0-2).
     rule.onNodeWithTag("from-apps-open-req-0-1").assertIsDisplayed().performClick()
     assertEquals(1, openedPages.size)
@@ -165,8 +167,12 @@ class AssistUiTest {
     assertEquals(0, rule.onAllNodesWithText("javascript:alert(1)").fetchSemanticsNodes().size)
     rule.onNodeWithTag("from-apps-open-req-0-2").assertDoesNotExist()
 
-    // Cancellazione singola voce.
+    // Cancellazione singola voce, con conferma.
     rule.onNodeWithTag("from-apps-delete-req-0-1").performClick()
+    rule.waitForIdle()
+    assertEquals(emptyList<String>(), deletedEntries)
+    rule.onAllNodesWithText("Elimina").onLast().performClick()
+    rule.waitForIdle()
     assertEquals(listOf("req-0-1"), deletedEntries)
 
     // Cancellazione per app con conferma FluidAlert.

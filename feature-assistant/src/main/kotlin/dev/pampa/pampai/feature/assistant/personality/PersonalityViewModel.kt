@@ -13,9 +13,11 @@ import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -40,13 +42,19 @@ class PersonalityViewModel @Inject constructor(
   /** Le frasi di esito («Salvata», «Troppo lunga»…), una alla volta. */
   val messages: SharedFlow<String> = feedback.asSharedFlow()
 
+  /** Quanti salvataggi della persona non sono riusciti: la pagina sa che la bozza non e' ancora al sicuro. */
+  val saveFailed: StateFlow<Int> get() = saveFailures
+  private val saveFailures = MutableStateFlow(0)
+
   init {
     viewModelScope.launch { store.ensureLoaded() }
   }
 
   /** «Salva»: il testo scritto, nelle tre sezioni. */
   fun save(text: String) = viewModelScope.launch {
-    report(store.applyUserEdit(text, clock()), saved = PersonalityTexts.SAVED)
+    val result = store.applyUserEdit(text, clock())
+    if (result is PersonalityWriteResult.Refused) saveFailures.update { it + 1 }
+    report(result, saved = PersonalityTexts.SAVED)
   }
 
   /** «Torna all'originale», dopo la conferma. */

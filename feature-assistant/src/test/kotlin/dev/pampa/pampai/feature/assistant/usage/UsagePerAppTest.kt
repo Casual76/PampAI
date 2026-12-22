@@ -244,7 +244,8 @@ class UsagePerAppTest {
 
         val err = withTimeout(3_000L) { vm.actionError.filterNotNull().first() }
         assertNotNull(err)
-        assertTrue(err.contains("SQLiteException"))
+        // Parole per la persona, mai il nome tecnico dell'errore.
+        assertEquals("Non sono riuscita ad aggiornare il tetto giornaliero. Il limite precedente resta attivo.", err)
       }
     } finally {
       store.clear()
