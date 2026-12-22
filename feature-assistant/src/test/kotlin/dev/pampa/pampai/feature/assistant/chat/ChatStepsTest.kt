@@ -94,6 +94,15 @@ class ChatStepsTest {
     assertEquals(1, steps.steps.size)
   }
 
+  /** Un tentativo rifiutato prima di fare qualunque cosa non è «Ho avviato un timer»: restano i passi di ciò che è successo. */
+  @Test
+  fun aRefusedAttemptIsNotAStep() {
+    val refused = PampaiToolTrace("timer_crea", "{}", 1, false, 10, "", started = false)
+    val sent = PampaiToolTrace("timer_crea", "{}", 1, true, 10, "")
+    assertTrue(ChatSteps.fromRun(run(tools = listOf(refused))) { null }.isEmpty())
+    assertEquals(listOf("Ho avviato un timer"), ChatSteps.fromRun(run(tools = listOf(refused, sent))) { null }.map { it.line })
+  }
+
   @Test
   fun savedRunRebuildsTheSameSteps() {
     val run = run(tools = listOf(PampaiToolTrace("voti_leggi", "{}", 100, true, 10, "", app = "Registro di prova")))

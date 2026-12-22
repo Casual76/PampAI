@@ -11,6 +11,7 @@ import dev.antigravity.fluidengine.storage.EngineSettingsStore
 import dev.pampa.pampai.core.assistant.db.ConversationsRepository
 import dev.pampa.pampai.core.assistant.runtime.ExactModel
 import dev.pampa.pampai.core.assistant.runtime.PampaiConfirmationGate
+import dev.pampa.pampai.core.assistant.runtime.unsentLoss
 import dev.pampa.pampai.core.assistant.settings.SettingPlanResult.Ready
 import dev.pampa.pampai.core.assistant.settings.SettingPlanResult.Refused
 import dev.pampa.pampai.core.assistant.settings.SettingValues.norm
@@ -30,6 +31,8 @@ class SettingChangePlanner(
   private val engine: EngineSettingsStore,
   private val conversations: ConversationsRepository,
   private val ports: SettingPorts,
+  /** Quante domande in coda o non inviate se ne vanno con la cronologia. */
+  private val unsent: () -> Int = { 0 },
 ) {
 
   suspend fun plan(request: SettingRequest): SettingPlanResult {
@@ -408,7 +411,7 @@ class SettingChangePlanner(
       "cancella_cronologia" -> Ready(
         SettingPlan(
           entry, summary = "Ho cancellato tutta la cronologia delle chat", beforeLabel = "Tutte le chat", afterLabel = "Cancellate",
-          confirm = SettingConfirm("Cancellare tutta la cronologia delle chat?", irreversible), op = SettingOp.DeleteAllChats,
+          confirm = SettingConfirm("Cancellare tutta la cronologia delle chat?", unsentLoss(unsent()) + irreversible), op = SettingOp.DeleteAllChats,
         ),
       )
       "cancella_ricordi" -> Ready(

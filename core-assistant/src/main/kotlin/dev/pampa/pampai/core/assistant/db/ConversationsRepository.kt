@@ -333,7 +333,9 @@ internal interface BranchFiles {
 private data class ChipJson(val id: String, val value: String? = null)
 
 @Serializable
-private data class TraceJson(val name: String, val millis: Long, val ok: Boolean, val chars: Int, val args: String = "", val preview: String = "", val app: String? = null, val outcome: String? = null)
+private data class TraceJson(val name: String, val millis: Long, val ok: Boolean, val chars: Int, val args: String = "", val preview: String = "", val app: String? = null, val outcome: String? = null, val started: Boolean = true)
+
+private fun PampaiToolTrace.toJson() = TraceJson(name, millis, ok, chars, args, preview, app, outcome?.name, started)
 
 @Serializable
 private data class RunModelJson(val provider: String, val tier: String, val model: String)
@@ -955,7 +957,7 @@ class ConversationsRepository internal constructor(
         costUsd = log.usage?.costUsd,
         waitedSeconds = log.waitedSeconds,
         toolTracesJson = json.encodeToString(
-          if (traces.isNotEmpty()) traces.map { TraceJson(it.name, it.millis, it.ok, it.chars, it.args, it.preview, it.app, it.outcome?.name) }
+          if (traces.isNotEmpty()) traces.map { it.toJson() }
           else log.tools.map { TraceJson(it.name, it.millis, it.ok, it.chars) },
         ),
         outcome = outcome,
@@ -1002,7 +1004,7 @@ class ConversationsRepository internal constructor(
           ),
         ),
         promptTokens = null, completionTokens = null, costUsd = null, waitedSeconds = 0,
-        toolTracesJson = traces.takeIf { it.isNotEmpty() }?.let { list -> json.encodeToString(list.map { TraceJson(it.name, it.millis, it.ok, it.chars, it.args, it.preview, it.app, it.outcome?.name) }) },
+        toolTracesJson = traces.takeIf { it.isNotEmpty() }?.let { list -> json.encodeToString(list.map { it.toJson() }) },
         outcome = outcome, error = error,
       ),
     )
@@ -1183,34 +1185,37 @@ class ConversationsRepository internal constructor(
    * adesso.
    *
    * Una domanda nuova guarda quelle subito sopra, finche' le risposte sono interrotte: dopo una risposta finita e' un'altra
-   * cosa. Una che chiede solo di continuare ([goesOn]) non chiede un'azione nuova, e non dice quale cosa riprende: da lei in su
-   * si guardano **tutte** le domande interrotte del cammino, qualunque cosa ci sia in mezzo, anche se intanto erano state
-   * modificate. Mai le domande di un altro ramo. Vuoto se non si era interrotto niente.
+   * cosa. Una che chiede solo di continuare non chiede un'azione nuova, e non dice quale cosa riprende: da lei in su si guardano
+   * **tutte** le domande interrotte del cammino, qualunque cosa ci sia in mezzo, anche se intanto erano state modificate. Mai le
+   * domande di un altro ramo. Vuoto se non si era interrotto niente.
+   *
+   * [resuming]: lo dicono le parole della persona di adesso. [mayResume] lo legge dal testo di un messaggio salvato, dove puo'
+   * esserci anche un testo di altri.
    */
-  suspend fun interruptedBefore(turn: Turn, goesOn: (String) -> Boolean): Set<String> {
+  suspend fun interruptedBefore(turn: Turn, resuming: Boolean, mayResume: (String) -> Boolean): Set<String> {
     val asked = messageDao.get(turn.questionId) ?: return emptySet()
     val cut = interruptedQuestions(turn.conversationId)
-    var resuming = goesOn(asked.text)
+    var wholePath = resuming || mayResume(asked.text)
     val lineages = LinkedHashSet(replacedBy(asked, cut))
     var interrupted = lineages.isNotEmpty()
     // Di solito la prima risposta e' conclusa e ci si ferma li': bastano poche righe. La chat intera solo se serve risalire.
     var all = emptyMap<Long, MessageEntity>()
     suspend fun find(id: Long?): MessageEntity? {
-      if (resuming && all.isEmpty()) all = messageDao.listByConversation(turn.conversationId).associateBy { it.id }
+      if (wholePath && all.isEmpty()) all = messageDao.listByConversation(turn.conversationId).associateBy { it.id }
       return id?.let { all[it] ?: messageDao.get(it) }
     }
     var answer = find(turn.historyLeafId)
     while (answer != null && answer.role == MessageRole.ASSISTANT.name) {
       val question = find(answer.parentId) ?: break
-      val resumes = goesOn(question.text)
-      resuming = resuming || resumes
-      val replaced = if (resuming) replacedBy(question, cut) else emptyList()
+      val resumes = mayResume(question.text)
+      wholePath = wholePath || resumes
+      val replaced = if (wholePath) replacedBy(question, cut) else emptyList()
       val stopped = answer.status in InterruptedTurns.STATUSES || replaced.isNotEmpty() || cut.any { it.id == question.id }
       if (stopped || resumes) {
         interrupted = interrupted || stopped
         lineages += question.id.toString()
         lineages += replaced
-      } else if (!resuming) break
+      } else if (!wholePath) break
       answer = find(question.parentId)
     }
     return if (interrupted) lineages else emptySet()
@@ -1801,7 +1806,7 @@ class ConversationsRepository internal constructor(
         FailureDetail(ProviderId.fromId(f.provider), f.reason?.let { name -> SwitchReason.entries.firstOrNull { it.name == name } }, f.httpCode, f.message, f.retryAtMillis)
       },
       promptTokens = promptTokens, completionTokens = completionTokens, costUsd = costUsd, waitedSeconds = waitedSeconds,
-      tools = toolTracesJson?.let { runCatching { json.decodeFromString<List<TraceJson>>(it) }.getOrNull() }?.map { PampaiToolTrace(it.name, it.args, it.millis, it.ok, it.chars, it.preview, it.app, it.outcome?.let { name -> ToolOutcome.entries.firstOrNull { it.name == name } }) } ?: emptyList(),
+      tools = toolTracesJson?.let { runCatching { json.decodeFromString<List<TraceJson>>(it) }.getOrNull() }?.map { PampaiToolTrace(it.name, it.args, it.millis, it.ok, it.chars, it.preview, it.app, it.outcome?.let { name -> ToolOutcome.entries.firstOrNull { it.name == name } }, it.started) } ?: emptyList(),
       outcome = outcome, error = error, contextTokens = contextTokens, contextWindow = contextWindow,
       contextMeasured = stored?.context?.measured, contextModel = stored?.context?.model,
       dayLimitedBefore = stored?.dayLimitedBefore?.mapNotNull { ProviderId.fromId(it) }.orEmpty(),

@@ -59,12 +59,12 @@ class SessionCardStepsTest {
     outcome = ToolOutcome.COMPLETED,
   )
 
-  private fun run(): Run =
-    AnswerSourcesFixture.run(21, AnswerSourcesFixture.all, listOf(trace), routerModel = "router-finto", chatModel = "chat-finto")
+  private fun run(tools: List<PampaiToolTrace>): Run =
+    AnswerSourcesFixture.run(21, AnswerSourcesFixture.all, tools, routerModel = "router-finto", chatModel = "chat-finto")
 
-  private fun show(locked: Boolean = false) {
+  private fun show(locked: Boolean = false, tools: List<PampaiToolTrace> = listOf(trace)) {
     val answer = ChatVmFixture.answer(21, 20, "Domani a Firenze piove (risposta di prova).")
-    val exchange = Exchange("m20", "Che tempo fa domani?", assistant = answer, run = run())
+    val exchange = Exchange("m20", "Che tempo fa domani?", assistant = answer, run = run(tools))
     rule.setContent {
       PampaiTheme(EngineSettings()) {
         SessionModalRoot(1L) {
@@ -105,6 +105,13 @@ class SessionCardStepsTest {
     val technical = listOf("router-finto", "chat-finto", "1234", "1.234", "citta", "Pioggia di prova", "meteo_leggi")
     assertFalse("niente dettagli tecnici: $read", read.any { line -> technical.any { it in line } })
     assertFalse("niente millisecondi: $read", read.any { Regex("""\d+\s?ms\b""").containsMatchIn(it) })
+  }
+
+  @Test
+  fun popupHidesARefusedAttempt() {
+    show(tools = listOf(PampaiToolTrace("timer_crea", "{}", 1, ok = false, chars = 10, preview = "", outcome = ToolOutcome.ERROR, started = false)))
+    rule.onNodeWithTag(SESSION_STEPS_TAG, useUnmergedTree = true).assertDoesNotExist()
+    assertTrue(reading().toString(), reading().none { "timer" in it })
   }
 
   @Test

@@ -95,6 +95,10 @@ class HistoryViewModel @Inject constructor(
   internal val unlisted = conversations.observeUtilityChatIds().survivingDatabaseErrors(emptyList(), "comandi rapidi")
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+  /** Le domande in coda o non inviate, di qualunque chat: in Room non ci sono, e «Elimina tutto» le porta via. */
+  internal val unsent = runtime.liveTrack.map { it.outsideRoom }.distinctUntilChanged()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
   val unread get() = runtime.replies.unread
   val replyNotices get() = runtime.replies.notices
   internal suspend fun answeredChats(ids: List<Long>): List<ReplyTitle> = try {

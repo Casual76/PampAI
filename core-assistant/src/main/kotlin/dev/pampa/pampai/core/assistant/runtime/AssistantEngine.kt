@@ -545,6 +545,8 @@ class AssistantEngine @Inject constructor(
       conversations.delete(id)
     }
 
+    override fun unsentQuestions(): Int = runtime.unsentInSavedChats
+
     override suspend fun deleteAll() {
       runtime.selectConversation(null)
       runtime.selectSessionConversation(null)
@@ -700,11 +702,12 @@ class AssistantEngine @Inject constructor(
     if (savedShared || anchor is Anchor.Regenerate && request.source == "share") run.words = ""
     val attached = if (anchor !is Anchor.Continue) conversations.pendingAttachmentsOf(started.questionId) else request.attachments
     run.request = request.copy(question = run.question, attachments = attached, words = run.words)
-    // Dopo una risposta interrotta il registro guarda anche le azioni gia' partite li'. Rifarle lo chiedono solo le parole della
-    // persona; a cercare piu' indietro basta un messaggio che dice di continuare, chiunque l'abbia scritto: si chiede di piu'.
-    val interrupted = conversations.interruptedBefore(started) { RepeatWishes.of(it) == RepeatWish.CONTINUE }
+    // Dopo una risposta interrotta il registro guarda anche le azioni gia' partite li'. Le parole della persona si leggono una
+    // volta sola: decidono se rifarle e fin dove cercarle. Nei messaggi salvati basta che uno possa essere una ripresa.
+    val wish = RepeatWishes.of(run.words)
+    val interrupted = conversations.interruptedBefore(started, resuming = wish == RepeatWish.CONTINUE, RepeatWishes::mayResume)
       .takeIf { it.isNotEmpty() }
-      ?.let { InterruptedBefore(it, RepeatWishes.of(run.words)) }
+      ?.let { InterruptedBefore(it, wish) }
     val toolAttempt = operationLedger.attempt(started.conversationId, started.questionId.toString(), started.assistantId, isWrite = { SourceBridgePolicy.actionFor(it, registry.find(it)?.isAction == true) }, interrupted = interrupted, reconcile = receiptActions::reconcile)
     // A voce, da bloccato o da un'altra app il foglio di una ripetizione non si puo' mostrare.
     val canAsk = request.mode != AskMode.VOICE && !run.locked && !request.fromExternalApp && request.surface != Surface.ASSIST
@@ -1160,7 +1163,7 @@ class AssistantEngine @Inject constructor(
         conversations.acceptRead(conversationId, started.questionId.toString(), messageId, history.dispatchAttempt, call, it, output, finished)
       } }
       conversations.complete(messageId, result.answer, result.chips, result.followUps)
-      conversations.addRun(conversationId, messageId, result.log, finished, if (turnPrivacy.privateTurn) "private" else "ok", null, tools.toolContext.traces, context?.tokens, context?.window, run.imageInterpretations.toList(),
+      conversations.addRun(conversationId, messageId, result.log, finished, if (turnPrivacy.privateTurn) "private" else "ok", null, shownTools(run, tools.toolContext, result), context?.tokens, context?.window, run.imageInterpretations.toList(),
         contextMeasured = context?.measured, contextModel = context?.model, sources = tools.toolContext.answerSources)
       conversations.touch(conversationId, finished, result.provider)
       // B2: da bloccato non sovrascrivere gruppi, strumenti caricati o riassunti della conversazione sbloccata.
@@ -1260,6 +1263,18 @@ class AssistantEngine @Inject constructor(
       result.toolsUsed.any { MemoryProvenance.readsExternal(it) } ||
       result.log.tools.any { MemoryProvenance.readsExternal(it.name) }
 
+  /** Le tracce da salvare. Senza, restano gli strumenti che conta l'orchestratore, col segno di quelli che non hanno girato. */
+  private fun shownTools(run: AnswerRun, ctx: PampaiToolContext, result: dev.antigravity.fluidengine.ai.orchestrator.AskResult): List<PampaiToolTrace> =
+    ctx.traces.ifEmpty {
+      result.log.tools.map { PampaiToolTrace(it.name, "", it.millis, it.ok, it.chars, "", started = worked(it.name, emptyList(), run.registry)) }
+    }
+
+  /** Falso se in questa risposta [name] non ha fatto niente. Un'azione senza traccia non ha girato: l'ha fermata il registro. */
+  private fun worked(name: String, traces: List<PampaiToolTrace>, registry: ToolRegistry<PampaiToolContext>): Boolean {
+    val own = traces.filter { it.name == name }
+    return if (own.isEmpty()) !SourceBridgePolicy.actionFor(name, registry.find(name)?.isAction == true) else own.any { it.started }
+  }
+
   /**
    * F12.pampai.6b3 (§ 3.1, § 3.3) · I suggerimenti di seguito si chiedono in questa domanda (la riga del prompt di sistema,
    * e dalla tappa 8 `AskInput.followUps`)? Solo coi fatti stabili per la conversazione: l'interruttore, la superficie, il modo.
@@ -1328,7 +1343,8 @@ class AssistantEngine @Inject constructor(
     }
     run.live.value = AssistantState.Done(
       question = question, answer = result.answer, chips = result.chips, provider = result.provider, mode = request.mode,
-      usage = result.usage, toolsUsed = result.toolsUsed, durationMillis = result.log.durationMillis, tierReached = result.tierReached,
+      usage = result.usage, toolsUsed = result.toolsUsed.filter { worked(it, toolContext.traces, run.registry) },
+      durationMillis = result.log.durationMillis, tierReached = result.tierReached,
       switches = result.log.switches, followUps = result.followUps,
     )
     // Dopo-turno memoria: solo fuori da tutte le guardie tassative, asincrono su IO, mai bloccante, mai in diagnostica.

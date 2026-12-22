@@ -773,6 +773,29 @@ class ParallelRuntimeTest {
   }
 
   @Test fun stopWhileSavingKeepsEdit() = stoppedEdit("salva")
+
+  @Test fun review5EditThenRegenerateAndSend() = withEngine { h ->
+    val id = h.savedChat()
+    val first = h.conversations.observeMessages(id).first().first()
+    val reached = CompletableDeferred<Unit>()
+    h.streamFlow = { kotlinx.coroutines.flow.flow { reached.complete(Unit); awaitCancellation() } }
+    runtime.selectConversation(id)
+    runtime.submit(AssistantRequest(id, "Domanda corretta", AskMode.TEXT, anchor = Anchor.Edit(first.id)))
+    val run = async { h.serve() }
+    withTimeout(15_000) { reached.await() }
+    runtime.cancelAll()
+    assertTrue(withTimeout(10_000) { run.await() }.cancelled)
+    val stopped = h.conversations.observeMessages(id).first().last()
+    assertEquals(dev.pampa.pampai.core.assistant.db.MessageStatus.CANCELLED, stopped.status)
+    assertTrue(unsent.isEmpty())
+    h.streamFlow = null
+    runtime.submit(AssistantRequest(id, "Domanda corretta", AskMode.TEXT, anchor = Anchor.Regenerate(stopped.id)))
+    assertTrue(withTimeout(15_000) { h.serve() }.answer != null)
+    runtime.submit(AssistantRequest(id, "E dopo?", AskMode.TEXT))
+    assertTrue(withTimeout(15_000) { h.serve() }.answer != null)
+    assertEquals(listOf("Prima", "Domanda corretta", "E dopo?"), h.db.messages().listByConversation(id).filter { it.role == "USER" }.map { it.text })
+    assertTrue(unsent.isEmpty())
+  }
   @Test fun stopWhileThinkingKeepsEdit() = stoppedEdit("pensa")
   @Test fun stopAfterTextKeepsEdit() = stoppedEdit("scrive")
 
@@ -1133,6 +1156,44 @@ class ParallelRuntimeTest {
     io.mockk.clearMocks(notifications, answers = false)
     h.engine.settingChanges.cleanup.deleteAll()
     (ids + key).forEach { verify(atLeast = 1) { notifications.cancelResult(it) } }
+  }
+
+  /**
+   * Quante domande la conferma di «Elimina tutto» deve dire: quelle che non sono ancora in Room, ovunque stiano. La conferma di
+   * Aria non conta quelle delle chat nuove già in partenza: cancellando la cronologia restano.
+   */
+  @Test fun deleteAllCountsWhatIsNotSaved() = withEngine { h ->
+    val id = h.savedChat()
+    val answer = h.conversations.observeMessages(id).first().last().id
+    val cleanup = h.engine.settingChanges.cleanup
+    fun counts() = runtime.liveTrack.value.outsideRoom to cleanup.unsentQuestions()
+    assertEquals(0 to 0, counts())
+    runtime.selectConversation(id)
+    runtime.submit(AssistantRequest(id, "Fermata", AskMode.TEXT))
+    runtime.cancel()
+    assertEquals("una bolla", 1 to 1, counts())
+    assertNotNull(takeBack(id))
+    assertEquals("ripresa nel campo", 1 to 1, counts())
+    runtime.submit(AssistantRequest(id, "In partenza", AskMode.TEXT))
+    assertEquals(2 to 1, counts())
+    runtime.submit(AssistantRequest(id, "In coda", AskMode.TEXT))
+    runtime.submit(AssistantRequest(id, "Prima", AskMode.TEXT, anchor = Anchor.Regenerate(answer)))
+    assertEquals("«Rigenera» non è una domanda in più", 3 to 2, counts())
+    runtime.selectConversation(null)
+    runtime.submit(AssistantRequest(null, "In un'altra chat", AskMode.TEXT))
+    assertEquals(4 to 2, counts())
+    assertNotNull(h.serve().answer)
+    assertEquals("la prima adesso è in Room", 3 to 1, counts())
+    cleanup.deleteAll()
+    assertEquals(0, cleanup.unsentQuestions())
+    assertTrue(runtime.liveTrack.value.newChats.any { it.title == "In un'altra chat" })
+    runtime.cancelAllBeforeDelete()
+    assertEquals(0 to 0, counts())
+    // Appena è scritta non è più da contare, anche se Aria sta ancora pensando.
+    runtime.submit(AssistantRequest(null, "Nuova", AskMode.TEXT))
+    assertEquals(1 to 0, counts())
+    runtime.questionSaved(checkNotNull(runtime.takePendingRequest()).token)
+    assertEquals(0 to 0, counts())
   }
 
   /** Cancellare la chat mentre Aria pensa a una modifica: di una chat che non c'è più non resta una bolla. */

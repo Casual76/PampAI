@@ -133,6 +133,7 @@ class RepeatMatrixTest {
   // ── il banco: il motore vero, il registro vero, un timer che conta ────────────────────────────────────────────────
 
   private class Timer : AiTool<PampaiToolContext> {
+    var suppress = false
     val calls = CopyOnWriteArrayList<String>()
     override val name = "timer_crea"
     override val group = PampaiGroup.ARIA
@@ -140,12 +141,14 @@ class RepeatMatrixTest {
     override val parameters = Schema.obj(mapOf("durata" to Schema.str("durata"), "etichetta" to Schema.str("etichetta")))
     override val isAction = true
     override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
+      if (suppress) return dev.pampa.pampai.core.assistant.receipts.notStarted("rifiuto universale di prova")
       calls += args.getValue("durata").jsonPrimitive.content
       return ToolOutput(STARTED, result = ToolResultDetails(ToolOutcome.ACCEPTED))
     }
   }
 
   private inner class Bench(name: String) {
+    fun suppressAll() { timer.suppress = true }
     private val timer = Timer()
     private val db: PampaiDatabase
     /** Due motori sullo stesso archivio: il secondo non ha mai visto la chat, come dopo aver chiuso e riaperto l'app. */
@@ -339,6 +342,16 @@ class RepeatMatrixTest {
       bench.step(How.CONTINUE, listOf(SAME, OTHER, THIRD))
     }
     bench.finish(5 * 3 * 2 * 6)
+  }
+
+  @Test fun review5MatrixDetectsAllRepeatsSuppressed() = runBlocking {
+    val bench = Bench("r5-mutation.db")
+    bench.start("r5", End.STOP) { true }
+    assertTrue(bench.wrong.toString(), bench.wrong.isEmpty())
+    bench.suppressAll()
+    bench.step(How.CONTINUE, listOf(SAME, OTHER))
+    val failure = runCatching { bench.finish(1) }.exceptionOrNull()
+    assertTrue("$failure", failure is AssertionError && bench.wrong.any { "partiti, atteso [5 minuti], trovato []" in it })
   }
 
   private companion object {

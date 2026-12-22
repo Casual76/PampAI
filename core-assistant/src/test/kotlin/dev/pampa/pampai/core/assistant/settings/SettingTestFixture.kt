@@ -135,6 +135,8 @@ internal class FakeSettingPorts : SettingPorts {
 internal class RecordingCleanup(private val conversations: ConversationsRepository) : ConversationCleanup {
   val deleted = mutableListOf<Long>()
   var deletedAll = 0
+  var unsent = 0
+  override fun unsentQuestions() = unsent
   override suspend fun deleteConversation(id: Long) {
     deleted += id
     conversations.delete(id)

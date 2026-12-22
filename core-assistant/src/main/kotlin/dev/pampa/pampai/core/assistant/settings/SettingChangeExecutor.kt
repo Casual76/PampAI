@@ -35,6 +35,9 @@ interface ConversationCleanup {
   suspend fun deleteConversation(id: Long)
 
   suspend fun deleteAll()
+
+  /** Le domande in coda o non inviate che [deleteAll] porta via: la conferma le dice. */
+  fun unsentQuestions(): Int = 0
 }
 
 /**
@@ -70,7 +73,7 @@ class SettingChangeExecutor(
   ) : this(pampai, ai, engine, personality, changes, conversations, ports, System::currentTimeMillis, { UUID.randomUUID().toString() })
 
   private val components = SettingComponents(pampai, ai, engine, ports)
-  private val planner = SettingChangePlanner(components, pampai, ai, engine, conversations, ports)
+  private val planner = SettingChangePlanner(components, pampai, ai, engine, conversations, ports) { cleanup.unsentQuestions() }
   private val pampaiStore = pampai
   private val aiStore = ai
   private val engineStore = engine

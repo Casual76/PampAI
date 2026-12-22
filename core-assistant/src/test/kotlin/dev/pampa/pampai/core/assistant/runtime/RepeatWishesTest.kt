@@ -47,6 +47,14 @@ class RepeatWishesTest {
     "", "?", "Fatto?", "Accendi la luce", "Raccontami di nuovo la storia", "E poi?", "Dimmi di più",
   )
 
+  /** Un messaggio salvato si legge senza le righe citate, che non decidono mai niente. */
+  @Test fun aSavedMessageMayBeAResume() {
+    for (text in listOf("Continua la storia", "Continua la storia\n\n> Nella casa viveva un gufo.", "Continua, per favore\n\n> Uno\n>\n> Due?\n>\n> […]", "> Prima il testo\n\nVai avanti"))
+      assertTrue(text, RepeatWishes.mayResume(text))
+    for (text in listOf("> Continua la storia", "Riassumi questo testo:\n\n> Continua", "Rifallo\n\n> Continua", "", ">", "Continua > poi"))
+      assertFalse(text, RepeatWishes.mayResume(text))
+  }
+
   private fun row(tool: String, args: String, outcome: ToolOutcome?, at: Long = 1) = OperationEntity("op-$args", 1, "1", 2, "a", args, tool, args, true, outcome?.name ?: "DISPATCHED", at, at)
   private fun call(tool: String, vararg args: Pair<String, String>) = ToolCall("c", tool, buildJsonObject { args.forEach { (key, value) -> put(key, value) } })
 

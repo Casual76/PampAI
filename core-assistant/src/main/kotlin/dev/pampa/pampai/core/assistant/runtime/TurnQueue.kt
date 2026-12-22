@@ -83,6 +83,15 @@ internal class TurnQueue(private val gone: (Long) -> Unit = {}) {
       .firstOrNull { it.originalKey == key && (it.newChat || it.key > 0) && !it.stopped && !it.discarded }?.key
   }
 
+  /** Le domande che non sono ancora in una chat di Room, ovunque: al lavoro ma non scritte, in attesa, non partite, riprese con la X. */
+  val outsideRoom get() = (running.values.filter { !it.kept && !it.discarded } + waiting + unsent.values + held.values).count(::asked)
+
+  /** Come [outsideRoom], ma senza quelle che partono lo stesso anche se le chat salvate se ne vanno. */
+  val outsideRoomInSavedChats get() = (waiting.filter { it.key > 0 } + unsent.values + held.values).count(::asked)
+
+  /** «Rigenera» non aggiunge una domanda: è già in Room. */
+  private fun asked(turn: Turn) = turn.request.anchor !is Anchor.Regenerate
+
   val unsentKeys get() = (unsent.values + held.values).mapTo(mutableSetOf()) { it.key }
   fun failedKey(token: Long) = unsent[token]?.key
   fun unsent(key: Long) = unsent.values.filter { it.key == key }.sortedBy { it.token }.map { it.queued }

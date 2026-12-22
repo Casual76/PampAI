@@ -4,6 +4,8 @@ import androidx.room.withTransaction
 import dev.antigravity.fluidengine.ai.provider.ToolCall
 import dev.antigravity.fluidengine.ai.tools.*
 import dev.pampa.pampai.core.assistant.db.*
+import dev.pampa.pampai.core.assistant.tools.badArguments
+import dev.pampa.pampai.core.assistant.tools.refusedArguments
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -72,6 +74,9 @@ internal fun receiptOf(previous: OperationEntity): ToolOutput {
 /** Una riga solo `DISPATCHED` non ha ancora un esito: e' incerta. */
 internal val OperationEntity.outcome: ToolOutcome get() = ToolOutcome.entries.firstOrNull { it.name == state } ?: ToolOutcome.UNCERTAIN
 
+/** Vero se lo strumento aveva rifiutato gli argomenti ([badArguments]). Una riga che non si legge bene non lo e'. */
+private val OperationEntity.refusedArguments: Boolean get() = outcome == ToolOutcome.ERROR && toReceipt().result.refusedArguments
+
 /** Vero se e' partita di sicuro: con un esito incerto, o senza, forse no. */
 internal val OperationEntity.certain: Boolean get() = outcome in setOf(ToolOutcome.COMPLETED, ToolOutcome.ACCEPTED, ToolOutcome.PARTIAL)
 
@@ -114,7 +119,8 @@ class LedgerAttempt internal constructor(
       // Different argument spellings or changed model calls during regeneration cannot bypass
       // recovery. A fresh attempt with prior writes requires a deliberate new USER request.
       // Un si' appena dato e' una richiesta della persona: due azioni diverse, due si', partono tutte e due.
-      val prior = if (write && !confirmed) dao.priorWrite(conversationId, lineage, attemptId, call.name) else null
+      // Una riga con gli argomenti rifiutati non ferma quella corretta: non era partita. Si salta solo lei, non quelle dopo.
+      val prior = if (write && !confirmed) dao.priorWrites(conversationId, lineage, attemptId, call.name).firstOrNull { !it.refusedArguments } else null
       prior ?: if (dao.reserve(row) == -1L) requireNotNull(dao.equivalent(conversationId, lineage, key)) else null
     }
     if (previous != null) {

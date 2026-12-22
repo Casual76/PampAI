@@ -45,11 +45,12 @@ internal object ChatSteps {
    * Correzioni dopo il collaudo sul Tab S9 (riga 6): **una risposta senza strumenti né ragionamento non ha passi**, quindi niente «Ci ho
    * lavorato…» e il posto resta vuoto (§ 4.2). Prima una risposta del solo modello riceveva un passo di ragionamento
    * inventato («Frullo le idee…»): il run non salva il ragionamento, e sopra una risposta rifatta al volo o arrivata dopo
-   * 75 s d'attesa si leggeva «Ci ho lavorato meno di un secondo». I passi sono nella forma «fatta» ([done]).
+   * 75 s d'attesa si leggeva «Ci ho lavorato meno di un secondo». I passi sono nella forma «fatta» ([done]): un tentativo
+   * rifiutato prima di fare qualunque cosa non e' un passo.
    */
   fun fromRun(run: Run, appPackage: (String) -> String?): List<AiStatusStep> {
     if (run.outcome == LOCAL_OUTCOME || run.outcome == STOPPED_OUTCOME) return emptyList()
-    val tools = run.tools.map { trace ->
+    val tools = run.tools.filter { it.started }.map { trace ->
       toolStep(trace.name, trace.app, trace.app?.let(appPackage))
     }
     // Correzioni dopo il collaudo sul Tab S9, giro 2 (decisione dell'orchestratore, § 4.2: il posto resta vuoto solo «senza

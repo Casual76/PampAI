@@ -188,5 +188,10 @@ class HistorySearchHonestyTest {
     assertEquals("Tutte le 5 conversazioni, comprese 3 di soli comandi rapidi che non sono in elenco, con messaggi e allegati. Non si può annullare.", deleteAllMessage(2, 3))
     assertEquals("L'unica conversazione che hai, di soli comandi rapidi e quindi fuori dall'elenco, con messaggi e allegati. Non si può annullare.", deleteAllMessage(0, 1))
     assertEquals("Tutte le 4 conversazioni, di soli comandi rapidi e quindi fuori dall'elenco, con messaggi e allegati. Non si può annullare.", deleteAllMessage(0, 4))
+    // Le domande in coda o non inviate non sono in nessuna chat salvata.
+    assertEquals("L'unica conversazione che hai, con messaggi e allegati. Se ne va anche 1 domanda in coda o non inviata. Non si può annullare.", deleteAllMessage(1, 0, 1))
+    assertEquals("Tutte le 2 conversazioni, compresa 1 di soli comandi rapidi che non è in elenco, con messaggi e allegati. Se ne vanno anche 4 domande in coda o non inviate. Non si può annullare.", deleteAllMessage(1, 1, 4))
+    assertEquals("Se ne va 1 domanda in coda o non inviata. Non si può annullare.", deleteAllMessage(0, 0, 1))
+    assertEquals("Se ne vanno 2 domande in coda o non inviate. Non si può annullare.", deleteAllMessage(0, 0, 2))
   }
 }

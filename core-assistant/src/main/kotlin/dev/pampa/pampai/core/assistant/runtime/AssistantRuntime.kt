@@ -284,7 +284,7 @@ class AssistantRuntime @Inject constructor(
     modelSelection.activeAttempt.value = turn?.request?.modelPolicy.takeIf { current.isBusy }
     lastModeFlow.value = if (speakingHere) AskMode.VOICE else turn?.request?.mode ?: AskMode.TEXT
     liveTrackFlow.value = LiveTrack(app, session, owner, current, turns.pending(appKey),
-      turn?.takeIf { it.waited }?.token, turn?.token, appKey, turns.newChats(), turns.unsent(appKey), turn?.originalKey)
+      turn?.takeIf { it.waited }?.token, turn?.token, appKey, turns.newChats(), turns.unsent(appKey), turn?.originalKey, turns.outsideRoom)
     // Dopo la traccia: chi vede l'id nuovo deve poter già sapere di quale pagina è.
     activeConversation.value = app
     sessionConversation.value = session
@@ -535,7 +535,11 @@ class AssistantRuntime @Inject constructor(
    * non se ne va più da sola, quindi non può essere anche una bolla.
    */
   internal fun questionSaved(token: Long) {
-    synchronized(lock) { turns.open(token)?.kept = true }
+    synchronized(lock) {
+      turns.open(token)?.kept = true
+      // Il conto delle domande fuori da Room lo legge la conferma di «Elimina tutto».
+      refresh()
+    }
   }
 
   /** Un errore fuori dal turno, prima che la domanda sia in Room. Falso se è già nella chat. */
@@ -669,6 +673,9 @@ class AssistantRuntime @Inject constructor(
     jobs.forEach { it.join() }
     clearUnsent()
   }
+
+  /** Le domande in coda o non inviate che se ne vanno se Aria cancella la cronologia. */
+  internal val unsentInSavedChats: Int get() = synchronized(lock) { turns.outsideRoomInSavedChats }
 
   internal fun clearUnsent() = synchronized(lock) {
     turns.unsentKeys.forEach(::chatOpened)
@@ -1073,8 +1080,20 @@ data class LiveTrack(
   val unsent: List<QueuedRequest> = emptyList(),
   /** La chiave che la pagina aveva quando la sua domanda è partita. Una chat nuova la cambia con l'id di Room. */
   val bornAs: Long? = null,
+  /** Le domande di qualunque chat che non sono ancora in Room: «Elimina tutto» porta via anche queste. */
+  val outsideRoom: Int = 0,
 ) {
   val page get() = PageId(pageKey, bornAs)
+}
+
+/** Che cosa dice la conferma di «Elimina tutto» delle [count] domande che non sono in una chat salvata. [alone]: non se ne va altro. */
+fun unsentLoss(count: Int, alone: Boolean = false): String {
+  val also = if (alone) "" else "anche "
+  return when (count) {
+    0 -> ""
+    1 -> "Se ne va ${also}1 domanda in coda o non inviata. "
+    else -> "Se ne vanno $also$count domande in coda o non inviate. "
+  }
 }
 
 /** Una pagina della chat. [isSame] la riconosce anche mentre la chat nuova passa dalla sua chiave all'id di Room. */

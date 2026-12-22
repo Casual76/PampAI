@@ -148,6 +148,19 @@ class IncomingShareTest {
     assertEquals("share", sent.source)
   }
 
+  @Test fun review5ContinueWithQuoteOnExistingChat() {
+    val f = fixture()
+    mount(f)
+    type("Continua la storia")
+    share(f, "Nella casa viveva un gufo.")
+    choose(IncomingShare.ADD)
+    val sent = send(f)
+    assertEquals(1L, sent.conversationId)
+    assertEquals("Continua la storia\n\n> Nella casa viveva un gufo.", sent.question)
+    assertEquals("Continua la storia", sent.words)
+    assertEquals("share", sent.source)
+  }
+
   @Test fun openANewChatWhenThePersonSaysSo() {
     val f = fixture()
     mount(f)

@@ -24,6 +24,19 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ChatDeletionsTest {
+  @Test fun review5InventedDeleteFailsTheRealInventory() {
+    everyStatementIsInTheList()
+    val file = File.createTempFile("extra-dao", ".kt", context.cacheDir)
+    try {
+      file.writeText("""interface ExtraDao {
+        @Query("DELETE FROM messages WHERE id = :id")
+        suspend fun removeInvented(id: Long)
+      }""")
+      (sources as MutableList<File>).add(file)
+      val thrown = runCatching { everyStatementIsInTheList() }.exceptionOrNull()
+      assertTrue("$thrown", thrown is AssertionError && "ExtraDao.removeInvented" in thrown.message.orEmpty())
+    } finally { file.delete() }
+  }
   private val context: Context = ApplicationProvider.getApplicationContext()
 
   private val sources: List<File> = listOf("core-assistant", "feature-assistant", "app")

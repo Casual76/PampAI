@@ -74,6 +74,170 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class InterruptedHistoryTest {
+  private class Review5Timer : AiTool<PampaiToolContext> {
+    val seconds = java.util.concurrent.CopyOnWriteArrayList<Int>()
+    private val real = dev.pampa.pampai.core.assistant.tools.device.TimerCreaTool()
+    override val name = real.name
+    override val group = PampaiGroup.ARIA
+    override val description = real.description
+    override val parameters = real.parameters
+    override val isAction = true
+    override val needsConfirmation = false
+    override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
+      val duration = (args["durata"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+      val value = dev.pampa.pampai.core.assistant.tools.device.Durations.parseSeconds(duration)
+      if (value == null || value !in 1..86400) return real.run(args, ctx)
+      ctx.requireActions()?.let { return it }
+      seconds += value
+      return ToolOutput("inviato", result = ToolResultDetails(ToolOutcome.ACCEPTED))
+    }
+  }
+
+  private fun review5Harness(name: String, timer: Review5Timer) =
+    HistoryHarness(context, database(name), scope, holder = holderOf(timer)).also {
+      it.pampai = it.pampai.copy(quickCommands = true)
+      it.ai = it.ai.copy(actionsEnabled = true)
+    }
+
+  private fun HistoryHarness.review5Propose(vararg durations: String) {
+    val remaining = ArrayDeque(durations.toList())
+    streamHandler = {
+      remaining.removeFirstOrNull()?.let { d -> HistoryHarness.toolCall("timer_crea", """{"durata":"$d"}""", UUID.randomUUID().toString()) }
+        ?: listOf(HistoryHarness.text("Risposta inventata."), HistoryHarness.finish())
+    }
+  }
+
+  @Test fun review5ContinueWithQuote() = review5Continue(true)
+  @Test fun review5ContinueControl() = review5Continue(false)
+
+  private fun review5Continue(quote: Boolean) = runBlocking {
+    val timer = Review5Timer()
+    val h = review5Harness("r5-continue-$quote.db", timer)
+    val id = h.newChat()
+    stopped(h, id, "Metti un timer di 10 minuti e raccontami una storia") { req ->
+      if (req.messages.last() is Message.ToolResult) { emit(HistoryHarness.text("Una volta, in una foresta inventata molto lontana")); true }
+      else { HistoryHarness.toolCall(timer.name, ten.third).forEach { emit(it) }; false }
+    }
+    assertEquals(listOf(600), timer.seconds.toList())
+    stopped(h, id, "Continua la storia") { emit(HistoryHarness.text("Nella foresta inventata c'era una piccola casa")); true }
+    assertNotNull(h.ask(id, "Che ore sono?").answer)
+    assertEquals("local", h.conversations.observeRuns(id).first().last().outcome)
+    val words = "Continua la storia"
+    val question = if (quote) "$words\n\n> Nella casa viveva un gufo." else words
+    h.review5Propose("10 minuti")
+    val sheets = h.sheetsWhile(false) {
+      assertNotNull(h.ask(id, question) { if (quote) it.copy(source = "share", words = words) else it }.answer)
+    }
+    assertEquals(words, h.askInputs.last().toolContext.userQuestion)
+    assertEquals(question, h.db.messages().listByConversation(id).last { it.role == "USER" }.text)
+    val states = h.db.operations().writesOf(id).map { it.state }
+    val evidence = "quote=$quote seconds=${timer.seconds} sheets=$sheets states=$states told=${h.told()}"
+    assertEquals(evidence, listOf(600), timer.seconds.toList())
+    assertTrue(evidence, "gia' inviata" in h.told())
+  }
+
+  /** Una ripresa salvata con una citazione vale come ripresa anche per la domanda dopo, e se la si rigenera: si chiede sempre. */
+  @Test fun aSavedResumeWithAQuoteStillCounts() = runBlocking {
+    val quoted = "Continua la storia\n\n> Nella casa viveva un gufo.\n>\n> Rifallo"
+    fun shared(request: AssistantRequest, words: String) = request.copy(source = "share", words = words)
+    for (last in listOf("domanda", "rigenera")) {
+      val timer = FakeAction("timer_crea")
+      val (h, cid) = stoppedAfter("citazione-$last.db", timer, ten)
+      assertNotNull(h.ask(cid, "Che cos'e' il triathlon?").answer)
+      assertNotNull(h.ask(cid, quoted) { shared(it, "Continua la storia") }.answer)
+      val answer = h.conversations.observeMessages(cid).first().last().id
+      h.asksFor(timer, ten.third)
+      val sheets = h.sheetsWhile(yes = false) {
+        assertNotNull(
+          if (last == "domanda") h.ask(cid, "Adesso metti il timer").answer
+          else h.ask(cid, quoted) { shared(it, "").copy(anchor = Anchor.Regenerate(answer)) }.answer,
+        )
+      }
+      assertEquals("$last: $sheets", 1, sheets.size)
+      assertEquals(last, 0, timer.calls.size)
+    }
+  }
+
+  /** «Rifallo» o «Continua» in un testo di altri non e' un permesso: si chiede. */
+  @Test fun aQuoteNeverAllowsARepeat() = runBlocking {
+    for ((i, quote) in listOf("Rifallo", "Fallo di nuovo", "Continua").withIndex()) {
+      val timer = FakeAction("timer_crea")
+      val (h, cid) = stoppedAfter("citazione-permesso-$i.db", timer, ten)
+      h.asksFor(timer, ten.third)
+      val sheets = h.sheetsWhile(yes = false) { assertNotNull(h.ask(cid, "> $quote") { it.copy(source = "share", words = "") }.answer) }
+      assertEquals("$quote: $sheets", 1, sheets.size)
+      assertEquals(quote, 0, timer.calls.size)
+    }
+  }
+
+  /** I passaggi della risposta, dal turno vero a Room: un tentativo rifiutato o fermato dal registro non e' un'azione fatta. */
+  @Test fun refusedAttemptsAreNotSteps() = runBlocking {
+    val timer = Review5Timer()
+    val h = review5Harness("passaggi.db", timer)
+    suspend fun steps(cid: Long) = h.conversations.observeRuns(cid).first().last().tools.map { it.name to it.started }
+    fun used() = h.published.filterIsInstance<dev.antigravity.fluidengine.ai.orchestrator.AssistantState.Done>().last().toolsUsed
+    val refused = h.newChat()
+    h.review5Propose("un quarto d'ora")
+    assertNotNull(h.ask(refused, "Mi fai partire un timer di un quarto d'ora?").answer)
+    assertEquals(listOf("timer_crea" to false), steps(refused))
+    assertEquals(emptyList<String>(), used())
+    val corrected = h.newChat()
+    h.review5Propose("un quarto d'ora", "15 minuti")
+    assertNotNull(h.ask(corrected, "Mi fai partire un timer di un quarto d'ora?").answer)
+    assertEquals(listOf("timer_crea" to false, "timer_crea" to true), steps(corrected))
+    assertEquals(listOf("timer_crea"), used())
+    // «Rigenera»: il registro ferma il secondo timer prima dello strumento, che non lascia una traccia sua.
+    h.review5Propose("15 minuti")
+    val answer = h.conversations.observeMessages(corrected).first().last().id
+    assertNotNull(h.ask(corrected, "Rigenera") { it.copy(anchor = Anchor.Regenerate(answer)) }.answer)
+    assertEquals(listOf(900), timer.seconds.toList())
+    assertEquals(listOf("timer_crea" to false), steps(corrected))
+    assertEquals(emptyList<String>(), used())
+  }
+
+  @Test fun review5DurationsAndDates() = runBlocking {
+    val timer = Review5Timer()
+    val h = review5Harness("r5-dates.db", timer)
+    for (tail in listOf("1,5 ore", "2 giorni e 3 ore", "10 minuti per mezzodì", "10 minuti per Santo Stefano", "10 minuti per San Valentino", "10 minuti per Ognissanti", "10 minuti per l'Immacolata", "10 minuti per San Silvestro")) {
+      val q = "Metti un timer di $tail"
+      val before = h.askInputs.size
+      assertNotNull(h.ask(h.newChat(), q).answer)
+      assertEquals(q, before + 1, h.askInputs.size)
+      assertEquals(q, h.askInputs.last().question)
+      assertTrue(q, timer.seconds.isEmpty())
+    }
+    val before = h.askInputs.size
+    assertNotNull(h.ask(h.newChat(), "Metti un timer di 1.5 ore per la torta").answer)
+    assertEquals(before, h.askInputs.size)
+    assertEquals(listOf(5400), timer.seconds.toList())
+    h.review5Propose("2 giorni e 3 ore", "1,5 ore")
+    val id = h.newChat()
+    assertNotNull(h.ask(id, "Avvia il timer per la prova di un'ora e mezza").answer)
+    assertEquals(listOf(5400, 5400), timer.seconds.toList())
+    assertEquals(listOf("ERROR", "ACCEPTED"), h.db.operations().writesOf(id).map { it.state })
+    assertEquals(listOf(ToolOutcome.ACCEPTED), h.conversations.observeMessages(id).first().last().receipts.map { it.result.outcome })
+    val answer = h.conversations.observeMessages(id).first().last()
+    h.review5Propose("90 minuti")
+    assertNotNull(h.ask(id, "Rigenera") { it.copy(anchor = Anchor.Regenerate(answer.id)) }.answer)
+    assertEquals("una scrittura valida dopo un rifiuto resta protetta", listOf(5400, 5400), timer.seconds.toList())
+  }
+
+  @Test fun review5RegenerateAfterBadArguments() = runBlocking {
+    val timer = Review5Timer()
+    val h = review5Harness("r5-regen.db", timer)
+    val id = h.newChat()
+    h.review5Propose("un quarto d'ora")
+    assertNotNull(h.ask(id, "Mi fai partire un timer di un quarto d'ora?").answer)
+    val answer = h.conversations.observeMessages(id).first().last()
+    val row = h.db.operations().writesOf(id).single()
+    assertEquals("ERROR", row.state)
+    assertTrue(row.resultJson.orEmpty().contains("invalid_arguments"))
+    assertTrue(answer.receipts.isEmpty() && timer.seconds.isEmpty())
+    h.review5Propose("15 minuti")
+    assertNotNull(h.ask(id, "Rigenera") { it.copy(anchor = Anchor.Regenerate(answer.id)) }.answer)
+    val states = h.db.operations().writesOf(id).map { it.state }
+    assertEquals("states=$states told=${h.told()}", listOf(900), timer.seconds.toList())
+  }
   private val context: Context = ApplicationProvider.getApplicationContext()
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val opened = mutableListOf<PampaiDatabase>()
