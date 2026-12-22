@@ -27,4 +27,7 @@ internal val AriaChatStrings = FluidChatStrings(
   composerBusyPlaceholder = "Intanto scrivi la prossima...",
   composerEditing = "Modifica e rinvia...",
   assistantLabel = "Aria",
+  // Una parola sola per una risposta fermata, con o senza testo, nella chat e nel pop-up.
+  cancelledBeforeAnswer = "Fermata",
+  cancelledHere = "Fermata",
 )
