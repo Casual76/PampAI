@@ -38,7 +38,7 @@ object Dates {
   private val relatives = listOf("oggi", "domani", "dopodomani")
 
   // Le cifre sono scritte [0-9]: sul telefono «\d» accetta anche quelle di altri alfabeti.
-  private val iso = Regex("([0-9]{4})-([0-9]{2})-([0-9]{2})")
+  private val iso = Regex("([0-9]{4})-([0-9]{2})-([0-9]{2})(?: \\((${DayOfWeek.values().joinToString("|") { shortDay(it) }})\\))?")
   private val stamp = Regex("([0-9]{4}-[0-9]{2}-[0-9]{2})t([0-9]{2}:[0-9]{2})(?::00)?")
   private val numeric = Regex("([0-9]{1,2})/([0-9]{1,2})(?:/([0-9]{4}))?")
   private val dotted = Regex("([0-9]{1,2})\\.([0-9]{1,2})\\.([0-9]{4})")
@@ -51,7 +51,7 @@ object Dates {
    * **L'unica lettura** di giorni e ore, per tutti gli strumenti. Non interpreta: la frase intera deve essere una di queste forme, e
    * se avanza anche una parola e' `null`. Chi chiama e' quasi sempre il modello, che sa che giorno e' e riscrive ([unclear]).
    *
-   * - Giorno: `2026-12-23`; `23/12`, `23/12/2026`, `23.12.2026`; «23 dicembre», «23 dicembre 2026»; oggi, domani, dopodomani;
+   * - Giorno: `2026-12-23`, anche come lo scrive [label], `2026-12-23 (mer)`, se quel giorno e' davvero mercoledi'; `23/12`, `23/12/2026`, `23.12.2026`; «23 dicembre», «23 dicembre 2026»; oggi, domani, dopodomani;
    *   «mercoledi'»; «mercoledi' 23», «mercoledi' 23 dicembre» (anche con l'anno) solo se quel giorno e' davvero mercoledi'.
    *   Senza anno, o senza mese, e' la prima volta che capita, oggi compreso.
    * - Ora: `18:30`; «alle 18», «alle 18:30», «alle 8.05», «alle 6 e mezza», «alle 7 e un quarto», «alle 8 meno un quarto», anche
@@ -91,7 +91,9 @@ object Dates {
 
   private fun day(text: String, today: LocalDate): LocalDate? {
     relatives.indexOf(text).takeIf { it >= 0 }?.let { return today.plusDays(it.toLong()) }
-    iso.matchEntire(text)?.destructured?.let { (year, month, day) -> return date(day, month.toInt(), year, today) }
+    iso.matchEntire(text)?.destructured?.let { (year, month, day, name) ->
+      return date(day, month.toInt(), year, today)?.takeIf { name.isEmpty() || name == shortDay(it.dayOfWeek) }
+    }
     (numeric.matchEntire(text) ?: dotted.matchEntire(text))?.destructured?.let { (day, month, year) -> return date(day, month.toInt(), year, today) }
     worded.matchEntire(text)?.destructured?.let { (day, month, year) -> return date(day, months.indexOf(month) + 1, year, today) }
     val (name, rest) = named.matchEntire(text)?.destructured ?: return null
@@ -161,6 +163,7 @@ object Dates {
   private val spokenFull: DateTimeFormatter = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", Locale.ITALIAN)
   private val spokenShort: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.ITALIAN)
 
+  /** Come gli strumenti scrivono un giorno al modello: [moment] deve saperlo rileggere uguale, perche' il modello lo ricopia. */
   fun label(date: LocalDate): String = "$date (${shortDay(date.dayOfWeek)})"
 
   fun label(dateTime: LocalDateTime): String = "${label(dateTime.toLocalDate())} ${dateTime.toLocalTime().format(time)}"

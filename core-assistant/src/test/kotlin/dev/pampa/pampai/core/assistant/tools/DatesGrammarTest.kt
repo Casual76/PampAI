@@ -13,6 +13,7 @@ import org.junit.Test
  */
 class DatesGrammarTest {
   private val dayNames = listOf("lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica")
+  private val shortNames = listOf("lun", "mar", "mer", "gio", "ven", "sab", "dom")
   private val monthNames = listOf("gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre")
   private fun names(date: LocalDate) = dayNames[date.dayOfWeek.ordinal].let { setOf(it, it.replace("ì", "i"), it.replace("ì", "i'")) }
   private fun spelled(n: Int) = setOf("$n", "%02d".format(n))
@@ -28,6 +29,7 @@ class DatesGrammarTest {
       val d = date.dayOfMonth
       val m = date.monthValue
       put(date.toString(), date)
+      put("$date (${shortNames[date.dayOfWeek.ordinal]})", date)
       for (dd in spelled(d)) {
         val month = monthNames[m - 1]
         for (mm in spelled(m)) { put("$dd/$mm/${date.year}", date); put("$dd.$mm.${date.year}", date) }
@@ -119,6 +121,7 @@ class DatesGrammarTest {
         for (name in dayNames) check("$name $d", today, days)
         for (m in 0..13) {
           for (form in listOf("$d/$m", "$d.$m", "$d-$m", "$d/$m/2027", "$d.$m.2027", "$d-$m-2027", "$d/$m/27", "2027-%02d-%02d".format(m, d), "2027-$m-$d")) check(form, today, days)
+          for (name in shortNames) check("2027-%02d-%02d ($name)".format(m, d), today, days)
           val month = monthNames.getOrNull(m - 1) ?: continue
           for (form in listOf("$d $month", "$d $month 2027", "$d $month 27", "$d di $month")) check(form, today, days)
           for (name in dayNames) { check("$name $d $month", today, days); check("$name $d $month 2027", today, days); check("$name $d/$m", today, days) }
@@ -143,10 +146,10 @@ class DatesGrammarTest {
   }
 
   private val someDays = listOf(
-    "2026-12-23", "2027-02-28", "23/12", "8/1", "08/01/2027", "23.12.2026", "8.1.2027", "23 dicembre", "8 gennaio 2027", "oggi", "domani", "dopodomani", "lunedì", "mercoledi'", "venerdi",
+    "2026-12-23", "2026-12-23 (mer)", "2027-02-28", "23/12", "8/1", "08/01/2027", "23.12.2026", "8.1.2027", "23 dicembre", "8 gennaio 2027", "oggi", "domani", "dopodomani", "lunedì", "mercoledi'", "venerdi",
     "venerdì 8", "martedì 22", "mercoledì 23", "sabato 9", "venerdì 25 dicembre", "venerdì 8 gennaio 2027",
     // Queste non sono giorni: con qualunque ora accanto devono restare errori.
-    "venerdì 9", "martedì 23 dicembre", "31 febbraio", "2027-02-29", "31/11", "23.12", "8.05", "12", "il 23", "venerdì prossimo", "2–6 gennaio", "5 - 10 gennaio", "dal 5 al 10", "ieri", "mattina",
+    "venerdì 9", "martedì 23 dicembre", "31 febbraio", "2027-02-29", "2026-12-23 (gio)", "2026-12-23 mer", "23/12 (mer)", "31/11", "23.12", "8.05", "12", "il 23", "venerdì prossimo", "2–6 gennaio", "5 - 10 gennaio", "dal 5 al 10", "ieri", "mattina",
   )
 
   @Test fun everyDayWithEveryHour() {
@@ -176,6 +179,18 @@ class DatesGrammarTest {
       check("$phrase$word $phrase", monday, days)
     }
     verdict("parole in piu'", 100_000, 50)
+  }
+
+  /** Quello che gli strumenti scrivono al modello ([Dates.label]) si rilegge uguale: se una delle due cose cambia, questa cade. */
+  @Test fun whatTheToolsWriteIsReadBackTheSame() {
+    var date = monday.minusDays(400)
+    while (date < monday.plusDays(1_200)) {
+      assertEquals(date to null, Dates.moment(Dates.label(date), monday)?.let { it.date to it.time })
+      for (time in listOf(LocalTime.of(0, 0), LocalTime.of(1, 0), LocalTime.of(8, 5), LocalTime.of(12, 0), LocalTime.of(23, 59))) {
+        assertEquals(date to time, Dates.moment(Dates.label(date.atTime(time)), monday)?.let { it.date to it.time })
+      }
+      date = date.plusDays(1)
+    }
   }
 
   /** Maiuscole, spazi e apostrofi non contano; la forma ISO vale anche con la T e i secondi a zero, non con altri secondi o un fuso. */
