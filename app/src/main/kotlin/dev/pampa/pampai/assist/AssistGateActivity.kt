@@ -224,26 +224,33 @@ class AssistGateActivity : FinestraActivity() {
     val chiedeFoto = AiAssistError.NeedsImageEdit in step.needs
     val choices = step.choices
     val titolo = if (chiedeFoto && source.isTestVariant()) "${step.appName} · $TITOLO_PROVA" else step.appName
+    // La prima frase dice che cosa vuole l'app, e resta ferma sotto il suo nome; il resto scorre.
+    val fine = step.question.indexOf(". ")
+    val azione = if (fine < 0) step.question else step.question.take(fine + 1)
+    val seguito = step.question.drop(azione.length).trim()
     val messaggio = if (chiedeFoto) {
       val tastiera = host.policy.entryFor(step.packageName)?.requiresHistory == true || NotificheFoto.eTastiera(step.packageName)
-      "${step.question}\n\n${NotificheFoto.paragrafoConsenso(tastiera, riepilogoFoto)}"
+      listOf(seguito, NotificheFoto.paragrafoConsenso(tastiera, riepilogoFoto)).filter { it.isNotEmpty() }.joinToString("\n\n")
     } else {
-      step.question
+      seguito
     }
     val tasti = choices.map { scelta -> Finestra.Tasto(scelta.label) { decide(host, flow, step, scelta) } }
     aggiornaAvvisoNotifiche()
     mostra(
       Finestra(
         titolo = titolo,
+        azione = azione,
         messaggio = messaggio,
         // Due scelte stanno affiancate col «no» a sinistra; tre stanno in colonna nell'ordine dell'engine.
         tasti = if (tasti.size == 2) tasti.reversed() else tasti,
-        avviso = if (chiedeFoto) ({ if (avvisoNotifiche) AvvisoNotifiche(::attivaNotifiche) }) else null,
+        avviso = if (chiedeFoto) ({ attivo -> if (avvisoNotifiche) AvvisoNotifiche(attivo, ::attivaNotifiche) }) else null,
       ) { close(RESULT_CANCELED) },
     )
   }
 
   private fun attivaNotifiche() {
+    // Nel frattempo si e' gia' risposto: le Impostazioni si aprirebbero sopra l'app che chiede.
+    if (deciding || finestra?.risposta != false) return
     val stato = NotificheFoto.stato(this)
     val chiederaPermesso = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
       !stato.permesso && !permessoNegatoDefinitivamente
@@ -411,9 +418,9 @@ class AssistGateActivity : FinestraActivity() {
 
 /** L'avviso nel consenso per le foto quando le notifiche sono spente: senza, la conferma di una modifica non si vedrebbe. */
 @Composable
-private fun AvvisoNotifiche(onAttiva: () -> Unit) {
+private fun AvvisoNotifiche(attivo: Boolean, onAttiva: () -> Unit) {
   Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Text(NotificheFoto.AVVISO_NOTIFICHE, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-    FluidButton(NotificheFoto.AZIONE_NOTIFICHE, onClick = onAttiva, style = FluidButtonStyle.Tinted, fillWidth = true)
+    FluidButton(NotificheFoto.AZIONE_NOTIFICHE, onClick = onAttiva, enabled = attivo, style = FluidButtonStyle.Tinted, fillWidth = true)
   }
 }

@@ -46,14 +46,16 @@ internal class FinestraVista(private val rule: ComposeTestRule, val dialog: Dial
   /** La prima scritta: il nome dell'app che chiede. */
   val titolo: String get() = scritte().first()
 
+  /** Tutto quello che si legge fra il nome dell'app e i tasti: l'azione ferma in alto, poi i dettagli. */
   val messaggio: String
-    get() = scritteIn(rule.onNode(hasTestTag(FINESTRA_MESSAGGIO_TAG) and qui, useUnmergedTree = true).fetchSemanticsNode()).joinToString("\n")
+    get() = rule.onAllNodes((hasTestTag(FINESTRA_AZIONE_TAG) or hasTestTag(FINESTRA_MESSAGGIO_TAG)) and qui, useUnmergedTree = true)
+      .fetchSemanticsNodes().flatMap(::scritteIn).joinToString("\n")
 
-  /** I tasti in fondo, nell'ordine in cui si leggono sullo schermo: dall'alto, poi da sinistra. */
+  /** I tasti in fondo, nell'ordine in cui si leggono: dall'alto, poi da sinistra. Anche quelli che si raggiungono scorrendo. */
   val tasti: List<String>
-    get() = rule.onAllNodes(qui and hasClickAction() and !hasAnyAncestor(hasTestTag(FINESTRA_MESSAGGIO_TAG))).fetchSemanticsNodes()
+    get() = rule.onAllNodes(qui and hasClickAction() and !hasAnyAncestor(hasTestTag(FINESTRA_AVVISO_TAG))).fetchSemanticsNodes()
       .filter { it.config.getOrNull(SemanticsProperties.Role) == Role.Button }
-      .sortedWith(compareBy({ it.boundsInRoot.top }, { it.boundsInRoot.left })).map { scritteIn(it).joinToString() }
+      .sortedWith(compareBy({ it.positionInRoot.y }, { it.positionInRoot.x })).map { scritteIn(it).joinToString() }
 
   fun nodo(testo: String): SemanticsNodeInteraction = rule.onNode(qui and hasText(testo))
 

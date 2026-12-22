@@ -107,14 +107,6 @@ class FinestraConfermaTest {
   }
 
   @Test
-  fun tapOutsideMeansNo() = runBlocking {
-    val aperta = apri()
-    aperta.finestra.toccaFuori()
-    assertEquals(ConfirmationOutcome.REJECTED, aperta.esito.await())
-    assertTrue(aperta.controller.get().isFinishing)
-  }
-
-  @Test
   fun expiredRequestClosesTheWindow() = runBlocking {
     app.confirmations = AssistConfirmationBroker(app.confirmPresenter, 300L, 150L)
     val aperta = apri()
@@ -161,14 +153,16 @@ class FinestraConfermaTest {
     val finestra = aperta.finestra
     val inVista = { listOf("Pampa Mail: conferma", "Annulla", "Conferma").forEach { finestra.nodo(it).assertIsDisplayed() } }
     inVista()
-    repeat(3) { rule.onNode(hasTestTag(FINESTRA_MESSAGGIO_TAG)).performTouchInput { swipeUp() } }
+    val prima = rule.onNode(hasTestTag(FINESTRA_MESSAGGIO_TAG)).fetchSemanticsNode().positionInRoot.y
+    repeat(3) { rule.onNode(hasTestTag(FINESTRA_MESSAGGIO_TAG)).performTouchInput { swipeUp(startY = 300f, endY = 0f) } }
+    assertTrue("ha scorso", rule.onNode(hasTestTag(FINESTRA_MESSAGGIO_TAG)).fetchSemanticsNode().positionInRoot.y < prima)
     rule.waitForIdle()
     inVista()
     finestra.premi("Annulla")
     assertEquals(ConfirmationOutcome.REJECTED, aperta.esito.await())
   }
 
-  /** Schermo bassissimo e testo al 200 %: coi tasti fermi la domanda non si vedrebbe. Allora scorre tutto, e la domanda viene prima. */
+  /** Schermo bassissimo e testo al 200 %: coi tasti fermi i dettagli non si vedrebbero. Allora i tasti vengono dopo i dettagli. */
   @Test
   @Config(qualifiers = "w568dp-h280dp-land-xhdpi")
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -179,7 +173,7 @@ class FinestraConfermaTest {
     finestra.nodo("Pampa Mail: conferma").assertIsDisplayed()
     val messaggio = rule.onNode(hasTestTag(FINESTRA_MESSAGGIO_TAG)).fetchSemanticsNode()
     val visto = messaggio.boundsInRoot.height
-    assertTrue("due righe della domanda: $visto", visto >= with(rule.density) { 2 * 20.sp.toPx() })
+    assertTrue("almeno una riga intera dei dettagli: $visto", visto >= with(rule.density) { 20.sp.toPx() * 2 })
     finestra.tasto("Conferma").performScrollTo().assertIsDisplayed().performClick()
     assertEquals(ConfirmationOutcome.CONFIRMED, aperta.esito.await())
   }
@@ -237,7 +231,7 @@ class FinestraConfermaTest {
   @Test
   fun noWindowShowsOverTheLockScreen() {
     val manifest = File("src/main/AndroidManifest.xml").readText()
-    listOf("AssistGateActivity", "AssistConfirmActivity", "ConfermaFotoActivity", "ConfermaFotoInternaActivity").forEach { nome ->
+    listOf("AssistGateActivity", "AssistConfirmActivity", "ConfermaFotoActivity", "ConfermaFotoInternaActivity", "TranscribeChoiceActivity").forEach { nome ->
       val activity = Regex("<activity[^>]*\\.$nome\"[^>]*>", RegexOption.DOT_MATCHES_ALL).find(manifest)!!.value
       assertFalse(nome, "showWhenLocked" in activity || "turnScreenOn" in activity)
     }

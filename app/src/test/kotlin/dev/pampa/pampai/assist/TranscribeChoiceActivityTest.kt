@@ -37,13 +37,13 @@ class TranscribeChoiceActivityTest {
   private val jobId = "AbCdEfGhIjKlMnOpQrStUv"
 
   private val address = ChoiceAddress("dev.pampa.pampanotes", jobId, "decisione-di-prova")
-  private class FakeChoices(private val sheet: Sheet?) : TranscribeChoices({ null }, { "Pampa Notes" }) {
+  private class FakeChoices(private val sheet: Sheet?, private val saves: Boolean = true) : TranscribeChoices({ null }, { "Pampa Notes" }) {
     val answers = CopyOnWriteArrayList<String>()
     val asked = CopyOnWriteArrayList<String>()
     override suspend fun sheet(address: ChoiceAddress): Sheet? = sheet.also { asked += address.job }
     override suspend fun answer(sheet: Sheet, option: String): Boolean {
       answers += option
-      return true
+      return saves
     }
   }
 
@@ -92,6 +92,50 @@ class TranscribeChoiceActivityTest {
     idle()
     assertTrue(controller.get().isFinishing)
     assertTrue(choices.answers.isEmpty())
+  }
+
+  /** Un tocco fuori, o con un'altra finestra davanti, non sceglie e non chiude. */
+  @Test fun strayTapsChooseNothing() {
+    val choices = FakeChoices(price)
+    app.transcribe = choices
+    val controller = open()
+    idle()
+    val window = rule.ultimaFinestra()!!
+    window.toccaFuori()
+    window.premiCoperto("Trascrivi")
+    idle()
+    assertTrue(controller.get().window.decorView.filterTouchesWhenObscured)
+    assertTrue(window.isShowing)
+    assertTrue(choices.answers.isEmpty())
+    window.premiInsieme("Annulla", "Trascrivi")
+    idle()
+    assertEquals(listOf("cancel"), choices.answers)
+  }
+
+  @Test fun backBeforeTheThemeClosesWithoutAnswering() {
+    val choices = FakeChoices(price)
+    app.transcribe = choices
+    app.themeNeverArrives = true
+    val controller = open()
+    idle()
+    assertNull(ShadowDialog.getLatestDialog())
+    controller.get().onBackPressedDispatcher.onBackPressed()
+    idle()
+    assertTrue(controller.get().isFinishing)
+    assertTrue(choices.answers.isEmpty())
+  }
+
+  @Test fun unsavedChoiceIsSaid() {
+    app.transcribe = FakeChoices(price, saves = false)
+    val controller = open()
+    idle()
+    rule.ultimaFinestra()!!.premi("Trascrivi")
+    idle()
+    val after = rule.ultimaFinestra()!!
+    assertTrue(after.messaggio, "Non è stato possibile salvare la scelta." in after.messaggio)
+    assertTrue(!controller.get().isFinishing)
+    after.premi("Chiudi")
+    assertTrue(controller.get().isFinishing)
   }
 
   @Test fun noPauseShowsNothing() {

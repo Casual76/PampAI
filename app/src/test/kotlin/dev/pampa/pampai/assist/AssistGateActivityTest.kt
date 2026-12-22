@@ -565,6 +565,50 @@ class AssistGateActivityTest {
     assertEquals("Indietro non decide niente", AiAssistConsentState.NotAsked, app.host.consents.appConsent(table))
   }
 
+  /** Un tocco fuori, o con un'altra finestra davanti, non e' ne' un sì ne' un no. */
+  @Test
+  fun straySheetTapsDecideNothing() {
+    val activity = launch(Intent(AiAssistConsent.ACTION), caller = table)
+    val sheet = dialog()
+    sheet.toccaFuori()
+    listOf(YES, NO).forEach { sheet.premiCoperto(it) }
+    idle()
+    assertTrue(activity.window.decorView.filterTouchesWhenObscured)
+    assertTrue(sheet.isShowing)
+    assertFalse(activity.isFinishing)
+    assertEquals(AiAssistConsentState.NotAsked, app.host.consents.appConsent(table))
+    sheet.premiScoperto(YES)
+    waitForSave(activity)
+    assertEquals(AiAssistConsentState.Allowed, app.host.consents.appConsent(table))
+  }
+
+  @Test
+  fun backBeforeTheThemeSavesNothing() {
+    app.themeNeverArrives = true
+    val activity = launch(Intent(AiAssistConsent.ACTION), caller = table) as AssistGateActivity
+    assertNull(rule.ultimaFinestra())
+    activity.onBackPressedDispatcher.onBackPressed()
+    idle()
+    assertTrue(activity.isFinishing)
+    assertEquals(Activity.RESULT_CANCELED, shadowOf(activity).resultCode)
+    assertEquals(AiAssistConsentState.NotAsked, app.host.consents.appConsent(table))
+  }
+
+  /** L'app uccisa col foglio aperto: Android la ricrea e la domanda si rifa', senza niente di salvato. */
+  @Test
+  fun processDeathAsksAgain() {
+    val intent = Intent(AiAssistConsent.ACTION).putExtra(AiAssistConsent.EXTRA_WITH_PAGE, true)
+    val state = Bundle()
+    controller(intent, table).create().inPrimoPiano().saveInstanceState(state)
+    org.robolectric.shadows.ShadowDialog.reset()
+    val again = controller(intent, table).create(state).inPrimoPiano().get()
+    assertFalse(again.isFinishing)
+    assertEquals(AiAssistConsentState.NotAsked, app.host.consents.appConsent(table))
+    dialog().premi(NO)
+    waitForSave(again)
+    assertEquals(AiAssistConsentState.Denied, app.host.consents.appConsent(table))
+  }
+
   @Test
   fun consentSurvivesRotation() {
     val intent = Intent(AiAssistConsent.ACTION).putExtra(AiAssistConsent.EXTRA_WITH_PAGE, true)

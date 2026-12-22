@@ -2,27 +2,23 @@ package dev.pampa.pampai.assist
 
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.lifecycleScope
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
-import dev.antigravity.fluidengine.ui.fluid.FluidAlert
-import dev.antigravity.fluidengine.ui.fluid.FluidAlertAction
 import dev.antigravity.fluidengine.ui.fluid.FluidCheckbox
 import dev.pampa.pampai.BuildConfig
 import dev.pampa.pampai.core.assistant.assist.transcribe.ChoiceAddress
 import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeChoices
 import kotlinx.coroutines.launch
 
-/** La firma protegge l'ingresso. Il link è specifico della pausa e non contiene mai una risposta. */
-class TranscribeChoiceActivity : ComponentActivity() {
+/**
+ * La firma protegge l'ingresso. Il link è specifico della pausa e non contiene mai una risposta. Indietro chiude senza
+ * rispondere; un tocco fuori non fa niente ([Finestra]).
+ */
+class TranscribeChoiceActivity : FinestraActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     val address = intent?.data?.let(ChoiceAddress::parse)
@@ -33,47 +29,40 @@ class TranscribeChoiceActivity : ComponentActivity() {
       finish()
       return
     }
-    window.decorView.filterTouchesWhenObscured = true
     lifecycleScope.launch {
       val sheet = runCatching { choices.sheet(address) }.getOrNull()
-      if (sheet == null || isFinishing || isDestroyed) {
-        finish()
-        return@launch
-      }
-      setContent { TemaFinestre(applicationContext as? AssistHostSource) { Decision(choices, sheet) } }
+      if (sheet == null || isFinishing || isDestroyed) finish() else ask(choices, sheet)
     }
   }
 
-  @Composable
-  private fun Decision(choices: TranscribeChoices, sheet: TranscribeChoices.Sheet) {
-    var rememberModel by remember { mutableStateOf(false) }
-    var saving by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
-    FluidAlert(
-      onDismissRequest = { if (!saving) finish() },
-      title = sheet.title,
-      message = if (failed) "Non è stato possibile salvare la scelta. Riapri la richiesta." else sheet.message,
-      actions = if (failed) listOf(FluidAlertAction("Chiudi", { finish() })) else sheet.options.map { option ->
-        FluidAlertAction(option.label, {
-          if (!saving) {
-            saving = true
-            val answer = if (rememberModel && option.id == TranscribeChoices.CONFIRM) TranscribeChoices.REMEMBER else option.id
-            lifecycleScope.launch {
-              if (runCatching { choices.answer(sheet, answer) }.getOrDefault(false)) finish()
-              else { failed = true; saving = false }
-            }
+  private fun ask(choices: TranscribeChoices, sheet: TranscribeChoices.Sheet) {
+    var rememberModel by mutableStateOf(false)
+    mostra(
+      Finestra(
+        titolo = sheet.title,
+        messaggio = sheet.message,
+        tasti = sheet.options.map { option ->
+          Finestra.Tasto(option.label) {
+            save(choices, sheet, if (rememberModel && option.id == TranscribeChoices.CONFIRM) TranscribeChoices.REMEMBER else option.id)
           }
-        }, enabled = !saving)
-      },
-      inHost = false,
-    ) {
-      // FluidAlert usa una finestra di dialogo propria. Proteggere anche la radice di quella finestra.
-      val view = LocalView.current
-      SideEffect { view.rootView.filterTouchesWhenObscured = true }
-      if (!failed) sheet.rememberWarning?.let { warning ->
-        FluidCheckbox(rememberModel, { rememberModel = it }, label = "Non chiedere più",
-          description = warning, enabled = !saving)
-      }
+        },
+        avviso = sheet.rememberWarning?.let { warning ->
+          @Composable { attivo: Boolean -> FluidCheckbox(rememberModel, { rememberModel = it }, label = "Non chiedere più", description = warning, enabled = attivo) }
+        },
+      ) { finish() },
+    )
+  }
+
+  private fun save(choices: TranscribeChoices, sheet: TranscribeChoices.Sheet, answer: String) {
+    lifecycleScope.launch {
+      if (runCatching { choices.answer(sheet, answer) }.getOrDefault(false)) return@launch finish()
+      mostra(
+        Finestra(
+          titolo = sheet.title,
+          messaggio = "Non è stato possibile salvare la scelta. Riapri la richiesta.",
+          tasti = listOf(Finestra.Tasto("Chiudi") { finish() }),
+        ) { finish() },
+      )
     }
   }
 }

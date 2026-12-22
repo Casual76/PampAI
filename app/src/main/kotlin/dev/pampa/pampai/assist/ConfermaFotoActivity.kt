@@ -20,7 +20,7 @@ import kotlinx.coroutines.launch
  *
  * - **Aprire non autorizza mai la spesa**: solo il tocco esplicito sui tasti chiama [ConfermeFoto.rispondi].
  * - `filterTouchesWhenObscured = true` sull'Activity e sulla radice della finestra di dialogo ([FinestraActivity]).
- * - «Annulla», Indietro e un tocco fuori sono un «no» (`false`); vale solo la prima risposta ([Finestra]).
+ * - «Annulla» e Indietro sono un «no» (`false`), un tocco fuori non fa niente; vale solo la prima risposta ([Finestra]).
  * - Rotazione: conserva la sessione (`onRetainNonConfigurationInstance`) senza rispondere `false` e senza richiamare
  *   `claimConfirmation`.
  * - Home / cambio app (`onStop` con `!isChangingConfigurations`): **non** risponde `false`; ripropone la notifica
@@ -186,7 +186,8 @@ abstract class ConfermaFotoBaseActivity : FinestraActivity() {
     mostra(
       Finestra(
         titolo = domanda.nomeApp,
-        messaggio = NotificheFoto.messaggioConferma(domanda),
+        azione = NotificheFoto.azioneConferma(domanda),
+        messaggio = NotificheFoto.costoConferma(domanda),
         tasti = listOf(
           Finestra.Tasto(NotificheFoto.TASTO_ANNULLA) { rispondi(false) },
           Finestra.Tasto(NotificheFoto.testoConferma(domanda)) { rispondi(true) },

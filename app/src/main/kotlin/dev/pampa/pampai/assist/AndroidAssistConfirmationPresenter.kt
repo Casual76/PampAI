@@ -65,8 +65,11 @@ class AndroidAssistConfirmationPresenter(context: Context) : AssistConfirmationP
         AssistConfirmActionReceiver.intent(context, request.id, request.token, confirmed = false),
         flags,
       )
-      val title = "${request.appLabel}: ${request.title}"
-      val detail = request.detail?.takeIf { it.isNotBlank() }
+      val action = TestoDiAltri.di(request.title)
+      val details = TestoDiAltri.di(request.detail.orEmpty())
+      val warning = TestoDiAltri.AVVISO_NASCOSTI.takeIf { action.nascosti || details.nascosti }
+      val title = "${request.appLabel}: ${action.testo}"
+      val detail = details.testo.ifEmpty { null }
       // Sullo schermo bloccato solo la versione pubblica: niente oggetto ne' destinatari di una mail.
       val public = NotificationCompat.Builder(context, CHANNEL_ID)
         .setSmallIcon(R.drawable.ic_tile_aria)
@@ -77,7 +80,7 @@ class AndroidAssistConfirmationPresenter(context: Context) : AssistConfirmationP
         .setSmallIcon(R.drawable.ic_tile_aria)
         .setContentTitle(title)
         .setContentText(detail ?: TAP_TO_ANSWER)
-        .setStyle(NotificationCompat.BigTextStyle().bigText(listOfNotNull(request.title, detail).joinToString("\n")))
+        .setStyle(NotificationCompat.BigTextStyle().bigText(listOfNotNull(warning, action.testo, detail).joinToString("\n")))
         .setCategory(NotificationCompat.CATEGORY_MESSAGE)
         .setPriority(NotificationCompat.PRIORITY_HIGH)
         .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)

@@ -21,8 +21,8 @@ import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeChoices
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOf
 
 /**
  * L'applicazione delle prove dell'ospite: niente Hilt, un ospite dell'engine con un esecutore a copione (i pezzi di prova
@@ -71,10 +71,11 @@ class AssistTestApp : Application(), AssistHostSource {
   override fun isTestVariant(): Boolean = testVariant
 
   /** Il tema scelto in PampAI, per le finestre di conferma; con [themeNeverArrives] le impostazioni non si leggono mai. */
-  @Volatile var theme = EngineSettings()
+  val themeFlow = MutableStateFlow(EngineSettings())
+  var theme by themeFlow::value
   @Volatile var themeNeverArrives = false
 
-  override fun themeSettings(): Flow<EngineSettings> = if (themeNeverArrives) flow { awaitCancellation() } else flowOf(theme)
+  override fun themeSettings(): Flow<EngineSettings> = if (themeNeverArrives) flow { awaitCancellation() } else themeFlow
 
   override suspend fun assistMemory(method: String, json: String, caller: AiMemoryCaller): String {
     memoryCalls += Triple(method, json, caller)

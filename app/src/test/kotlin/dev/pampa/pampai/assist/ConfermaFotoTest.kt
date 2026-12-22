@@ -1156,13 +1156,20 @@ class ConfermaFotoTest {
     assertEquals(1, banco.editCalls.get())
     assertTrue(ctrlIndietro.get().isFinishing)
 
-    // 5b) Un tocco fuori dalla finestra e' un «no», come Indietro.
+    // 5b) Un tocco fuori o coperto non decide niente; due tocchi insieme valgono come il primo.
     val (opFuori, _) = banco.avviaModifica(GALLERY)
     banco.attendi("attesa per il tocco fuori") { banco.stato(opFuori)["confirmUri"] != null && banco.conferme.inAttesaPerLavoro(GALLERY, opFuori) != null }
     val uriFuori = (banco.stato(opFuori)["confirmUri"] as JsonPrimitive).content
-    openExternal(Intent(Intent.ACTION_VIEW, Uri.parse(uriFuori)).setPackage(app.packageName), GALLERY)
-    waitForLatestDialog(dlgIndietro).toccaFuori()
-    banco.attendi("chiusa col tocco fuori") {
+    val ctrlFuori = openExternal(Intent(Intent.ACTION_VIEW, Uri.parse(uriFuori)).setPackage(app.packageName), GALLERY)
+    val dlgFuori = waitForLatestDialog(dlgIndietro)
+    dlgFuori.toccaFuori()
+    listOf(NotificheFoto.TASTO_MODIFICA, NotificheFoto.TASTO_ANNULLA).forEach { dlgFuori.premiCoperto(it) }
+    idle(200)
+    assertTrue(ctrlFuori.get().window.decorView.filterTouchesWhenObscured)
+    assertTrue("ancora aperta", dlgFuori.isShowing)
+    assertNotNull(banco.conferme.inAttesaPerLavoro(GALLERY, opFuori))
+    dlgFuori.premiInsieme(NotificheFoto.TASTO_ANNULLA, NotificheFoto.TASTO_MODIFICA)
+    banco.attendi("vale il primo tocco") {
       (banco.stato(opFuori)["failure"] as? JsonObject)?.get("error") == JsonPrimitive(AiAssistError.Cancelled)
     }
     assertEquals(1, banco.editCalls.get())
@@ -1186,6 +1193,55 @@ class ConfermaFotoTest {
     assertFalse("chiusa dalla revoca durante mostra", risCorsa)
     idle(200)
     assertTrue("nessuna notifica orfana dopo revoca in corsa con mostra()", shadowOf(manager).allNotifications.isEmpty())
+  }
+
+  /** «Consenti» e «Attiva le notifiche» quasi insieme: si e' gia' risposto, e sopra l'app che chiede non si apre altro. */
+  @Test @Config(qualifiers = "it-rIT")
+  fun notificheDopoLaRispostaNonSiAprono() {
+    val banco = BancoFoto()
+    banco.consents.forget(GALLERY)
+    notificheAccese(permesso = false, appAbilitata = true)
+    val foglio = Robolectric.buildActivity(
+      AssistGateActivity::class.java,
+      Intent(AiAssistConsent.ACTION).putExtra(AiAssistConsent.EXTRA_NEEDS, arrayOf(AiAssistError.NeedsImageEdit)).setPackage(app.packageName),
+    ).also { shadowOf(it.get()).setCallingPackage(GALLERY) }.create().inPrimoPiano().get()
+    waitForLatestDialog().premiInsieme("Consenti", NotificheFoto.AZIONE_NOTIFICHE)
+    waitForFinishing(foglio)
+    assertNull("nessuna richiesta di permesso", shadowOf(foglio).lastRequestedPermission)
+    assertNull(shadowOf(foglio).nextStartedActivity)
+    assertEquals(AiAssistConsentState.Allowed, banco.consents.appConsent(GALLERY))
+  }
+
+  /** Indietro mentre si legge il tema e' un «no»; se l'app muore a meta', la finestra ricreata non mostra e non spende niente. */
+  @Test
+  fun indietroPrimaDelTemaEProcessoMorto() {
+    val banco = BancoFoto()
+    app.themeNeverArrives = true
+    val (op, _) = banco.avviaModifica(GALLERY)
+    banco.attendi("attesa") { banco.stato(op)["confirmUri"] != null && banco.conferme.inAttesaPerLavoro(GALLERY, op) != null }
+    fun intent(id: String) = Intent(Intent.ACTION_VIEW, Uri.parse((banco.stato(id)["confirmUri"] as JsonPrimitive).content)).setPackage(app.packageName)
+    val activity = openExternal(intent(op), GALLERY).get()
+    assertNull("aspetta il tema", ShadowDialog.getLatestDialog())
+    activity.onBackPressedDispatcher.onBackPressed()
+    banco.attendi("Indietro e' un no") {
+      (banco.stato(op)["failure"] as? JsonObject)?.get("error") == JsonPrimitive(AiAssistError.Cancelled)
+    }
+    assertTrue(activity.isFinishing)
+
+    app.themeNeverArrives = false
+    val (seconda, _) = banco.avviaModifica(GALLERY)
+    banco.attendi("seconda attesa") { banco.stato(seconda)["confirmUri"] != null && banco.conferme.inAttesaPerLavoro(GALLERY, seconda) != null }
+    val prima = openExternal(intent(seconda), GALLERY)
+    waitForLatestDialog()
+    val stato = Bundle()
+    prima.saveInstanceState(stato)
+    ShadowDialog.reset()
+    app.photoConferme = ConfermeFoto(banco.avvisi)
+    val rinata = Robolectric.buildActivity(ConfermaFotoActivity::class.java, prima.get().intent).also { shadowOf(it.get()).setCallingPackage(GALLERY) }
+      .create(stato).inPrimoPiano().get()
+    assertTrue(rinata.isFinishing)
+    assertNull(ShadowDialog.getLatestDialog())
+    assertEquals(0, banco.editCalls.get())
   }
 
   /** Verifica che `AssistConfirmModule` leghi la stessa istanza `AvvisiFoto` come `PresentatoreFoto` senza toccare Room a freddo. */
