@@ -169,6 +169,9 @@ internal fun sourceOf(traces: List<PampaiToolTrace>, untrustedInput: Boolean = f
 internal fun earlierOthersText(ctx: PampaiToolContext): String? =
   ctx.earlier.readSource?.takeIf { it.isNotBlank() && it != OWN_DATA } ?: PersonalityProvenance.SHARED_TEXT.takeIf { ctx.earlier.shared }
 
+/** Vero se Aria ha davanti testo di altri: condiviso in questo messaggio, o condiviso o letto in uno di prima ancora in vista. */
+internal fun othersTextInView(ctx: PampaiToolContext): Boolean = ctx.untrustedInput || earlierOthersText(ctx) != null
+
 /** Fra più fonti, dalla più recente, la prima che è testo di altri: i dati della persona non la coprono. */
 internal fun firstOfOthers(sources: List<String>): String? = sources.firstOrNull { it != OWN_DATA } ?: sources.firstOrNull()
 

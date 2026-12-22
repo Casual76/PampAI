@@ -53,7 +53,7 @@ object FollowUpPolicy {
     val externalReads: Boolean = false,
     /** La domanda aveva degli allegati. */
     val attachments: Boolean = false,
-    /** E' testo arrivato da «Condividi» e non ancora confermato. */
+    /** C'e' in vista un testo di altri non confermato, di questo messaggio o di uno di prima (`othersTextInView`). */
     val shareUnconfirmed: Boolean = false,
     /** La domanda viene da un'altra app. */
     val fromExternalApp: Boolean = false,

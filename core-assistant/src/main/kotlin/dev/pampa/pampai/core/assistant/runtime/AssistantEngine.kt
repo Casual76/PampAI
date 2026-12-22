@@ -108,6 +108,7 @@ import dev.pampa.pampai.core.assistant.tools.Surface
 import dev.pampa.pampai.core.assistant.tools.device.AppLauncher
 import dev.pampa.pampai.core.assistant.tools.web.canOfferLink
 import dev.pampa.pampai.core.assistant.tools.web.firstOfOthers
+import dev.pampa.pampai.core.assistant.tools.web.othersTextInView
 import dev.pampa.pampai.core.assistant.tools.web.readSource
 import dev.pampa.pampai.core.assistant.tools.web.sourceOf
 import dev.pampa.pampai.core.assistant.usage.UsageRepository
@@ -1202,7 +1203,7 @@ class AssistantEngine @Inject constructor(
       locked = run.locked || run.request.locked || screen.current?.lockscreen == true || deviceLocked(),
       externalReads = readsExternal(tools.toolContext, result),
       attachments = run.request.attachments.isNotEmpty() || history.parts.isNotEmpty(),
-      shareUnconfirmed = tools.isShareUnconfirmed,
+      shareUnconfirmed = othersTextInView(tools.toolContext),
       fromExternalApp = run.request.fromExternalApp,
       privateTurn = history.turnPrivacy.privateTurn,
       done = true,
@@ -1323,8 +1324,9 @@ class AssistantEngine @Inject constructor(
     val hasExternalReads = readsExternal(toolContext, result)
     val onlyProvided = dev.pampa.pampai.core.assistant.research.ResearchQuestionPlanner.onlyProvidedContent(run.words)
     // C7/R4: la provenienza verificata di questo turno, per la risposta di prima del dopo-turno che verra'.
-    // Se il turno ha usato ricordi di fonte nel prompt generico (`sourcedInPrompt`), la risposta non va all'estrattore.
-    val turnSafe = !turnPrivacy.privateTurn && !hasExternalReads && history.parts.isEmpty() && !isShareUnconfirmed &&
+    // Se il turno ha usato ricordi di fonte nel prompt generico (`sourcedInPrompt`), la risposta non va all'estrattore. Nemmeno
+    // se aveva davanti un testo di altri o un allegato, anche di un messaggio di prima.
+    val turnSafe = !turnPrivacy.privateTurn && !hasExternalReads && !toolContext.attachedContent && !othersTextInView(toolContext) &&
       !locked && !request.fromExternalApp && !isTemporary && !onlyProvided && ask.sourcedInPrompt.isEmpty()
     if (turnPrivacy.privateTurn || locked) {
       // Un turno privato o da bloccato non resta nella storia in memoria (B2: non sovrascrive la storia sbloccata).

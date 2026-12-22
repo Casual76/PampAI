@@ -21,7 +21,7 @@ import dev.pampa.pampai.core.assistant.research.TurnPrivacy
 import dev.pampa.pampai.core.assistant.tools.Dates
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
-import dev.pampa.pampai.core.assistant.tools.web.earlierOthersText
+import dev.pampa.pampai.core.assistant.tools.web.othersTextInView
 import java.time.Instant
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.serialization.json.JsonObject
@@ -62,8 +62,7 @@ class RicordaTool : AiTool<PampaiToolContext> {
     val readExternal = ctx.traces.any { MemoryProvenance.readsExternal(it.name, it.app) }
     val isPrivate = turn?.privateTurn == true
     var safetyConfirmed = false
-    // Il testo di altri conta anche se e' di un messaggio di prima, finche' e' in vista.
-    val untrusted = ctx.untrustedInput || earlierOthersText(ctx) != null
+    val untrusted = othersTextInView(ctx)
     if (isPrivate || readExternal || untrusted) {
       ctx.confirmSafety(name, "Ricordare questo?", text)?.let { return it }
       safetyConfirmed = true

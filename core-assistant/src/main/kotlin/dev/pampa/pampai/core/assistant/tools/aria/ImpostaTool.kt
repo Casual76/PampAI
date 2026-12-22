@@ -26,6 +26,7 @@ import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import dev.pampa.pampai.core.assistant.tools.Surface
 import dev.pampa.pampai.core.assistant.tools.web.earlierOthersText
+import dev.pampa.pampai.core.assistant.tools.web.othersTextInView
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -101,7 +102,7 @@ class ImpostaTool : AiTool<PampaiToolContext> {
     val request = SettingRequest(
       key = key, value = raw(args, "valore"), scope = raw(args, "ambito"), action = action, reason = raw(args, "motivo"),
       conversationId = ctx.conversationId, messageId = ctx.messageId, sourceLabel = source, surface = ctx.surface, zone = ctx.zone,
-      afterReading = source != null || ctx.attachedContent || earlierOthersText(ctx) != null, sourceBefore = sourceBefore,
+      afterReading = source != null || ctx.attachedContent || othersTextInView(ctx), sourceBefore = sourceBefore,
     )
 
     // 2-3. Un lucchetto per turno: chiamate parallele nello stesso giro non superano mai i tre cambi (incluso `annulla`, B-1).
