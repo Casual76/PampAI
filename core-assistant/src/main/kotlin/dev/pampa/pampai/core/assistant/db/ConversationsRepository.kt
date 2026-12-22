@@ -24,6 +24,7 @@ import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
 import dev.pampa.pampai.core.assistant.memory.MemoryNoticeCodec
 import dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice
 import dev.pampa.pampai.core.assistant.memory.SharedMessageProvenance
+import dev.pampa.pampai.core.assistant.prompt.QuickCommands
 import dev.pampa.pampai.core.assistant.sources.AnswerSourceSet
 import dev.pampa.pampai.core.assistant.sources.AnswerSources
 import dev.pampa.pampai.core.assistant.sources.AppSourceRef
@@ -366,6 +367,8 @@ private data class GroupsJson(
   val place: kotlinx.serialization.json.JsonElement? = null,
   /** Facoltativo: un turno fermato o fallito che non era riservato ([ConversationsRepository.addFailedRun]). */
   val interrupted: InterruptedJson? = null,
+  /** Facoltativo: un comando rapido la cui domanda chiedeva anche altro. La chat resta ([UtilityChats]). */
+  val kept: Boolean? = null,
 )
 
 /** [othersSource]: il turno interrotto aveva letto messaggi di altri («una mail», «le notifiche»); [readSource]: qualunque lettura. */
@@ -1545,7 +1548,7 @@ class ConversationsRepository internal constructor(
    * Butta le chat «solo comandi rapidi» lasciate ([UtilityChats]): come [deleteTemporary], ma tranne [keep] (le chat
    * aperte adesso, nell'app e nell'overlay: chi ci sta dentro puo' continuare a scriverci) e mai una chat con un turno in
    * corso ([UtilityChats.ABANDONED_UTILITY], ricontrollato nella transazione che cancella). Le chat normali, temporanee,
-   * fissate e i rami non si toccano mai.
+   * fissate e i rami non si toccano mai. Una domanda che diceva altro oltre al comando tiene la chat ([keepIfMore]).
    *
    * [keep] e' una fotografia: mentre si cancella una chat si puo' riaprire. Per questo [release] si chiede per ultimo, dentro
    * la transazione: falso se la chat adesso e' in uso, e allora resta. Dopo un vero chi l'ha detto non la riapre piu'; se poi
@@ -1560,8 +1563,11 @@ class ConversationsRepository internal constructor(
   ): List<Long> =
     conversationDao.abandonedUtilityIds().filter { it !in keep }.filter { id ->
       var released = false
+      var kept = false
       try {
-        delete(id, guard = { conversationDao.isAbandonedUtility(id) && release(id).also { released = it } })
+        delete(id, guard = {
+          conversationDao.isAbandonedUtility(id) && !keepIfMore(id).also { kept = it } && release(id).also { released = it }
+        }).also { if (kept) index { indexConversation(id) } }
       } catch (e: kotlinx.coroutines.CancellationException) {
         if (released) restore(id)
         throw e
@@ -1570,6 +1576,20 @@ class ConversationsRepository internal constructor(
         false
       }
     }
+
+  /**
+   * La rete: vero se in [id] una domanda diceva piu' di un comando rapido (una richiesta mista che una versione di prima ha
+   * preso per un timer). La chat resta e torna in cronologia: i suoi passaggi non valgono piu' come usa e getta.
+   */
+  private suspend fun keepIfMore(id: Long): Boolean {
+    val questions = messageDao.listByConversation(id).filter { it.role == MessageRole.USER.name }
+    if (questions.all { QuickCommands.isWhole(it.text) }) return false
+    runDao.listByConversation(id).forEach { run ->
+      val groups = run.groupsJson?.let { decodeGroups(it) } ?: GroupsJson()
+      runDao.updateGroups(run.id, json.encodeToString(groups.copy(kept = true)))
+    }
+    return true
+  }
 
   suspend fun deleteAll() {
     db.withTransaction {

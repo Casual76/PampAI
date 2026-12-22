@@ -310,8 +310,8 @@ class UtilityChatsTest {
     model(torch, "mi accendi un attimo la torcia?", listOf("torcia"), "Fatto.")
     val streaming = chat("timer e poi")
     quick(streaming, "timer di 1 minuto")
-    val second = repo.startTurn(streaming, Anchor.Continue, "e che ore sono a Tokyo?", AskMode.TEXT, emptyList(), tick())
-    repo.updatePartial(second.assistantId, "A Tokyo sono")
+    val second = repo.startTurn(streaming, Anchor.Continue, "che ore sono?", AskMode.TEXT, emptyList(), tick())
+    repo.updatePartial(second.assistantId, "Sono")
     val normal = chat("normale")
     model(normal, "riassumi la rivoluzione francese", emptyList())
     val pinned = chat("fissata")
@@ -328,10 +328,30 @@ class UtilityChatsTest {
     assertTrue(db.runs().listByConversation(abandoned).isEmpty())
     listOf(active, overlay, streaming, normal, pinned, temporary, torch).forEach { assertTrue("$it", repo.conversation(it) != null) }
     // Lasciata anche quella aperta (e finita la risposta in corso), la pulizia successiva le prende.
-    repo.complete(second.assistantId, "A Tokyo sono le 3.", emptyList())
+    repo.complete(second.assistantId, "Sono le 3.", emptyList())
     repo.addFailedRun(streaming, second.assistantId, clock, tick(), LOCAL_OUTCOME, null)
     assertEquals(listOf(active, streaming), repo.deleteAbandonedUtilityChats(keep = listOf(overlay)))
     assertEquals(listOf(normal, pinned, torch).toSet(), listed().toSet())
+  }
+
+  /**
+   * La rete (seconda revisione del 22/12): una versione di prima ha preso una richiesta mista per un timer. La domanda dice
+   * altro oltre al comando, quindi la chat non si butta e torna in cronologia; i comandi interi se ne vanno come sempre.
+   */
+  @Test fun mixedQuestionIsKeptAndComesBack() = runBlocking {
+    val mixed = listOf("Timer di 10 minuti per la pasta e dimmi la ricetta", "metti un timer di 5 minuti per la pasta dimmi se basta", "annulla")
+      .map { question -> chat("mista").also { quick(it, question) } }
+    val second = chat("timer").also { quick(it, "timer di 3 minuti"); quick(it, "timer di 3 minuti per chiamare il dentista di Luca") }
+    val whole = listOf("Timer di 12 minuti per la pasta, grazie", "svegliami domani alle 7 di mattina", "apri google maps", "Che ore sono?")
+      .map { question -> chat("intera").also { quick(it, question) } }
+    assertTrue(listed().isEmpty())
+    assertEquals(whole, repo.deleteAbandonedUtilityChats())
+    assertEquals((mixed + second).toSet(), listed().toSet())
+    assertEquals(setOf(mixed[0]), found("ricetta"))
+    assertEquals(second, repo.latest()?.id)
+    // Il passaggio si legge come prima, e un'altra pulizia non le tocca.
+    assertEquals(LOCAL_OUTCOME, repo.observeRuns(mixed[0]).first().single().outcome)
+    assertTrue(repo.deleteAbandonedUtilityChats().isEmpty())
   }
 
   /** R-2 (parte 1) · Se il 2o turno su una chat utility fallisce o viene fermato, entra in cronologia e nella ricerca. */

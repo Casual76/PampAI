@@ -18,6 +18,10 @@ package dev.pampa.pampai.core.assistant.db
  * 21/12/2026 scrivevano nel JSON di `runs.groupsJson`, non vale piu': quelle chat tornano in cronologia. Lo schema di Room
  * non cambia.
  *
+ * Una rete in piu': alla pulizia si rilegge anche la domanda. Se diceva altro oltre al comando
+ * ([dev.pampa.pampai.core.assistant.prompt.QuickCommands.isWhole]) la chat resta, e il segno `kept` nel JSON del passaggio la
+ * riporta in cronologia.
+ *
  * Il predicato ([UTILITY_ONLY]) e' SQL puro, dentro le query di Room: chi osserva la lista riceve il cambiamento appena
  * cambia un messaggio, un passaggio, un allegato o la riga della conversazione.
  */
@@ -28,8 +32,8 @@ object UtilityChats {
    * - non temporanea (le temporanee hanno le loro regole), non fissata, non un ramo («Nuova chat da qui»);
    * - almeno una risposta conclusa (una chat col solo primo turno in corso resta visibile finche' non si sa cos'e');
    * - nessun allegato, nessuna card dei ricordi;
-   * - ogni risposta chiusa e' conclusa bene (DONE) con soli passaggi `local`: una risposta fallita o fermata, o senza
-   *   passaggio, rende la chat visibile. Le risposte ancora aperte (PENDING, STREAMING) non contano qui: un secondo timer
+   * - ogni risposta chiusa e' conclusa bene (DONE) con soli passaggi `local`, senza il segno `kept`: una risposta fallita o
+   *   fermata, o senza passaggio, rende la chat visibile. Le risposte ancora aperte (PENDING, STREAMING) non contano qui: un secondo timer
    *   chiesto nella stessa chat non la fa lampeggiare in cronologia; una domanda vera la porta in cronologia quando la sua
    *   risposta si conclude. Per cancellare serve invece [ABANDONED_UTILITY].
    */
@@ -41,7 +45,7 @@ object UtilityChats {
       " OR EXISTS (SELECT 1 FROM attachments a WHERE a.messageId = x.id)" +
       " OR (x.role = 'ASSISTANT' AND x.status NOT IN ('PENDING', 'STREAMING') AND (x.status != 'DONE'" +
       " OR NOT EXISTS (SELECT 1 FROM runs r WHERE r.messageId = x.id AND r.outcome = 'local')" +
-      " OR EXISTS (SELECT 1 FROM runs r WHERE r.messageId = x.id AND r.outcome != 'local'))))))"
+      " OR EXISTS (SELECT 1 FROM runs r WHERE r.messageId = x.id AND (r.outcome != 'local' OR instr(COALESCE(r.groupsJson, ''), '\"kept\":true') > 0)))))))"
 
   /** [UTILITY_ONLY] e nessun turno in corso: la sola condizione con cui una chat utility si puo' cancellare. */
   const val ABANDONED_UTILITY: String =
