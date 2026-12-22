@@ -1,7 +1,5 @@
 package dev.pampa.pampai.assist
 
-import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -21,22 +19,22 @@ import kotlinx.coroutines.launch
  *   l'azione, l'oggetto e i destinatari, AI-51) la prende dal broker dello stesso processo ([AssistConfirmationBroker.current]).
  *   Una richiesta che non c'e' piu', o un gettone sbagliato o gia' usato: si chiude subito senza mostrare niente.
  * - Quando si vede ([onResume]) lo dice al broker ([AssistConfirmationBroker.markShown]): la notifica di ripiego non parte.
- * - «Conferma» e' il sì, «Annulla» (e Indietro) il no; poi si chiude.
+ * - «Conferma» e' il sì, «Annulla» (e Indietro, e il tocco fuori) il no; poi si chiude. Per un'azione che non si puo'
+ *   annullare ([AzioniIrreversibili]) «Conferma» ha il colore delle azioni che cancellano.
  * - Guarda [AssistConfirmationBroker.active]: se la richiesta e' decisa altrove (la notifica), scade o l'app la annulla, la
  *   finestra si chiude da sola. Chiudere la finestra senza rispondere (una rotazione, Home) non e' un no.
  */
-class AssistConfirmActivity : Activity() {
+class AssistConfirmActivity : FinestraActivity() {
 
   private var broker: AssistConfirmationBroker? = null
   private var request: AssistPendingConfirmation? = null
   private var token: String? = null
-  private var dialog: AlertDialog? = null
   private var watcher: CoroutineScope? = null
 
   private class Retained(val id: Long, val token: String)
 
-  @Suppress("DEPRECATION")
-  override fun onRetainNonConfigurationInstance(): Any? {
+  @Suppress("OVERRIDE_DEPRECATION")
+  override fun onRetainCustomNonConfigurationInstance(): Any? {
     val r = request ?: return null
     val t = token ?: return null
     return Retained(r.id, t)
@@ -46,7 +44,7 @@ class AssistConfirmActivity : Activity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     val source = applicationContext as? AssistHostSource
-    val retained = lastNonConfigurationInstance as? Retained
+    val retained = lastCustomNonConfigurationInstance as? Retained
     val id = retained?.id ?: runCatching { intent?.getLongExtra(EXTRA_ID, NO_ID) ?: NO_ID }.getOrDefault(NO_ID)
     val given = retained?.token ?: runCatching { intent?.getStringExtra(EXTRA_TOKEN) }.getOrNull()
     // Ripulisce gli extra sull'istanza corrente dell'Activity (i dati per una rotazione restano solo in memoria in Retained).
@@ -89,30 +87,23 @@ class AssistConfirmActivity : Activity() {
   override fun onDestroy() {
     watcher?.cancel()
     watcher = null
-    dialog?.setOnCancelListener(null)
-    dialog?.setOnDismissListener(null)
-    dialog?.dismiss()
-    dialog = null
     super.onDestroy()
   }
 
   private fun show(request: AssistPendingConfirmation) {
     val message = listOfNotNull(request.title.takeIf { it.isNotBlank() }, request.detail?.takeIf { it.isNotBlank() })
       .joinToString("\n\n")
-    val shown = AlertDialog.Builder(this)
-      .setTitle("${request.appLabel}: conferma")
-      .setMessage(message)
-      .setCancelable(true)
-      .setPositiveButton(CONFIRM) { _, _ -> answer(true) }
-      .setNegativeButton(CANCEL) { _, _ -> answer(false) }
-      .setOnCancelListener { answer(false) }
-      .create()
-    // N-3: un tocco fuori per errore sopra l'app chiamante non deve annullare (Indietro e «Annulla» restano attivi).
-    shown.setCanceledOnTouchOutside(false)
-    shown.show()
-    // N-6: difesa tapjacking sul pulsante del sì.
-    shown.getButton(AlertDialog.BUTTON_POSITIVE)?.filterTouchesWhenObscured = true
-    dialog = shown
+    mostra(
+      Finestra(
+        titolo = "${request.appLabel}: conferma",
+        messaggio = message,
+        tasti = listOf(
+          Finestra.Tasto(CANCEL) { answer(false) },
+          Finestra.Tasto(CONFIRM, irreversibile = AzioniIrreversibili.contiene(request.toolName)) { answer(true) },
+        ),
+        chiudi = { answer(false) },
+      ),
+    )
   }
 
   /** Se la richiesta non e' piu' quella attiva (decisa dalla notifica, scaduta, annullata), la finestra se ne va. */
@@ -137,9 +128,7 @@ class AssistConfirmActivity : Activity() {
     token = null
     watcher?.cancel()
     watcher = null
-    dialog?.setOnCancelListener(null)
-    dialog?.dismiss()
-    dialog = null
+    togli()
     if (!isFinishing) finish()
   }
 
@@ -160,5 +149,23 @@ class AssistConfirmActivity : Activity() {
       .setPackage(context.packageName)
       .putExtra(EXTRA_ID, id)
       .putExtra(EXTRA_TOKEN, token)
+  }
+}
+
+/**
+ * Le azioni di un'altra app che non si possono annullare, dal nome dello strumento: il catalogo dell'app non lo dichiara. Nel
+ * dubbio si': un tasto rosso in piu' non fa danni, un'azione definitiva col tasto di sempre si'.
+ */
+internal object AzioniIrreversibili {
+  private val definitive = setOf(
+    "elimina", "rimuovi", "cancella", "svuota", "invia", "manda", "inoltra", "spedisci", "rispondi", "pubblica", "paga", "compra",
+  )
+  private val annullabili = setOf(
+    "crea", "bozza", "prepara", "archivia", "aggiungi", "salva", "segna", "sposta", "etichetta", "rinomina", "create", "append", "rename",
+  )
+
+  fun contiene(strumento: String): Boolean {
+    val parole = strumento.lowercase().split('_')
+    return parole.any { it in definitive } || parole.none { it in annullabili }
   }
 }

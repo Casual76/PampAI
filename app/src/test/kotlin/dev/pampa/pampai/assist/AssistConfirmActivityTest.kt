@@ -1,12 +1,12 @@
 package dev.pampa.pampai.assist
 
-import android.app.AlertDialog
 import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.os.Looper
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistReceipt
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistSink
@@ -26,6 +26,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -33,7 +34,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowAlertDialog
 
 /**
  * F12.pampai.4d (P-02) · La finestra del sì sopra l'app che chiede ([AssistConfirmActivity]), i tasti della notifica
@@ -44,6 +44,7 @@ import org.robolectric.shadows.ShadowAlertDialog
 @Config(sdk = [35], application = AssistTestApp::class)
 class AssistConfirmActivityTest {
 
+  @get:Rule val rule = createEmptyComposeRule()
   private val app: AssistTestApp get() = ApplicationProvider.getApplicationContext()
 
   /** L'ospite concede sempre l'attesa del sì, e conta le attese chiuse. */
@@ -75,21 +76,24 @@ class AssistConfirmActivityTest {
   }
 
   private fun open(intent: Intent): ActivityController<AssistConfirmActivity> =
-    Robolectric.buildActivity(AssistConfirmActivity::class.java, intent).create().start().resume()
+    Robolectric.buildActivity(AssistConfirmActivity::class.java, intent).create().inPrimoPiano()
+
+  private fun finestra() = rule.ultimaFinestra()!!
 
   @Test
   fun confirmClickResolvesAndCloses() = runBlocking {
     val (asked, request) = ask(app.confirmations) { app.confirmPresenter.presented }
     val controller = open(AssistConfirmActivity.intent(app, request.id, request.token))
-    val dialog = ShadowAlertDialog.getLatestAlertDialog() as AlertDialog
-    assertTrue(dialog.isShowing)
-    assertEquals("$MAIL_LABEL: conferma", shadowOf(dialog).title.toString())
-    val message = shadowOf(dialog).message.toString()
+    val finestra = finestra()
+    assertTrue(finestra.isShowing)
+    assertEquals("$MAIL_LABEL: conferma", finestra.titolo)
+    assertEquals(listOf("Annulla", "Conferma"), finestra.tasti)
+    val message = finestra.messaggio
     assertTrue(message, message.contains(TITLE) && message.contains(DETAIL))
     // La finestra si vede: il ripiego della notifica non parte.
     delay(400)
     assertTrue("vista: niente notifica", app.confirmPresenter.fallbacks.isEmpty())
-    dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    finestra.premi("Conferma")
     idle()
     assertTrue(controller.get().isFinishing)
     assertEquals(ConfirmationOutcome.CONFIRMED, asked.await())
@@ -100,7 +104,7 @@ class AssistConfirmActivityTest {
   fun cancelClickResolvesNo() = runBlocking {
     val (asked, request) = ask(app.confirmations) { app.confirmPresenter.presented }
     val controller = open(AssistConfirmActivity.intent(app, request.id, request.token))
-    (ShadowAlertDialog.getLatestAlertDialog() as AlertDialog).getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+    finestra().premi("Annulla")
     idle()
     assertTrue(controller.get().isFinishing)
     assertEquals(ConfirmationOutcome.REJECTED, asked.await())
@@ -117,14 +121,14 @@ class AssistConfirmActivityTest {
     bad.forEach { intent ->
       val activity = Robolectric.buildActivity(AssistConfirmActivity::class.java, intent).create().get()
       assertTrue("si chiude subito", activity.isFinishing)
-      assertNull("non mostra niente", ShadowAlertDialog.getLatestAlertDialog())
+      assertNull("non mostra niente", rule.ultimaFinestra())
     }
     assertNotNull("la richiesta e' ancora li'", app.confirmations.active.value)
     assertTrue(app.confirmations.resolve(request.id, request.token, false))
     assertEquals(ConfirmationOutcome.REJECTED, asked.await())
     val reused = Robolectric.buildActivity(AssistConfirmActivity::class.java, AssistConfirmActivity.intent(app, request.id, request.token)).create().get()
     assertTrue("un gettone gia' usato non apre niente", reused.isFinishing)
-    assertNull(ShadowAlertDialog.getLatestAlertDialog())
+    assertNull(rule.ultimaFinestra())
   }
 
   @Test
@@ -211,20 +215,15 @@ class AssistConfirmActivityTest {
   fun rotationKeepsDialogAndTapjackingGuard() = runBlocking {
     val (asked, request) = ask(app.confirmations) { app.confirmPresenter.presented }
     val controller = open(AssistConfirmActivity.intent(app, request.id, request.token))
-    val first = ShadowAlertDialog.getLatestAlertDialog() as AlertDialog
-    assertTrue("N-6: difesa tapjacking sul sì", first.getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured)
-    assertFalse("N-3: tocco fuori non annulla", shadowOf(first).isCancelableOnTouchOutside)
+    assertTrue("N-6: difesa tapjacking sulla finestra", finestra().radice.filterTouchesWhenObscured)
 
-    val turned = Configuration(controller.get().resources.configuration).apply {
-      orientation = Configuration.ORIENTATION_LANDSCAPE
-    }
-    controller.configurationChange(turned)
+    controller.gira(Configuration.ORIENTATION_LANDSCAPE)
     idle()
     assertFalse("N1: la finestra sopravvive alla rotazione", controller.get().isFinishing)
     assertTrue("la rotazione non apre la notifica di ripiego", app.confirmPresenter.fallbacks.isEmpty())
-    val rotated = ShadowAlertDialog.getLatestAlertDialog() as AlertDialog
+    val rotated = finestra()
     assertTrue(rotated.isShowing)
-    rotated.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    rotated.premi("Conferma")
     idle()
     assertEquals(ConfirmationOutcome.CONFIRMED, asked.await())
   }
@@ -261,10 +260,10 @@ class AssistConfirmActivityTest {
 
   @Test
   fun backCancelsAndDisabledNotifRejects() = runBlocking {
-    // 1) Tasto Indietro (dialog.cancel) -> REJECTED.
+    // 1) Tasto Indietro -> REJECTED.
     val (asked, request) = ask(app.confirmations) { app.confirmPresenter.presented }
     val controller = open(AssistConfirmActivity.intent(app, request.id, request.token))
-    (ShadowAlertDialog.getLatestAlertDialog() as AlertDialog).cancel()
+    finestra().indietro()
     idle()
     assertTrue(controller.get().isFinishing)
     assertEquals(ConfirmationOutcome.REJECTED, asked.await())

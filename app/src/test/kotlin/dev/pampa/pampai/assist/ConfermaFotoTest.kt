@@ -2,7 +2,6 @@ package dev.pampa.pampai.assist
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -18,10 +17,7 @@ import android.os.BadParcelableException
 import android.os.Bundle
 import android.os.Looper
 import android.provider.Settings
-import android.view.View
-import android.view.ViewGroup
-import android.widget.Button
-import android.widget.TextView
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistBitmapImageCodec
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCaller
@@ -76,8 +72,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -85,8 +83,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowAlertDialog
 import org.robolectric.shadows.ShadowContentResolver
+import org.robolectric.shadows.ShadowDialog
 
 /**
  * F12.pampai.27a · Tappa 4: fogli, avvisi e porta P-113 sull'app Android reale (Robolectric SDK 35).
@@ -118,6 +116,7 @@ class ConfermaFotoTest {
     }
   }
 
+  @get:Rule val rule = createEmptyComposeRule()
   private val app: AssistTestApp get() = ApplicationProvider.getApplicationContext()
   private val manager: NotificationManager get() = app.getSystemService(NotificationManager::class.java)
   private val scopes = mutableListOf<CoroutineScope>()
@@ -146,7 +145,7 @@ class ConfermaFotoTest {
     app.photoEdits = null
     app.photoConferme = null
     app.photoAvvisi = null
-    ShadowAlertDialog.reset()
+    ShadowDialog.reset()
   }
 
   @After fun tearDown() {
@@ -355,32 +354,25 @@ class ConfermaFotoTest {
   private fun openExternal(intent: Intent, caller: String?): ActivityController<ConfermaFotoActivity> {
     val controller = Robolectric.buildActivity(ConfermaFotoActivity::class.java, intent)
     if (caller != null) shadowOf(controller.get()).setCallingPackage(caller)
-    return controller.create().start().resume()
+    return controller.create().inPrimoPiano()
   }
 
   private fun openInternal(intent: Intent): ActivityController<ConfermaFotoInternaActivity> =
-    Robolectric.buildActivity(ConfermaFotoInternaActivity::class.java, intent).create().start().resume()
+    Robolectric.buildActivity(ConfermaFotoInternaActivity::class.java, intent).create().inPrimoPiano()
 
-  private fun findTextViews(root: View?): List<TextView> {
-    if (root == null) return emptyList()
-    val out = mutableListOf<TextView>()
-    if (root is TextView) out += root
-    if (root is ViewGroup) {
-      for (i in 0 until root.childCount) out += findTextViews(root.getChildAt(i))
-    }
-    return out
-  }
-
-  private fun waitForLatestDialog(previous: AlertDialog? = null): AlertDialog {
+  private fun waitForLatestDialog(previous: FinestraVista? = null): FinestraVista {
     val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
     while (System.nanoTime() < deadline) {
       idle()
-      val d = ShadowAlertDialog.getLatestAlertDialog() as? AlertDialog
-      if (d != null && d !== previous && d.isShowing) return d
+      val d = rule.ultimaFinestra()
+      if (d != null && d.dialog !== previous?.dialog && d.isShowing) return d
       Thread.sleep(5)
     }
-    return ShadowAlertDialog.getLatestAlertDialog() as AlertDialog
+    return rule.ultimaFinestra()!!
   }
+
+  /** L'Activity [a] non ha mostrato niente, e non c'e' nessuna finestra aperta. */
+  private fun nessunaFinestra(a: FinestraActivity) = a.finestra == null && ShadowDialog.getLatestDialog() == null
 
   private fun waitForFinishing(activity: Activity) {
     val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
@@ -409,28 +401,22 @@ class ConfermaFotoTest {
     val galleryCtrl = Robolectric.buildActivity(
       AssistGateActivity::class.java,
       Intent(AiAssistConsent.ACTION).putExtra(AiAssistConsent.EXTRA_NEEDS, arrayOf(AiAssistError.NeedsImageEdit)).setPackage(app.packageName),
-    ).also { shadowOf(it.get()).setCallingPackage(GALLERY) }.create().start().resume()
+    ).also { shadowOf(it.get()).setCallingPackage(GALLERY) }.create().inPrimoPiano()
     val galleryDialog = waitForLatestDialog()
     assertTrue("scelta letta fuori dal filo principale", lettoFuoriMain.get())
-    val titoloProva = shadowOf(galleryDialog).title.toString()
+    val titoloProva = galleryDialog.titolo
     assertTrue("A6: titolo identifica PampAI di prova ($titoloProva)", titoloProva.contains("PampAI di prova"))
-    val msgGallery = shadowOf(galleryDialog).message.toString()
+    val msgGallery = galleryDialog.messaggio
     assertTrue("step.question intera", msgGallery.contains("MyCloud Gallery vuole usare Aria") && msgGallery.contains("Consenti?"))
     assertTrue(
       "paragrafo Gallery esatto: $msgGallery",
       msgGallery.contains("Ora useresti Gemini gemini-3.1-flash-lite-image, circa 0,04 USD a modifica. Ti chiederemo conferma per ogni modifica a pagamento. La copia resta in PampAI al massimo un'ora."),
     )
-    assertTrue("tapjacking sul tasto positivo", galleryDialog.getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured)
-    assertTrue("tapjacking sulla radice", galleryDialog.window!!.decorView.filterTouchesWhenObscured)
+    assertTrue("tapjacking sulla radice", galleryDialog.radice.filterTouchesWhenObscured)
 
-    // Banner notifiche spente visibile con testo e tasto «Attiva le notifiche».
-    val banner = shadowOf(galleryDialog).view
-    assertNotNull(banner)
-    assertEquals(View.VISIBLE, banner.visibility)
-    val testiBanner = findTextViews(banner).map { it.text.toString() }
-    assertTrue(testiBanner.toString(), NotificheFoto.AVVISO_NOTIFICHE in testiBanner)
-    val tastoNotifiche = findTextViews(banner).filterIsInstance<Button>().single { it.text.toString() == NotificheFoto.AZIONE_NOTIFICHE }
-    assertTrue(tastoNotifiche.filterTouchesWhenObscured)
+    // Avviso delle notifiche spente, col tasto «Attiva le notifiche».
+    assertTrue(galleryDialog.messaggio, NotificheFoto.AVVISO_NOTIFICHE in galleryDialog.messaggio)
+    val attivaNotifiche = { galleryDialog.premi(NotificheFoto.AZIONE_NOTIFICHE) }
     fun consegnaPermesso(risultati: IntArray) {
       // Replica esattamente `Activity.dispatchRequestPermissionsResult`: azzera `mHasCurrentPermissionsRequest` e consegna il risultato.
       org.robolectric.util.ReflectionHelpers.setField(galleryCtrl.get(), "mHasCurrentPermissionsRequest", false)
@@ -443,7 +429,7 @@ class ConfermaFotoTest {
     }
 
     // Toccare «Attiva le notifiche» con permesso mancante su API 35 chiede POST_NOTIFICATIONS.
-    tastoNotifiche.performClick()
+    attivaNotifiche()
     idle()
     val permReq = shadowOf(galleryCtrl.get()).lastRequestedPermission
     assertNotNull("richiesta POST_NOTIFICATIONS avviata", permReq)
@@ -458,10 +444,10 @@ class ConfermaFotoTest {
     galleryCtrl.restart().resume()
     consegnaPermesso(intArrayOf())
     assertNull("Indietro sul primo prompt non apre Impostazioni", shadowOf(galleryCtrl.get()).nextStartedActivity)
-    assertEquals(View.VISIBLE, banner.visibility)
+    assertTrue(galleryDialog.ha(NotificheFoto.AVVISO_NOTIFICHE))
 
     // 1° rifiuto esplicito su Android 13+ (rationale = true): non apre Impostazioni; al tocco successivo ritenta il prompt OS.
-    tastoNotifiche.performClick()
+    attivaNotifiche()
     idle()
     assertEquals("dopo Indietro ritenta il prompt, non Impostazioni", "android.content.pm.action.REQUEST_PERMISSIONS", shadowOf(galleryCtrl.get()).nextStartedActivity?.action)
     shadowOf(app.packageManager).setShouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS, true)
@@ -470,13 +456,13 @@ class ConfermaFotoTest {
 
     // 2° rifiuto esplicito (o permesso gia' negato definitivamente prima del foglio: rationale = false):
     // non apre di colpo in callback, ma il tocco successivo apre SUBITO le Impostazioni (niente due tocchi morti).
-    tastoNotifiche.performClick()
+    attivaNotifiche()
     idle()
     assertEquals("dopo rationale=true ritenta il prompt OS", "android.content.pm.action.REQUEST_PERMISSIONS", shadowOf(galleryCtrl.get()).nextStartedActivity?.action)
     shadowOf(app.packageManager).setShouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS, false)
     consegnaPermesso(intArrayOf(PackageManager.PERMISSION_DENIED))
     assertNull("rifiuto con rationale=false non apre di colpo in callback", shadowOf(galleryCtrl.get()).nextStartedActivity)
-    tastoNotifiche.performClick()
+    attivaNotifiche()
     idle()
     val appSettingsIntent = shadowOf(galleryCtrl.get()).nextStartedActivity
     assertNotNull("tocco successivo dopo rationale=false apre subito Impostazioni app", appSettingsIntent)
@@ -496,10 +482,10 @@ class ConfermaFotoTest {
     idle()
     assertFalse("ricreata in rotazione dietro le Impostazioni NON si chiude su onStop", recreatedCtrl.get().isFinishing)
     notificheAccese(permesso = true, appAbilitata = true, canaleSpento = false)
-    recreatedCtrl.restart().resume()
+    recreatedCtrl.restart().resume().visible()
     val recreatedDialog = waitForLatestDialog(galleryDialog)
-    assertTrue("dopo rotazione conserva il paragrafo foto", shadowOf(recreatedDialog).message.toString().contains("Ora useresti"))
-    assertEquals("banner nascosto al ritorno con notifiche attive", View.GONE, shadowOf(recreatedDialog).view.visibility)
+    assertTrue("dopo rotazione conserva il paragrafo foto", recreatedDialog.messaggio.contains("Ora useresti"))
+    assertFalse("avviso nascosto al ritorno con notifiche attive", recreatedDialog.ha(NotificheFoto.AVVISO_NOTIFICHE))
     recreatedCtrl.pause().stop().destroy()
 
     // Seconda revisione #1 (permesso gia' negato definitivamente prima di aprire il foglio): 1 solo prompt silenzioso -> 2° tocco apre subito Impostazioni.
@@ -508,11 +494,9 @@ class ConfermaFotoTest {
     val userFixedCtrl = Robolectric.buildActivity(
       AssistGateActivity::class.java,
       Intent(AiAssistConsent.ACTION).putExtra(AiAssistConsent.EXTRA_NEEDS, arrayOf(AiAssistError.NeedsImageEdit)).setPackage(app.packageName),
-    ).also { shadowOf(it.get()).setCallingPackage(GALLERY) }.create().start().resume()
+    ).also { shadowOf(it.get()).setCallingPackage(GALLERY) }.create().inPrimoPiano()
     val userFixedDialog = waitForLatestDialog(recreatedDialog)
-    val userFixedBtn = findTextViews(shadowOf(userFixedDialog).view).filterIsInstance<Button>()
-      .single { it.text.toString() == NotificheFoto.AZIONE_NOTIFICHE }
-    userFixedBtn.performClick()
+    userFixedDialog.premi(NotificheFoto.AZIONE_NOTIFICHE)
     idle()
     assertEquals("1° tocco prova requestPermissions", "android.content.pm.action.REQUEST_PERMISSIONS", shadowOf(userFixedCtrl.get()).nextStartedActivity?.action)
     // Cortocircuito sincrono senza onResume: azzera comunque inAttesaDiNotifiche e marca negato definitivo.
@@ -523,7 +507,7 @@ class ConfermaFotoTest {
     )
     idle()
     // 2° tocco apre subito le Impostazioni (non servono 3 tocchi).
-    userFixedBtn.performClick()
+    userFixedDialog.premi(NotificheFoto.AZIONE_NOTIFICHE)
     idle()
     assertEquals("2° tocco su USER_FIXED apre subito Impostazioni", Settings.ACTION_APP_NOTIFICATION_SETTINGS, shadowOf(userFixedCtrl.get()).nextStartedActivity?.action)
     // Seconda revisione #2b: callback sincrona con grantResults vuoto azzera inAttesaDiNotifiche -> onStop chiude il foglio.
@@ -551,12 +535,10 @@ class ConfermaFotoTest {
     val galleryCtrl2 = Robolectric.buildActivity(
       AssistGateActivity::class.java,
       Intent(AiAssistConsent.ACTION).putExtra(AiAssistConsent.EXTRA_NEEDS, arrayOf(AiAssistError.NeedsImageEdit)).setPackage(app.packageName),
-    ).also { shadowOf(it.get()).setCallingPackage(GALLERY) }.create().start().resume()
+    ).also { shadowOf(it.get()).setCallingPackage(GALLERY) }.create().inPrimoPiano()
     val galleryDialog2 = waitForLatestDialog(userFixedDialog)
-    val banner2 = shadowOf(galleryDialog2).view
-    assertEquals("canale spento -> banner visibile", View.VISIBLE, banner2.visibility)
-    val tastoNotifiche2 = findTextViews(banner2).filterIsInstance<Button>().single { it.text.toString() == NotificheFoto.AZIONE_NOTIFICHE }
-    tastoNotifiche2.performClick()
+    assertTrue("canale spento -> avviso visibile", galleryDialog2.ha(NotificheFoto.AVVISO_NOTIFICHE))
+    galleryDialog2.premi(NotificheFoto.AZIONE_NOTIFICHE)
     idle()
     val settingsIntent = shadowOf(galleryCtrl2.get()).nextStartedActivity
     assertEquals(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS, settingsIntent.action)
@@ -569,10 +551,10 @@ class ConfermaFotoTest {
     notificheAccese(permesso = true, appAbilitata = true, canaleSpento = false)
     galleryCtrl2.restart().resume()
     idle()
-    assertEquals("notifiche riattivate -> banner nascosto al ritorno", View.GONE, banner2.visibility)
+    assertFalse("notifiche riattivate -> avviso nascosto al ritorno", galleryDialog2.ha(NotificheFoto.AVVISO_NOTIFICHE))
 
     // Confermare salva sia app sia image_edit.
-    galleryDialog2.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    galleryDialog2.premi("Consenti")
     waitForFinishing(galleryCtrl2.get())
     val ans = AiAssistConsent.resultOf(shadowOf(galleryCtrl2.get()).resultCode, shadowOf(galleryCtrl2.get()).resultIntent)
     assertEquals(AiAssistConsentState.Allowed, ans?.app)
@@ -585,11 +567,11 @@ class ConfermaFotoTest {
     val notesCtrl = Robolectric.buildActivity(
       AssistGateActivity::class.java,
       Intent(AiAssistConsent.ACTION).putExtra(AiAssistConsent.EXTRA_WITH_PAGE, true).setPackage(app.packageName),
-    ).also { shadowOf(it.get()).setCallingPackage(NOTES) }.create().start().resume()
+    ).also { shadowOf(it.get()).setCallingPackage(NOTES) }.create().inPrimoPiano()
     val notesDialog = waitForLatestDialog(galleryDialog2)
-    assertEquals("consenso non-foto conserva il titolo normale", "Pampa Notes", shadowOf(notesDialog).title.toString())
-    assertNull("nessun banner notifiche sui consensi non-foto", shadowOf(notesDialog).view)
-    notesDialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+    assertEquals("consenso non-foto conserva il titolo normale", "Pampa Notes", notesDialog.titolo)
+    assertFalse("nessun avviso notifiche sui consensi non-foto", notesDialog.ha(NotificheFoto.AVVISO_NOTIFICHE))
+    notesDialog.premi("Non consentire")
     waitForFinishing(notesCtrl.get())
 
     // 2) Keyboard in variante release (testVariant = false) senza modello scelto: avvisi dettatura/chat intatti, nessun segnaposto, niente «PampAI di prova».
@@ -599,10 +581,10 @@ class ConfermaFotoTest {
     val kbCtrl = Robolectric.buildActivity(
       AssistGateActivity::class.java,
       Intent(AiAssistConsent.ACTION).putExtra(AiAssistConsent.EXTRA_NEEDS, arrayOf(AiAssistError.NeedsImageEdit)).setPackage(app.packageName),
-    ).also { shadowOf(it.get()).setCallingPackage(KEYBOARD) }.create().start().resume()
+    ).also { shadowOf(it.get()).setCallingPackage(KEYBOARD) }.create().inPrimoPiano()
     val kbDialog = waitForLatestDialog(notesDialog)
-    assertFalse("release: niente PampAI di prova nel titolo", shadowOf(kbDialog).title.toString().contains("PampAI di prova"))
-    val msgKb = shadowOf(kbDialog).message.toString()
+    assertFalse("release: niente PampAI di prova nel titolo", kbDialog.titolo.contains("PampAI di prova"))
+    val msgKb = kbDialog.messaggio
     assertTrue("avviso dettatura intatto: $msgKb", msgKb.contains("dettature"))
     assertTrue("avviso chat intatto: $msgKb", msgKb.contains("Chiedi ad Aria"))
     assertTrue(
@@ -610,7 +592,7 @@ class ConfermaFotoTest {
       msgKb.contains("Non hai ancora scelto un modello per modificare le foto in PampAI. Le modifiche che chiedi partono anche se costano. Ti chiederemo conferma alla prima modifica con prezzo ignoto, per richieste ravvicinate, in secondo piano o con testo non fidato. La copia resta in PampAI al massimo un'ora."),
     )
     assertFalse("nessun segnaposto rimasto", "[" in msgKb || "]" in msgKb)
-    kbDialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+    kbDialog.premi("Non consentire")
     waitForFinishing(kbCtrl.get())
     assertEquals(AiAssistConsentState.Denied, banco.consents.appConsent(KEYBOARD))
   }
@@ -664,7 +646,7 @@ class ConfermaFotoTest {
     val uriFg = (banco.stato(opFg)["confirmUri"] as JsonPrimitive).content
     val ctrl = openExternal(Intent(Intent.ACTION_VIEW, Uri.parse(uriFg)).setPackage(app.packageName), GALLERY)
     val dlg = waitForLatestDialog()
-    dlg.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    dlg.premi(NotificheFoto.TASTO_MODIFICA)
     banco.attendi("Gallery fg completata") { banco.stato(opFg)["done"] != null }
     assertEquals(1, banco.editCalls.get())
     assertTrue(ctrl.get().isFinishing)
@@ -702,7 +684,6 @@ class ConfermaFotoTest {
     // Apre via P-113: onResume ferma il timer da 400 ms -> nessuna notifica mentre la finestra e' visibile.
     val ctrl = openExternal(Intent(Intent.ACTION_VIEW, Uri.parse(uri)).setPackage(app.packageName), GALLERY)
     val dlg = waitForLatestDialog()
-    assertFalse("tocco fuori non annulla", shadowOf(dlg).isCancelableOnTouchOutside)
     idle(600)
     assertTrue("finestra visibile: nessuna notifica", shadowOf(manager).allNotifications.isEmpty())
 
@@ -782,7 +763,7 @@ class ConfermaFotoTest {
     val (opAttesa, _) = banco.avviaModifica(GALLERY)
     banco.attendi("uri pronto prima di chiedi") { banco.stato(opAttesa)["confirmUri"] != null }
     val uriAttesa = (banco.stato(opAttesa)["confirmUri"] as JsonPrimitive).content
-    ShadowAlertDialog.reset()
+    ShadowDialog.reset()
     val ctrlAttesa = openExternal(Intent(Intent.ACTION_VIEW, Uri.parse(uriAttesa)).setPackage(app.packageName), GALLERY)
     assertTrue("in attesaLavoro", banco.conferme.eReclamata(GALLERY, opAttesa))
     assertFalse(ctrlAttesa.get().isFinishing)
@@ -793,7 +774,7 @@ class ConfermaFotoTest {
     sbloccaAttesa.complete(Unit)
     banco.attendi("domanda arrivata dopo Home in attesaLavoro") { banco.conferme.inAttesaPerLavoro(GALLERY, opAttesa) != null }
     idle(50)
-    assertNull("nessun dialogo mostrato sull'Activity andata in background", ShadowAlertDialog.getLatestAlertDialog())
+    assertNull("nessun dialogo mostrato sull'Activity andata in background", rule.ultimaFinestra())
     banco.conferme.chiudiPerApp(GALLERY)
   }
 
@@ -811,10 +792,9 @@ class ConfermaFotoTest {
 
     val ctrlA = openExternal(Intent(Intent.ACTION_VIEW, Uri.parse(uriA)).setPackage(app.packageName), GALLERY)
     assertNull("claimConfirmation consumato una volta sola", banco.stato(opA)["confirmUri"])
-    assertNull("dialogo non ancora mostrato prima di chiedi", ShadowAlertDialog.getLatestAlertDialog())
+    assertNull("dialogo non ancora mostrato prima di chiedi", rule.ultimaFinestra())
     // Rotazione durante attesaLavoro: conserva (app, opId) senza liberare la finestra ne' richiamare claimConfirmation.
-    val landscapeAttesa = Configuration(ctrlA.get().resources.configuration).apply { orientation = Configuration.ORIENTATION_LANDSCAPE }
-    ctrlA.configurationChange(landscapeAttesa)
+    ctrlA.gira(Configuration.ORIENTATION_LANDSCAPE)
     idle()
     assertFalse("sopravvive alla rotazione durante attesaLavoro", ctrlA.get().isFinishing)
     assertTrue("prenotazione finestra preservata in rotazione", banco.conferme.eReclamata(GALLERY, opA))
@@ -822,10 +802,9 @@ class ConfermaFotoTest {
     sbloccaChiedi.complete(Unit)
     val dlgA = waitForLatestDialog()
     val domandaA = banco.conferme.inAttesaPerLavoro(GALLERY, opA)!!
-    assertTrue(shadowOf(dlgA).message.toString().contains("MyCloud Gallery vuole modificare una foto con Gemini gemini-3.1-flash-lite-image"))
-    assertTrue(shadowOf(dlgA).message.toString().contains("Circa 0,04 USD a modifica"))
-    assertTrue("tapjacking sul tasto Modifica", dlgA.getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured)
-    assertTrue("tapjacking sulla radice", dlgA.window!!.decorView.filterTouchesWhenObscured)
+    assertTrue(dlgA.messaggio.contains("MyCloud Gallery vuole modificare una foto con Gemini gemini-3.1-flash-lite-image"))
+    assertTrue(dlgA.messaggio.contains("Circa 0,04 USD a modifica"))
+    assertTrue("tapjacking sulla radice", dlgA.radice.filterTouchesWhenObscured)
 
     // 2) Mentre A e' aperta arriva richiesta B (Keyboard untrusted): UNA finestra alla volta, B va subito in notifica!
     val avviiPrimaDiB = banco.internaAvviate.size
@@ -841,14 +820,13 @@ class ConfermaFotoTest {
 
     // 3) Rotazione con finestra A aperta: conserva la sessione e lo stesso idIstanza senza rispondere false.
     val idPrimaRotazione = ctrlA.get().idIstanza
-    val portrait = Configuration(ctrlA.get().resources.configuration).apply { orientation = Configuration.ORIENTATION_PORTRAIT }
-    ctrlA.configurationChange(portrait)
+    ctrlA.gira(Configuration.ORIENTATION_PORTRAIT)
     idle()
     assertEquals("idIstanza preservato in rotazione", idPrimaRotazione, ctrlA.get().idIstanza)
     assertFalse("A sopravvive alla rotazione", ctrlA.get().isFinishing)
     assertNotNull("rotazione non annulla A", banco.conferme.inAttesa(domandaA.gettone))
     assertEquals("solo notifica B presente (nessuna notifica per A)", 1, shadowOf(manager).allNotifications.size)
-    val dlgARotated = ShadowAlertDialog.getLatestAlertDialog() as AlertDialog
+    val dlgARotated = rule.ultimaFinestra()!!
     assertTrue(dlgARotated.isShowing)
 
     // 4) Rilievo 2b: aprire B MENTRE A e' ancora aperta chiude silenziosamente A (senza rispondere false) e ripropone
@@ -867,16 +845,16 @@ class ConfermaFotoTest {
     banco.conferme.chiudiPerApp(KEYBOARD)
     waitForFinishing(ctrlB.get())
     assertFalse(dlgB.isShowing)
-    ShadowAlertDialog.reset()
+    ShadowDialog.reset()
     val ctrlBVecchio = openInternal(intentB)
     assertTrue(ctrlBVecchio.get().isFinishing)
-    assertNull(ShadowAlertDialog.getLatestAlertDialog())
+    assertNull(rule.ultimaFinestra())
 
     // Riapre A dalla sua notifica e la conferma -> A completa!
     val ctrlARiaperta = openInternal(intentADopoB)
     val dlgARiaperta = waitForLatestDialog()
     assertTrue("notifica A tolta alla riapertura", shadowOf(manager).allNotifications.isEmpty())
-    dlgARiaperta.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    dlgARiaperta.premi(NotificheFoto.TASTO_MODIFICA)
     banco.attendi("A completata") { banco.stato(opA)["done"] != null }
     assertTrue(ctrlARiaperta.get().isFinishing)
 
@@ -924,7 +902,7 @@ class ConfermaFotoTest {
     bancoPausa.attendi("domanda PA arrivata") { bancoPausa.conferme.inAttesaPerLavoro(GALLERY, opPA) != null }
     val domandaPA = bancoPausa.conferme.inAttesaPerLavoro(GALLERY, opPA)!!
     idle(20)
-    assertEquals("nessun secondo dialogo impilato sopra PB", dlgPB, ShadowAlertDialog.getLatestAlertDialog())
+    assertSame("nessun secondo dialogo impilato sopra PB", dlgPB.dialog, rule.ultimaFinestra()!!.dialog)
     assertFalse("reclamo finestra di PA liberato in pausa", bancoPausa.conferme.eReclamata(GALLERY, opPA))
     // Dopo il timer di ripiego (80 ms sul looper Robolectric) compare la notifica di PA, che resta confermabile senza aver impilato dialoghi.
     idle(120)
@@ -946,7 +924,7 @@ class ConfermaFotoTest {
     val ctrlRot1 = openInternal(ConfermaFotoInternaActivity.intent(app, domandaRot.gettone))
     waitForLatestDialog()
     assertTrue("nessuna notifica mentre Rot1 e' visibile", shadowOf(manager).allNotifications.isEmpty())
-    val trattenuta = ctrlRot1.get().onRetainNonConfigurationInstance()!!
+    val trattenuta = ctrlRot1.get().onRetainCustomNonConfigurationInstance()!!
     val idRot1 = ctrlRot1.get().idIstanza
     // Simula la distruzione di Rot1 per cambio configurazione (staccaCallback lascia finestraAttiva su idRot1).
     bancoRot.avvisi.staccaCallback(idRot1)
@@ -1000,10 +978,10 @@ class ConfermaFotoTest {
       "https://example.invalid/confirm",
     )
     cattivi.forEach { bad ->
-      ShadowAlertDialog.reset()
+      ShadowDialog.reset()
       val ctrl = openExternal(Intent(Intent.ACTION_VIEW, Uri.parse(bad)).setPackage(app.packageName), GALLERY)
       assertTrue("URI rifiutato: $bad", ctrl.get().isFinishing)
-      assertNull("nessun dialogo per $bad", ShadowAlertDialog.getLatestAlertDialog())
+      assertTrue("nessun dialogo per $bad", nessunaFinestra(ctrl.get()))
     }
     // Anche openImageEditConfirmation del client R39 rifiuta l'URI scaduto/diverso sullo stesso host.
     val galleryAct = Robolectric.buildActivity(GalleryClientActivity::class.java).setup().get()
@@ -1048,15 +1026,15 @@ class ConfermaFotoTest {
     assertFalse("anche openImageEditConfirmation ora torna false", banco.clientPer(GALLERY).openImageEditConfirmation(galleryAct, progress))
 
     // Conferma dal primo foglio -> funziona normalmente.
-    dlg1.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    dlg1.premi(NotificheFoto.TASTO_MODIFICA)
     banco.attendi("completata") { banco.stato(opId)["done"] != null }
     assertEquals(1, banco.editCalls.get())
 
     // Replay dopo chiusura: ancora rifiutato.
-    ShadowAlertDialog.reset()
+    ShadowDialog.reset()
     val ctrl3 = openExternal(Intent(Intent.ACTION_VIEW, Uri.parse(uri)).setPackage(app.packageName), GALLERY)
     assertTrue(ctrl3.get().isFinishing)
-    assertNull(ShadowAlertDialog.getLatestAlertDialog())
+    assertNull(rule.ultimaFinestra())
   }
 
   // ── Prova 7: indirizzoDiAltraAppRifiutato ────────────────────────────────────────────────────────────────────
@@ -1071,22 +1049,22 @@ class ConfermaFotoTest {
 
     // 1) Un'altra app in tabella con stessa firma (Keyboard, Notes), un'app fuori tabella, firma diversa, chiamante nullo.
     listOf(KEYBOARD, NOTES, OTHER_SIGNED, OTHER_SIGNER_APP, null).forEach { intruso ->
-      ShadowAlertDialog.reset()
+      ShadowDialog.reset()
       val ctrl = openExternal(Intent(Intent.ACTION_VIEW, Uri.parse(uri)).setPackage(app.packageName), intruso)
       assertTrue("intruso $intruso chiuso subito", ctrl.get().isFinishing)
-      assertNull("intruso $intruso non vede niente", ShadowAlertDialog.getLatestAlertDialog())
+      assertTrue("intruso $intruso non vede niente", nessunaFinestra(ctrl.get()))
     }
 
     // 2) Porta esportata NON accetta mai extra o gettoni interni (neanche da Gallery, ne' extra avvelenati).
-    ShadowAlertDialog.reset()
+    ShadowDialog.reset()
     val conGettoneInterno = Intent(Intent.ACTION_VIEW, Uri.parse(AiAssistImageEdit.newConfirmUri()))
       .setPackage(app.packageName)
       .putExtra(ConfermaFotoInternaActivity.EXTRA_GETTONE, domanda.gettone)
     val ctrlExtra = openExternal(conGettoneInterno, GALLERY)
     assertTrue("gettone interno ignorato sulla porta esterna", ctrlExtra.get().isFinishing)
-    assertNull(ShadowAlertDialog.getLatestAlertDialog())
+    assertNull(rule.ultimaFinestra())
 
-    ShadowAlertDialog.reset()
+    ShadowDialog.reset()
     val avvelenato = PoisonedViewIntent(uri).apply { setPackage(app.packageName) }
     val ctrlVeleno = openExternal(avvelenato, OTHER_SIGNER_APP)
     assertTrue(ctrlVeleno.get().isFinishing)
@@ -1101,7 +1079,7 @@ class ConfermaFotoTest {
     val ctrlOk = openExternal(Intent(Intent.ACTION_VIEW, Uri.parse(uri)).setPackage(app.packageName), GALLERY)
     val dlg = waitForLatestDialog()
     assertTrue(dlg.isShowing)
-    dlg.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+    dlg.premi(NotificheFoto.TASTO_ANNULLA)
     banco.attendi("annullata da Gallery") {
       (banco.stato(opId)["failure"] as? JsonObject)?.get("error") == JsonPrimitive(AiAssistError.Cancelled)
     }
@@ -1124,13 +1102,12 @@ class ConfermaFotoTest {
     assertTrue(banco.clientPer(GALLERY).openImageEditConfirmation(galleryAct, AiAssistImageEditProgress(opId, accepted = true, awaitingConfirmation = true, confirmUri = uri)))
     val ctrlExt = openExternal(requireNotNull(galleryAct.openedIntent), GALLERY)
     val dlgExt = waitForLatestDialog()
-    assertTrue("difesa tapjacking sul pulsante di conferma", dlgExt.getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured)
-    assertTrue("difesa tapjacking sulla radice", dlgExt.window!!.decorView.filterTouchesWhenObscured)
+    assertTrue("difesa tapjacking sulla radice", dlgExt.radice.filterTouchesWhenObscured)
     assertEquals("aprire P-113 non autorizza", 0, banco.editCalls.get())
     assertEquals("false", banco.stato(opId)["spent"].toString())
 
     // Rotazione + Home + distruzione: ancora zero invii.
-    ctrlExt.configurationChange(Configuration(ctrlExt.get().resources.configuration).apply { orientation = Configuration.ORIENTATION_LANDSCAPE })
+    ctrlExt.gira(Configuration.ORIENTATION_LANDSCAPE)
     idle()
     ctrlExt.pause().stop().destroy()
     idle()
@@ -1145,10 +1122,8 @@ class ConfermaFotoTest {
     assertEquals("false", banco.stato(opId)["spent"].toString())
 
     // 3) Solo il tocco esplicito su «Modifica» autorizza la spesa e fa partire l'unico invio!
-    assertEquals(NotificheFoto.TASTO_MODIFICA, dlgInt.getButton(AlertDialog.BUTTON_POSITIVE).text.toString())
-    assertEquals(NotificheFoto.TASTO_ANNULLA, dlgInt.getButton(AlertDialog.BUTTON_NEGATIVE).text.toString())
-    assertFalse("tocco fuori non annulla", shadowOf(dlgInt).isCancelableOnTouchOutside)
-    dlgInt.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    assertEquals(listOf(NotificheFoto.TASTO_ANNULLA, NotificheFoto.TASTO_MODIFICA), dlgInt.tasti)
+    dlgInt.premi(NotificheFoto.TASTO_MODIFICA)
     banco.attendi("invio autorizzato dal tocco") { banco.stato(opId)["done"] != null }
     assertEquals(1, banco.editCalls.get())
     assertTrue(ctrlInt.get().isFinishing)
@@ -1159,7 +1134,7 @@ class ConfermaFotoTest {
     val uriAnnulla = (banco.stato(opAnnulla)["confirmUri"] as JsonPrimitive).content
     val ctrlAnnulla = openExternal(Intent(Intent.ACTION_VIEW, Uri.parse(uriAnnulla)).setPackage(app.packageName), GALLERY)
     val dlgAnnulla = waitForLatestDialog(dlgInt)
-    dlgAnnulla.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+    dlgAnnulla.premi(NotificheFoto.TASTO_ANNULLA)
     banco.attendi("chiusa con Annulla") {
       (banco.stato(opAnnulla)["failure"] as? JsonObject)?.get("error") == JsonPrimitive(AiAssistError.Cancelled)
     }
@@ -1173,13 +1148,24 @@ class ConfermaFotoTest {
     val uriIndietro = (banco.stato(opIndietro)["confirmUri"] as JsonPrimitive).content
     val ctrlIndietro = openExternal(Intent(Intent.ACTION_VIEW, Uri.parse(uriIndietro)).setPackage(app.packageName), GALLERY)
     val dlgIndietro = waitForLatestDialog(dlgAnnulla)
-    dlgIndietro.onBackPressed()
+    dlgIndietro.indietro()
     banco.attendi("chiusa con Indietro") {
       (banco.stato(opIndietro)["failure"] as? JsonObject)?.get("error") == JsonPrimitive(AiAssistError.Cancelled)
     }
     assertEquals("false", banco.stato(opIndietro)["spent"].toString())
     assertEquals(1, banco.editCalls.get())
     assertTrue(ctrlIndietro.get().isFinishing)
+
+    // 5b) Un tocco fuori dalla finestra e' un «no», come Indietro.
+    val (opFuori, _) = banco.avviaModifica(GALLERY)
+    banco.attendi("attesa per il tocco fuori") { banco.stato(opFuori)["confirmUri"] != null && banco.conferme.inAttesaPerLavoro(GALLERY, opFuori) != null }
+    val uriFuori = (banco.stato(opFuori)["confirmUri"] as JsonPrimitive).content
+    openExternal(Intent(Intent.ACTION_VIEW, Uri.parse(uriFuori)).setPackage(app.packageName), GALLERY)
+    waitForLatestDialog(dlgIndietro).toccaFuori()
+    banco.attendi("chiusa col tocco fuori") {
+      (banco.stato(opFuori)["failure"] as? JsonObject)?.get("error") == JsonPrimitive(AiAssistError.Cancelled)
+    }
+    assertEquals(1, banco.editCalls.get())
 
     // 6) Rilievo 3 end-to-end con AvvisiFoto reale: revoca durante mostra() non lascia alcuna notifica orfana dopo 400 ms.
     lateinit var confermeCorsa: ConfermeFoto

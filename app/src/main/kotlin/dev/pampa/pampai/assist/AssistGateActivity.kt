@@ -1,16 +1,18 @@
 package dev.pampa.pampai.assist
 
 import android.Manifest
-import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
-import android.util.TypedValue
-import android.view.View
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.TextView
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLink
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsent
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCorrectHost
@@ -21,6 +23,8 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
 import dev.pampa.pampai.MainActivity
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriptionHost
+import dev.antigravity.fluidengine.ui.fluid.FluidButton
+import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
 import dev.pampa.pampai.core.assistant.assist.foto.NotificheFoto
 import dev.pampa.pampai.core.assistant.assist.foto.RiepilogoConsensoFoto
 import kotlinx.coroutines.CoroutineScope
@@ -48,12 +52,10 @@ import kotlinx.coroutines.withContext
  *
  * Trasparente, fuori dai recenti, senza storia e **non** `singleTask`: con `singleTask` il sistema non direbbe chi chiama.
  */
-class AssistGateActivity : Activity() {
+class AssistGateActivity : FinestraActivity() {
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-  private var dialog: AlertDialog? = null
-  private var avvisoNotifiche: View? = null
-  private var mostrandoFoto = false
+  private var avvisoNotifiche by mutableStateOf(false)
   private var inAttesaDiNotifiche = false
   private var permessoNegatoDefinitivamente = false
   private var richiestiSalvati: Set<String>? = null
@@ -89,7 +91,7 @@ class AssistGateActivity : Activity() {
   override fun onResume() {
     super.onResume()
     inAttesaDiNotifiche = false
-    if (mostrandoFoto) aggiornaAvvisoNotifiche()
+    aggiornaAvvisoNotifiche()
   }
 
   override fun onStop() {
@@ -101,7 +103,7 @@ class AssistGateActivity : Activity() {
     }
   }
 
-  override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+  override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
     super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     if (requestCode != REQUEST_NOTIFICATIONS) return
     // Anche su cortocircuito sincrono (doppio tocco) non resta mai bloccato a true fino al prossimo onResume.
@@ -122,11 +124,6 @@ class AssistGateActivity : Activity() {
 
   override fun onDestroy() {
     scope.cancel()
-    avvisoNotifiche = null
-    mostrandoFoto = false
-    dialog?.setOnCancelListener(null)
-    dialog?.dismiss()
-    dialog = null
     super.onDestroy()
   }
 
@@ -135,7 +132,8 @@ class AssistGateActivity : Activity() {
     // al processo di PampAI li rende illeggibili: la richiesta e' rifiutata, il processo resta in piedi).
     val policy = source.consentPolicy()
     val caller = AiAssistConsent.callerOf(this, policy) ?: return close(RESULT_CANCELED)
-    if (policy.entryFor(caller) == null) return close(RESULT_CANCELED)
+    // Il nome di chi chiede e' quello della tabella di PampAI, mai uno che da' l'app.
+    val nomeApp = policy.entryFor(caller)?.name ?: return close(RESULT_CANCELED)
     val read = richiestiSalvati?.let { Result.success(it) } ?: runCatching { AiAssistConsent.needsOf(intent) }
     forgetExtras()
     val requested = read.getOrElse { return close(RESULT_CANCELED) }
@@ -149,36 +147,37 @@ class AssistGateActivity : Activity() {
     }
     scope.launch {
       if (!loading.isCompleted) {
-        dialog = AlertDialog.Builder(this@AssistGateActivity)
-          .setMessage("PampAI si sta avviando…")
-          .setOnCancelListener { close(RESULT_CANCELED) }
-          .show()
+        mostra(Finestra(titolo = nomeApp, messaggio = "PampAI si sta avviando…") { close(RESULT_CANCELED) })
       }
       val host = withTimeoutOrNull(4_000L) { loading.await() }
       loading.cancel()
-      dialog?.dismiss()
+      togli()
       if (isFinishing || isDestroyed) return@launch
       if (host == null || transcribe && host.parts.none { it is AiAssistTranscriptionHost } ||
         correct && host.parts.none { it is AiAssistCorrectHost } ||
         imageEdit && host.parts.none { it is AiAssistImageEditHost }) {
-        unavailable()
+        unavailable(nomeApp)
       } else {
         consent(source, host, caller, requested)
       }
     }
   }
 
-  private fun unavailable() {
+  private fun unavailable(nomeApp: String) {
     // Nessun sì o no inventato. Il client distingue «non chiesto» da Indietro.
     val none = AiAssistConsentState.NotAsked
-    dialog = AlertDialog.Builder(this)
-      .setMessage("PampAI non è ancora pronta. Nessun permesso è stato cambiato. Riprova tra poco.")
-      .setPositiveButton("Chiudi") { _, _ ->
-        setResult(RESULT_OK, AiAssistConsent.resultIntent(AiAssistConsent.Step.Decided(none, none)))
-        finish()
-      }
-      .setOnCancelListener { close(RESULT_CANCELED) }
-      .show()
+    mostra(
+      Finestra(
+        titolo = nomeApp,
+        messaggio = "PampAI non è ancora pronta. Nessun permesso è stato cambiato. Riprova tra poco.",
+        tasti = listOf(
+          Finestra.Tasto("Chiudi") {
+            setResult(RESULT_OK, AiAssistConsent.resultIntent(AiAssistConsent.Step.Decided(none, none)))
+            finish()
+          },
+        ),
+      ) { close(RESULT_CANCELED) },
+    )
   }
 
   private fun consent(source: AssistHostSource, host: AiAssistHost, caller: String, requested: Set<String>) {
@@ -231,40 +230,17 @@ class AssistGateActivity : Activity() {
     } else {
       step.question
     }
-    val builder = AlertDialog.Builder(this)
-      .setTitle(titolo)
-      .setMessage(messaggio)
-      .setCancelable(true)
-      .setOnCancelListener { close(RESULT_CANCELED) }
-    if (chiedeFoto) {
-      val banner = creaBannerNotifiche()
-      avvisoNotifiche = banner
-      mostrandoFoto = true
-      aggiornaAvvisoNotifiche()
-      builder.setView(banner)
-    }
-    choices.firstOrNull()?.let { c -> builder.setPositiveButton(c.label) { _, _ -> decide(host, flow, step, c) } }
-    if (choices.size == 3) choices[1].let { c -> builder.setNeutralButton(c.label) { _, _ -> decide(host, flow, step, c) } }
-    if (choices.size >= 2) choices.last().let { c -> builder.setNegativeButton(c.label) { _, _ -> decide(host, flow, step, c) } }
-    dialog = builder.show().also(::refuseObscuredTouches)
-  }
-
-  private fun creaBannerNotifiche(): View {
-    val padH = dp(24)
-    val padV = dp(8)
-    return LinearLayout(this).apply {
-      orientation = LinearLayout.VERTICAL
-      setPadding(padH, padV, padH, padV)
-      addView(TextView(this@AssistGateActivity).apply {
-        text = NotificheFoto.AVVISO_NOTIFICHE
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-      })
-      addView(Button(this@AssistGateActivity).apply {
-        text = NotificheFoto.AZIONE_NOTIFICHE
-        filterTouchesWhenObscured = true
-        setOnClickListener { attivaNotifiche() }
-      })
-    }
+    val tasti = choices.map { scelta -> Finestra.Tasto(scelta.label) { decide(host, flow, step, scelta) } }
+    aggiornaAvvisoNotifiche()
+    mostra(
+      Finestra(
+        titolo = titolo,
+        messaggio = messaggio,
+        // Due scelte stanno affiancate col «no» a sinistra; tre stanno in colonna nell'ordine dell'engine.
+        tasti = if (tasti.size == 2) tasti.reversed() else tasti,
+        avviso = if (chiedeFoto) ({ if (avvisoNotifiche) AvvisoNotifiche(::attivaNotifiche) }) else null,
+      ) { close(RESULT_CANCELED) },
+    )
   }
 
   private fun attivaNotifiche() {
@@ -282,17 +258,7 @@ class AssistGateActivity : Activity() {
   }
 
   private fun aggiornaAvvisoNotifiche() {
-    avvisoNotifiche?.visibility = if (NotificheFoto.attive(this)) View.GONE else View.VISIBLE
-  }
-
-  private fun dp(value: Int): Int =
-    TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
-
-  private fun refuseObscuredTouches(shown: AlertDialog) {
-    shown.window?.decorView?.filterTouchesWhenObscured = true
-    for (id in listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL)) {
-      shown.getButton(id)?.filterTouchesWhenObscured = true
-    }
+    avvisoNotifiche = !NotificheFoto.attive(this)
   }
 
   private fun decide(host: AiAssistHost, flow: AiAssistConsent, step: AiAssistConsent.Step.Ask, choice: AiAssistConsent.Choice) {
@@ -360,25 +326,24 @@ class AssistGateActivity : Activity() {
     host: AiAssistHost, flow: AiAssistConsent, step: AiAssistConsent.Step.Ask, choice: AiAssistConsent.Choice,
     decided: AiAssistConsent.Step.Decided,
   ) {
-    mostrandoFoto = false
-    avvisoNotifiche = null
     deciding = false
     val blocked = decided.app == AiAssistConsentState.Denied
     // Senza il sì dell'app, se questo foglio non lo chiedeva, ripetere la risposta non puo' riuscire.
     val repeatable = decided.app == AiAssistConsentState.Allowed || step.askApp && !blocked
     val retry = repeatable && decided.notSaved.any { decided.state(it) == AiAssistConsentState.NotAsked }
-    val builder = AlertDialog.Builder(this).setOnCancelListener { close(RESULT_CANCELED) }
-    if (retry) {
-      builder.setMessage("PampAI sta ancora aprendo i suoi archivi. La tua scelta non è stata salvata. Riprova tra poco.")
-        .setPositiveButton("Riprova") { _, _ -> decide(host, flow, step, choice) }
-        .setNegativeButton("Chiudi") { _, _ -> closeWithCurrent(host, step, decided) }
-    } else {
-      val why = if (blocked) "Nel frattempo quest'app è stata bloccata e il tuo permesso non è stato salvato. "
-        else "Nel frattempo questa scelta è cambiata e la tua risposta non è stata salvata. "
-      builder.setMessage(why + "Puoi rivederla in PampAI, in «App che usano PampAI».")
-        .setPositiveButton("Chiudi") { _, _ -> closeWithCurrent(host, step, decided) }
+    val chiudi = Finestra.Tasto("Chiudi") { closeWithCurrent(host, step, decided) }
+    val why = when {
+      retry -> "PampAI sta ancora aprendo i suoi archivi. La tua scelta non è stata salvata. Riprova tra poco."
+      blocked -> "Nel frattempo quest'app è stata bloccata e il tuo permesso non è stato salvato. $RIVEDI"
+      else -> "Nel frattempo questa scelta è cambiata e la tua risposta non è stata salvata. $RIVEDI"
     }
-    dialog = builder.show().also(::refuseObscuredTouches)
+    mostra(
+      Finestra(
+        titolo = step.appName,
+        messaggio = why,
+        tasti = listOfNotNull(chiudi, Finestra.Tasto("Riprova") { decide(host, flow, step, choice) }.takeIf { retry }),
+      ) { close(RESULT_CANCELED) },
+    )
   }
 
   /** Con l'avviso aperto un permesso puo' cambiare ancora: all'app si dice quello di adesso, o niente se non si legge. */
@@ -437,8 +402,18 @@ class AssistGateActivity : Activity() {
     /** F12.pampai.27a (A6): identificazione chiara della variante di prova nel titolo del consenso foto. */
     const val TITOLO_PROVA = "PampAI di prova"
     internal const val REQUEST_NOTIFICATIONS = 2701
+    private const val RIVEDI = "Puoi rivederla in PampAI, in «App che usano PampAI»."
     private const val STATE_ATTESA_NOTIFICHE = "foto_attesa_notifiche"
     private const val STATE_NEGATO_DEFINITIVO = "foto_negato_definitivo"
     private const val STATE_RICHIESTI = "foto_richiesti"
+  }
+}
+
+/** L'avviso nel consenso per le foto quando le notifiche sono spente: senza, la conferma di una modifica non si vedrebbe. */
+@Composable
+private fun AvvisoNotifiche(onAttiva: () -> Unit) {
+  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Text(NotificheFoto.AVVISO_NOTIFICHE, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+    FluidButton(NotificheFoto.AZIONE_NOTIFICHE, onClick = onAttiva, style = FluidButtonStyle.Tinted, fillWidth = true)
   }
 }

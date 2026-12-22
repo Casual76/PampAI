@@ -42,7 +42,7 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
   @Inject lateinit var remoteCatalogs: RemoteCatalogs
   @Inject lateinit var modelsMaintenance: ModelsMaintenance
 
-  /** F12.pampai.6c · Le impostazioni dell'engine (tema), lette solo quando si apre lo scanner di documenti. */
+  /** F12.pampai.6c · Le impostazioni dell'engine (tema), lette solo dallo scanner e dalle finestre sopra le altre app. */
   @Inject lateinit var engineSettings: dagger.Lazy<dev.antigravity.fluidengine.storage.EngineSettingsStore>
 
   /** Vive quanto il processo: niente di quello che parte qui ha qualcosa da cui essere cancellato. */
@@ -99,6 +99,8 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
       labelOf = { assistHosting.appLabel(it) },
     )
   }
+
+  override fun themeSettings() = engineSettings.get().settings
 
   override fun transcribeChoices(): dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeChoices = transcribeChoicesLazy.value
 
