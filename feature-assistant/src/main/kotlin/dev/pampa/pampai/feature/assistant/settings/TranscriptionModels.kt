@@ -151,6 +151,10 @@ private fun AiKeyBilling.answer() = stringResource(when (this) {
   AiKeyBilling.BillingAssumed -> R.string.billing_unsure
 })
 
+/** Nella domanda sulla fatturazione spicca una risposta sola, «Sì»; null e' «Annulla». Vale anche per le foto. */
+internal fun billingEmphasis(answer: AiKeyBilling?): FluidAlertAction.Emphasis =
+  if (answer == AiKeyBilling.Billing) FluidAlertAction.Emphasis.Preferred else FluidAlertAction.Emphasis.Normal
+
 @Composable
 private fun BillingRow(id: ProviderId, key: KeyState, viewModel: AssistantSettingsViewModel) {
   val scope = rememberCoroutineScope()
@@ -175,8 +179,8 @@ private fun BillingRow(id: ProviderId, key: KeyState, viewModel: AssistantSettin
         FluidAlertAction(answer.answer(), {
           shown = null
           scope.launch { failed = !runCatching { viewModel.setBilling(current, answer) }.getOrDefault(false) }
-        }, if (answer == AiKeyBilling.Billing) FluidAlertAction.Emphasis.Preferred else FluidAlertAction.Emphasis.Normal)
-      } + FluidAlertAction(stringResource(R.string.billing_cancel), { shown = null }, FluidAlertAction.Emphasis.Normal),
+        }, billingEmphasis(answer))
+      } + FluidAlertAction(stringResource(R.string.billing_cancel), { shown = null }, billingEmphasis(null)),
     )
   }
 }

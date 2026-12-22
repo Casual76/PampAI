@@ -266,6 +266,6 @@ class AssistFileChatViewModel internal constructor(
 
     /** L6: la risposta e' arrivata ma non si e' salvata (la domanda non riparte da sola). */
     internal const val PERSISTENCE_FAILED =
-      "Aria ha risposto, ma non sono riuscito a salvare la domanda in questa chat. La domanda è ancora qui: riprova."
+      "Aria ha risposto, ma non sono riuscita a salvare la domanda in questa chat. La domanda è ancora qui: riprova."
   }
 }
