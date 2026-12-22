@@ -1163,7 +1163,7 @@ class AssistantEngine @Inject constructor(
         conversations.acceptRead(conversationId, started.questionId.toString(), messageId, history.dispatchAttempt, call, it, output, finished)
       } }
       conversations.complete(messageId, result.answer, result.chips, result.followUps)
-      conversations.addRun(conversationId, messageId, result.log, finished, if (turnPrivacy.privateTurn) "private" else "ok", null, tools.toolContext.traces, context?.tokens, context?.window, run.imageInterpretations.toList(),
+      conversations.addRun(conversationId, messageId, result.log, finished, if (turnPrivacy.privateTurn) "private" else "ok", null, shownTools(run, tools.toolContext, result), context?.tokens, context?.window, run.imageInterpretations.toList(),
         contextMeasured = context?.measured, contextModel = context?.model, sources = tools.toolContext.answerSources)
       conversations.touch(conversationId, finished, result.provider)
       // B2: da bloccato non sovrascrivere gruppi, strumenti caricati o riassunti della conversazione sbloccata.
@@ -1263,6 +1263,18 @@ class AssistantEngine @Inject constructor(
       result.toolsUsed.any { MemoryProvenance.readsExternal(it) } ||
       result.log.tools.any { MemoryProvenance.readsExternal(it.name) }
 
+  /** Le tracce da salvare. Senza, restano gli strumenti che conta l'orchestratore, col segno di quelli che non hanno girato. */
+  private fun shownTools(run: AnswerRun, ctx: PampaiToolContext, result: dev.antigravity.fluidengine.ai.orchestrator.AskResult): List<PampaiToolTrace> =
+    ctx.traces.ifEmpty {
+      result.log.tools.map { PampaiToolTrace(it.name, "", it.millis, it.ok, it.chars, "", started = worked(it.name, emptyList(), run.registry)) }
+    }
+
+  /** Falso se in questa risposta [name] non ha fatto niente. Un'azione senza traccia non ha girato: l'ha fermata il registro. */
+  private fun worked(name: String, traces: List<PampaiToolTrace>, registry: ToolRegistry<PampaiToolContext>): Boolean {
+    val own = traces.filter { it.name == name }
+    return if (own.isEmpty()) !SourceBridgePolicy.actionFor(name, registry.find(name)?.isAction == true) else own.any { it.started }
+  }
+
   /**
    * F12.pampai.6b3 (§ 3.1, § 3.3) · I suggerimenti di seguito si chiedono in questa domanda (la riga del prompt di sistema,
    * e dalla tappa 8 `AskInput.followUps`)? Solo coi fatti stabili per la conversazione: l'interruttore, la superficie, il modo.
@@ -1331,7 +1343,8 @@ class AssistantEngine @Inject constructor(
     }
     run.live.value = AssistantState.Done(
       question = question, answer = result.answer, chips = result.chips, provider = result.provider, mode = request.mode,
-      usage = result.usage, toolsUsed = result.toolsUsed, durationMillis = result.log.durationMillis, tierReached = result.tierReached,
+      usage = result.usage, toolsUsed = result.toolsUsed.filter { worked(it, toolContext.traces, run.registry) },
+      durationMillis = result.log.durationMillis, tierReached = result.tierReached,
       switches = result.log.switches, followUps = result.followUps,
     )
     // Dopo-turno memoria: solo fuori da tutte le guardie tassative, asincrono su IO, mai bloccante, mai in diagnostica.

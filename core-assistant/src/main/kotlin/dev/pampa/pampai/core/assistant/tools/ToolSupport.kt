@@ -9,6 +9,7 @@ import dev.antigravity.fluidengine.ai.tools.ToolError
 import dev.antigravity.fluidengine.ai.tools.ToolExecution
 import dev.antigravity.fluidengine.ai.tools.ToolOutput
 import dev.antigravity.fluidengine.ai.tools.ToolResultDetails
+import dev.pampa.pampai.core.assistant.bridge.SourceBridgePolicy
 import dev.pampa.pampai.core.assistant.debug.ProvaReadReceipt
 import java.text.Normalizer
 import java.time.DayOfWeek
@@ -255,6 +256,8 @@ data class PampaiToolTrace(
   val app: String? = null,
   /** Authoritative when present; null keeps legacy boolean evidence unverified. */
   val outcome: ToolOutcome? = null,
+  /** Falso se non ha fatto niente: argomenti rifiutati, un'azione respinta prima di partire. Non e' un passo della risposta. */
+  val started: Boolean = true,
 )
 
 /**
@@ -273,6 +276,9 @@ class TracedTool(
   private val appPackage: String? = null,
   private val provaReceipt: ProvaReadReceipt? = null,
 ) : DelegatingAiTool<PampaiToolContext>(inner) {
+
+  /** Come nel registro: un'azione con `ERROR` non era partita, con un errore generico («tool_error») non si sa. */
+  private val action = SourceBridgePolicy.actionFor(inner.name, inner.isAction)
 
   override suspend fun describe(args: JsonObject, ctx: PampaiToolContext): ConfirmationText? = inner.describe(args, ctx)
 
@@ -309,6 +315,7 @@ class TracedTool(
         preview = if (output.result?.refusedArguments == true) "dati non chiari: non è partito niente" else output.text.take(PREVIEW_CHARS),
         app = app,
         outcome = output.result?.outcome ?: if (output.text.startsWith("errore", ignoreCase = true)) ToolOutcome.ERROR else null,
+        started = output.result?.let { it.refusedArguments || it.outcome == ToolOutcome.ERROR && it.error?.code != "tool_error" && action } != true,
       ),
     )
     // F12.pampai.7a · Le app e il luogo del risultato tipizzato: l'isolamento (altre app, telefono bloccato) lo applica

@@ -170,6 +170,31 @@ class InterruptedHistoryTest {
     }
   }
 
+  /** I passaggi della risposta, dal turno vero a Room: un tentativo rifiutato o fermato dal registro non e' un'azione fatta. */
+  @Test fun refusedAttemptsAreNotSteps() = runBlocking {
+    val timer = Review5Timer()
+    val h = review5Harness("passaggi.db", timer)
+    suspend fun steps(cid: Long) = h.conversations.observeRuns(cid).first().last().tools.map { it.name to it.started }
+    fun used() = h.published.filterIsInstance<dev.antigravity.fluidengine.ai.orchestrator.AssistantState.Done>().last().toolsUsed
+    val refused = h.newChat()
+    h.review5Propose("un quarto d'ora")
+    assertNotNull(h.ask(refused, "Mi fai partire un timer di un quarto d'ora?").answer)
+    assertEquals(listOf("timer_crea" to false), steps(refused))
+    assertEquals(emptyList<String>(), used())
+    val corrected = h.newChat()
+    h.review5Propose("un quarto d'ora", "15 minuti")
+    assertNotNull(h.ask(corrected, "Mi fai partire un timer di un quarto d'ora?").answer)
+    assertEquals(listOf("timer_crea" to false, "timer_crea" to true), steps(corrected))
+    assertEquals(listOf("timer_crea"), used())
+    // «Rigenera»: il registro ferma il secondo timer prima dello strumento, che non lascia una traccia sua.
+    h.review5Propose("15 minuti")
+    val answer = h.conversations.observeMessages(corrected).first().last().id
+    assertNotNull(h.ask(corrected, "Rigenera") { it.copy(anchor = Anchor.Regenerate(answer)) }.answer)
+    assertEquals(listOf(900), timer.seconds.toList())
+    assertEquals(listOf("timer_crea" to false), steps(corrected))
+    assertEquals(emptyList<String>(), used())
+  }
+
   @Test fun review5DurationsAndDates() = runBlocking {
     val timer = Review5Timer()
     val h = review5Harness("r5-dates.db", timer)
