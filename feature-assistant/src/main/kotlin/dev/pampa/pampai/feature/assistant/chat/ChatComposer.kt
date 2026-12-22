@@ -702,7 +702,9 @@ internal fun Composer(
       actions.onActionsHintShown()
     }
   }
-  LaunchedEffect(panel.isOpen) { if (panel.isOpen) hintVisible = false }
+  // Usato il «+» o partita una domanda, non torna piu': nemmeno se era in attesa di riavere il posto (telefono girato).
+  fun hintDone() { hintVisible = false; hintArmed = false }
+  LaunchedEffect(panel.isOpen) { if (panel.isOpen) hintDone() }
 
   // P-06: la foto allegata che si sta ritagliando (la sua posizione nel vassoio, salvata alla rotazione).
   var cropping by rememberSaveable { mutableStateOf<Int?>(null) }
@@ -736,7 +738,7 @@ internal fun Composer(
     val liveAtSend = state.live
     // La domanda parte: il pannello del «+» e il suggerimento hanno finito.
     panel.close()
-    hintVisible = false
+    hintDone()
     preparation = sendScope.launch {
       try {
         val accepted = actions.onSend(query)

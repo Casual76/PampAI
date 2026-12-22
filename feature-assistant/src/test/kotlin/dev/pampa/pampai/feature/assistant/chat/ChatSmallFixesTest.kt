@@ -10,11 +10,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -178,6 +180,21 @@ class ChatSmallFixesTest {
     rule.onNode(androidx.compose.ui.test.hasContentDescription("Modello: Modello di prova")).assertExists()
   }
 
+  /** Senza un modello scelto: «Conf…» non dice niente, resta il segno dei modelli; se torna il posto torna la scritta. */
+  @Test fun chipWithoutAModelIsAMarkWhenNarrow() {
+    val label = "Configura un modello"
+    var width by mutableStateOf(110)
+    host(fontScale = 2f) { Box(Modifier.width(width.dp)) { AssistantModelControl(label, onClick = {}) } }
+    rule.waitForIdle()
+    rule.onNodeWithText(label, useUnmergedTree = true).assertDoesNotExist()
+    rule.onNodeWithTag("aria-art-Models", useUnmergedTree = true).assertExists()
+    rule.onNode(androidx.compose.ui.test.hasContentDescription("Modello: $label")).assertExists()
+    width = 380
+    rule.waitForIdle()
+    rule.onNodeWithText(label, useUnmergedTree = true).assertExists()
+    rule.onNodeWithTag("aria-art-Models", useUnmergedTree = true).assertDoesNotExist()
+  }
+
   // ---- 18 · un avviso alla volta
   private var hints = 0
 
@@ -220,6 +237,40 @@ class ChatSmallFixesTest {
     assertEquals(0, hints)
   }
 
+  /** Girato il telefono e usato Aria, tornando in verticale il suggerimento non ricompare. */
+  @Test fun hintDoesNotComeBackAfterUse() {
+    var high by mutableStateOf(true)
+    var seen by mutableStateOf(false)
+    val composer = ComposerState()
+    host {
+      val base = LocalConfiguration.current
+      val turned = android.content.res.Configuration(base).apply { screenHeightDp = if (high) 860 else 400 }
+      CompositionLocalProvider(LocalConfiguration provides turned) {
+        Composer(rememberGlassBackdrop(),
+          ChatUiState(settings = AiSettings(enabled = true), keys = mapOf(ProviderId.GROQ to KeyState(true, 1L))),
+          composer, model = ComposerModel(actionsHintSeen = seen), actions = ComposerActions(onActionsHintShown = { seen = true }, onSend = { true }))
+      }
+    }
+    fun hint() = rule.onNodeWithTag(ACTIONS_HINT_TAG, useUnmergedTree = true)
+    rule.waitForIdle()
+    hint().assertExists()
+    high = false
+    rule.waitForIdle()
+    hint().assertDoesNotExist()
+    high = true
+    rule.waitForIdle()
+    hint().assertExists()
+    high = false
+    rule.waitForIdle()
+    composer.text = "Domanda di prova"
+    rule.waitForIdle()
+    rule.onNodeWithContentDescription(AriaChatStrings.send).performClick()
+    rule.waitForIdle()
+    high = true
+    rule.waitForIdle()
+    hint().assertDoesNotExist()
+  }
+
   // ---- 19 · «Oggi»
   private val weather = TodayTile("meteo", SmartCard.WeatherNow("Città di prova", "Sereno", "clear", 14.0, "09:00", rainProbability = 20), null, "Meteo", "Meteo", null)
   private val bus = TodayTile("trasporti", SmartCard.BusDepartures("Fermata di prova", listOf(
@@ -247,6 +298,23 @@ class ChatSmallFixesTest {
   @Test @Config(qualifiers = "it-rIT-w360dp-h780dp-xxhdpi") fun busMinutesOnScreenAt360() = busMinutesOnScreen()
   @Test @Config(qualifiers = "it-rIT-w320dp-h640dp-xhdpi") fun busMinutesOnScreenAt320() = busMinutesOnScreen()
   @Test @Config(qualifiers = "it-rIT-w840dp-h1200dp-xhdpi") fun busMinutesOnScreenOnTablet() = busMinutesOnScreen()
+
+  /** La tessera dice che si tocca: una riga in fondo per chi vede, il ruolo e il nome dell'azione per TalkBack. */
+  @Test @Config(qualifiers = "it-rIT-w360dp-h780dp-xxhdpi") fun tilesSayTheyCanBeTapped() {
+    val asked = mutableListOf<String>()
+    host { TodayStrip(TodaySnapshot(listOf(weather, bus), System.currentTimeMillis()), { asked += it.section }) }
+    rule.waitForIdle()
+    val rows = rule.onAllNodes(androidx.compose.ui.test.hasTestTag(TODAY_ASK_TAG), useUnmergedTree = true).fetchSemanticsNodes()
+    assertEquals(2, rows.size)
+    assertEquals("alla stessa altezza", rows[0].boundsInRoot.top, rows[1].boundsInRoot.top, 1f)
+    listOf("meteo", "trasporti").forEach { section ->
+      val tile = rule.onNodeWithTag(todayTileTag(section)).fetchSemanticsNode().config
+      assertEquals(androidx.compose.ui.semantics.Role.Button, tile[androidx.compose.ui.semantics.SemanticsProperties.Role])
+      assertEquals("chiedere ad Aria", tile[SemanticsActions.OnClick].label)
+      rule.onNodeWithTag(todayTileTag(section)).performClick()
+    }
+    assertEquals(listOf("meteo", "trasporti"), asked)
+  }
 
   /** Con tre tessere la terza spunta dal bordo. */
   @Test @Config(qualifiers = "it-rIT-w360dp-h780dp-xxhdpi") fun thirdTilePeeks() {

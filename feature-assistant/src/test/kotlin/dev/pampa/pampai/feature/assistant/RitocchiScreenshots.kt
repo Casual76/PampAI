@@ -3,16 +3,19 @@ package dev.pampa.pampai.feature.assistant
 import android.content.Context
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -82,7 +85,13 @@ import dev.pampa.pampai.feature.assistant.history.historyInTwoColumns
 import dev.pampa.pampai.feature.assistant.memory.RemindersScreen
 import dev.pampa.pampai.feature.assistant.onboarding.OnboardingRoute
 import dev.pampa.pampai.feature.assistant.personality.PersonalityScreen
+import dev.pampa.pampai.core.assistant.runtime.ModelPickerState
+import dev.pampa.pampai.feature.assistant.personality.PERSONALITY_DEFAULT_TAG
+import dev.pampa.pampai.feature.assistant.session.PampaiSessionOverlay
+import dev.pampa.pampai.feature.assistant.session.SessionActions
 import dev.pampa.pampai.feature.assistant.session.SessionModalRoot
+import dev.pampa.pampai.feature.assistant.session.SessionRig
+import dev.pampa.pampai.feature.assistant.session.SessionWindowGeometry
 import dev.pampa.pampai.feature.assistant.settings.AssistantSettingsViewModel
 import dev.pampa.pampai.feature.assistant.settings.SettingsPage
 import dev.pampa.pampai.feature.assistant.settings.SettingsPageContent
@@ -170,7 +179,7 @@ abstract class RitocchiScenes(private val variant: String, private val dark: Boo
   @Test fun vuota() = empty("vuota", keys = true, on = true)
   @Test fun dettagli() {
     show {
-      Box(Modifier.fillMaxSize().padding(16.dp)) {
+      Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(16.dp)) {
         FluidFailureDetailsContent(FluidFailureReport(kind = FailureKind.RATE_LIMITED, provider = ProviderId.OPENROUTER, model = "modello/di-prova",
           httpCode = 429, providerMessage = "Rate limit exceeded: free-models-per-day").withMeaning(), AriaAssistantStrings)
       }
@@ -208,6 +217,25 @@ abstract class RitocchiScenes(private val variant: String, private val dark: Boo
   @Test fun oggiUna() = today("oggi-una", 1)
   @Test fun oggiDue() = today("oggi-due", 2)
   @Test fun oggiTre() = today("oggi-tre", 3)
+
+  /** Il pop-up di Aria senza un modello scelto. */
+  @Test fun popup() {
+    val main = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    try {
+      val rig = SessionRig(main)
+      val selection = rig.controller.modelSelection
+      every { selection.state } returns MutableStateFlow(ModelPickerState())
+      rig.controller.onShow(startVoice = false)
+      show(live = true) {
+        val size = LocalWindowInfo.current.containerSize
+        PampaiSessionOverlay(rig.controller, SessionActions(hide = {}, expand = {}, openAssistSettings = {}, chip = {}),
+          testWindow = SessionWindowGeometry(0, 0, size.width, size.height, size.width, size.height, imeBottom = 0))
+      }
+      shot("popup")
+    } finally {
+      main.cancel()
+    }
+  }
 
   // ---- conversazioni
   private val chats = listOf(
@@ -256,11 +284,34 @@ abstract class RitocchiScenes(private val variant: String, private val dark: Boo
     settle()
     shot("personalita-domanda")
   }
-  private fun usage(name: String, summary: UsageSummary, ready: Boolean) {
-    show { UsageScreen(summary = summary, ready = ready, period = UsagePeriod.DAY, onPeriod = {}, onSetDailyCap = {}, onClear = {}, onBack = {}) }
+  private fun personality(name: String, saving: Boolean, act: () -> Unit) {
+    val store = PersonalityStore(InMemoryPersonalityFiles(), Dispatchers.Unconfined)
+    runBlocking { store.applyUserEdit("Una versione salvata.", now) }
+    val text = "Ti do del tu e scherzo un po'."
+    val saved = store.state.value
+    show { PersonalityScreen(state = saved, onBack = {}, onSave = {}, onRestoreDefault = {}, onRestoreVersion = {}, saving = text.takeIf { saving }) }
+    rule.onNode(androidx.compose.ui.test.hasScrollToNodeAction()).performScrollToNode(hasSetTextAction())
+    rule.onNode(hasSetTextAction()).performTextReplacement(text)
+    settle()
+    act()
+    settle()
+    shot(name)
+  }
+  @Test fun personalitaSalvataggioLento() = personality("personalita-sto-salvando", saving = true) {
+    rule.onNodeWithContentDescription("Indietro").performClick()
+    settle()
+    rule.mainClock.advanceTimeBy(1_500)
+  }
+  @Test fun personalitaOriginaleConBozza() = personality("personalita-originale-con-bozza", saving = false) {
+    rule.onNode(androidx.compose.ui.test.hasScrollToNodeAction()).performScrollToNode(androidx.compose.ui.test.hasTestTag(PERSONALITY_DEFAULT_TAG))
+    rule.onNodeWithTag(PERSONALITY_DEFAULT_TAG).performClick()
+  }
+  private fun usage(name: String, summary: UsageSummary, ready: Boolean, failed: Boolean = false) {
+    show { UsageScreen(summary = summary, ready = ready, period = UsagePeriod.DAY, onPeriod = {}, onSetDailyCap = {}, onClear = {}, onBack = {}, failed = failed, capFailed = failed) }
     shot(name)
   }
   @Test fun consumiCaricamento() = usage("consumi-caricamento", UsageSummary(), false)
+  @Test fun consumiErrore() = usage("consumi-errore", UsageSummary(), ready = false, failed = true)
   @Test fun consumi() = usage("consumi", UsageSummary(requests = 38, tokens = 125_400, costUsd = 0.12, series = listOf(0f, 4f, 9f, 3f, 12f, 6f), seriesLabel = "token per ora"), true)
   @Test fun promemoria() {
     show { RemindersScreen(listOf(ReminderEntity(id = 1L, text = "Chiamare l'idraulico per il preventivo", atMillis = now + 3_600_000),

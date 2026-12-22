@@ -5,6 +5,9 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.hasText
@@ -58,6 +61,7 @@ class BusReadingTest {
   private fun at(text: String): Long = LocalDateTime.parse(text).atZone(zone).toInstant().toEpochMilli()
   private val read = at("2026-12-21T07:42:00")
   @Volatile private var now = read
+  private val clock = CardClock { now }
 
   private val busCard = ToolCard("bus", "departures", 1, Json.parseToJsonElement(
     """{"stopName":"Fermata di prova","departures":[{"line":"23","destination":"Capolinea A","minutes":0,"source":"live","delayMinutes":3},{"line":"14","destination":"Capolinea B","minutes":6,"source":"live","delayMinutes":-2}]}""",
@@ -69,7 +73,7 @@ class BusReadingTest {
   private fun show(content: @Composable () -> Unit) {
     rule.setContent {
       PampaiTheme(EngineSettings()) {
-        CompositionLocalProvider(LocalCardClock provides { now }, LocalAnswerSourceOpener provides FakeSourceOpener()) {
+        CompositionLocalProvider(LocalCardClock provides clock, LocalAnswerSourceOpener provides FakeSourceOpener()) {
           SessionModalRoot(1L) { Column(Modifier.padding(16.dp)) { content() } }
         }
       }
@@ -109,6 +113,40 @@ class BusReadingTest {
     assertEquals(1, count("Adesso"))
     now = read + 3 * 60_000L
     pass(Duration.ofSeconds(11))
+    assertOld("Letto alle 07:42")
+  }
+
+  /** Tre schede fresche, un orologio solo; diventate vecchie, non sveglia piu' niente. */
+  @Test fun oneClockForAllAndStillWhenAllAreOld() {
+    var kinds by mutableStateOf(3)
+    show { repeat(kinds) { i -> AnswerEvidence(listOf(receipt(read - (2 - i) * 30_000L)), AnswerSourceSet()) } }
+    assertEquals(3, count("Adesso"))
+    val asleep = clock.beatsSoFar
+    pass(Duration.ofSeconds(10))
+    assertEquals("un battito ogni dieci secondi, non uno per scheda", 1, clock.beatsSoFar - asleep)
+    // La prima, che faceva battere l'orologio, invecchia: le altre due vanno avanti.
+    now = read + 65_000L
+    pass(Duration.ofSeconds(11))
+    assertEquals("la prima era stata letta un minuto prima", 2, count("Adesso"))
+    now = read + 10 * 60_000L
+    pass(Duration.ofSeconds(11))
+    assertEquals(0, count("Adesso"))
+    val stopped = clock.beatsSoFar
+    pass(Duration.ofMinutes(5))
+    assertEquals("tutte vecchie: fermo", stopped, clock.beatsSoFar)
+    kinds = 1
+    rule.waitForIdle()
+    pass(Duration.ofMinutes(1))
+    assertEquals(stopped, clock.beatsSoFar)
+  }
+
+  /** «Oggi» crede all'ora di lettura detta dall'app, non a quella in cui l'ha chiesta. */
+  @Test fun todayStripUsesTheSourcesOwnTime() {
+    val tile = TodayTile("trasporti", SmartCard.BusDepartures("Fermata di prova", listOf(
+      SmartCard.BusDepartures.Departure("23", "Capolinea A", 0, source = "live"),
+      SmartCard.BusDepartures.Departure("14", "Capolinea B", 6, source = "live"))), null, "Trasporti", "Quando passa?", null, readAtMillis = read)
+    now = read + 5 * 60_000L
+    show { TodayStrip(TodaySnapshot(listOf(tile), now), {}) }
     assertOld("Letto alle 07:42")
   }
 

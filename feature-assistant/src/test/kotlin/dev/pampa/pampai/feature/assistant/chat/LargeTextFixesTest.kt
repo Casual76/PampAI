@@ -24,8 +24,10 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.captureRoboImage
+import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.pampa.pampai.core.assistant.chat.Greetings
+import dev.pampa.pampai.core.assistant.runtime.ExactModel
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -86,11 +88,11 @@ class LargeTextFixesTest {
     assertFalse("una riga sola", breaksInsideWord("Qwen 3.8 27B", emptyList()))
   }
 
-  /** D2 · Al 200 %, in un chip stretto, «Qwen» non ci sta: una riga con l'ellissi, non «Qwe» / «n 3....». */
+  /** D2 · Al 200 %, in un chip stretto, la prima parola non ci sta: una riga con l'ellissi, mai spezzata («Qwe» / «n 3....»). */
   @Test
   fun modelChipNeverBreaksInsideWord() {
-    val label = "Qwen 3.8 27B"
-    show { Box(Modifier.width(72.dp)) { AssistantModelControl(label, onClick = {}) } }
+    val label = "Configurazione 3.8"
+    show { Box(Modifier.width(184.dp)) { AssistantModelControl(label, onClick = {}, identity = ExactModel(ProviderId.GROQ, "modello-di-prova")) } }
     val layout = layoutOf(label)
     assertFalse("righe che finiscono a ${(0 until layout.lineCount).map { layout.getLineEnd(it) }}", breaksInsideWord(label, layout))
     assertEquals(1, layout.layoutInput.maxLines)

@@ -427,16 +427,16 @@ private fun PhotoProviderModelsCard(
       actions = listOf(
         FluidAlertAction(stringResource(R.string.billing_yes), {
           submitBilling(AiKeyBilling.Billing, selectModel = true)
-        }, FluidAlertAction.Emphasis.Preferred),
+        }, billingEmphasis(AiKeyBilling.Billing)),
         FluidAlertAction(stringResource(R.string.billing_no), {
           submitBilling(AiKeyBilling.Free, selectModel = false)
-        }, FluidAlertAction.Emphasis.Normal),
+        }, billingEmphasis(AiKeyBilling.Free)),
         FluidAlertAction(stringResource(R.string.billing_unsure), {
           submitBilling(AiKeyBilling.BillingAssumed, selectModel = true)
-        }, FluidAlertAction.Emphasis.Normal),
+        }, billingEmphasis(AiKeyBilling.BillingAssumed)),
         FluidAlertAction(stringResource(R.string.billing_cancel), {
           pendingGeminiBilling = null
-        }, FluidAlertAction.Emphasis.Normal),
+        }, billingEmphasis(null)),
       ),
     )
   }

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,8 +25,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,6 +65,9 @@ import dev.pampa.pampai.feature.assistant.chat.cards.weatherConditionIcon
 import dev.pampa.pampai.feature.assistant.chat.cards.weatherConditionTone
 
 internal const val TODAY_STRIP_TAG = "today-strip"
+
+internal const val TODAY_ASK = "Chiedi ad Aria"
+internal const val TODAY_ASK_TAG = "today-ask"
 
 internal fun todayTileTag(section: String): String = "today-tile-$section"
 
@@ -101,7 +110,7 @@ internal fun TodayStrip(
             key(tile.section) {
               TodayTileCard(
                 tile = tile,
-                readAtMillis = snapshot.loadedAtMillis,
+                readAtMillis = tile.readAtMillis ?: snapshot.loadedAtMillis,
                 onClick = { onTileClick(tile) },
                 modifier = Modifier.fillMaxWidth(),
               )
@@ -124,7 +133,7 @@ internal fun TodayStrip(
                 key(tile.section) {
                   TodayTileCard(
                     tile = tile,
-                    readAtMillis = snapshot.loadedAtMillis,
+                    readAtMillis = tile.readAtMillis ?: snapshot.loadedAtMillis,
                     onClick = { onTileClick(tile) },
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                   )
@@ -145,7 +154,7 @@ internal fun TodayStrip(
             key(tile.section) {
               TodayTileCard(
                 tile = tile,
-                readAtMillis = snapshot.loadedAtMillis,
+                readAtMillis = tile.readAtMillis ?: snapshot.loadedAtMillis,
                 narrow = true,
                 onClick = { onTileClick(tile) },
                 modifier = Modifier.width(half).fillMaxHeight(),
@@ -180,6 +189,9 @@ private fun TodayTileCard(
     modifier = modifier
       .testTag(todayTileTag(tile.section))
       .semantics {
+        // TalkBack dice che e' un tasto e che cosa fa il doppio tocco; l'azione resta quella della card.
+        role = Role.Button
+        onClick(label = "chiedere ad Aria", action = null)
         customActions = listOf(
           CustomAccessibilityAction(actionLabel) {
             onClick()
@@ -206,7 +218,7 @@ private fun TodayTileCard(
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier.weight(1f),
       )
-      // In una tessera stretta il posto serve al nome dell'app.
+      // In una tessera stretta il posto serve al nome dell'app: che si tocca lo dice la riga in fondo.
       if (!narrow) FluidIcon(
         imageVector = FluidIcons.ChevronRight,
         contentDescription = null,
@@ -222,6 +234,31 @@ private fun TodayTileCard(
       is SmartCard.SchoolAgenda -> TodaySchoolBody(card)
       else -> SmartCardBody(card = card, modifier = Modifier.fillMaxWidth(), compact = true)
     }
+    if (narrow) {
+      // In fondo a tutte le tessere della fila, alla stessa altezza.
+      Spacer(Modifier.weight(1f))
+      TodayAskRow()
+    }
+  }
+}
+
+/** «Chiedi ad Aria ›»: la tessera si tocca. TalkBack lo sa gia' dal ruolo e non lo rilegge. */
+@Composable
+private fun TodayAskRow() {
+  Row(
+    modifier = Modifier.fillMaxWidth().clearAndSetSemantics { testTag = TODAY_ASK_TAG },
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(2.dp),
+  ) {
+    Text(
+      text = TODAY_ASK,
+      style = MaterialTheme.typography.labelMedium,
+      color = MaterialTheme.colorScheme.primary,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.weight(1f, fill = false),
+    )
+    FluidIcon(FluidIcons.ChevronRight, contentDescription = null, size = 14.dp, tint = MaterialTheme.colorScheme.primary)
   }
 }
 

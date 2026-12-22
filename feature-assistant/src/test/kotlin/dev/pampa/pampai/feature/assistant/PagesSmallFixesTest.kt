@@ -6,6 +6,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -21,6 +24,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistoryEntry
+import dev.antigravity.fluidengine.ai.keys.AiKeyBilling
 import dev.antigravity.fluidengine.ai.keys.AiKeyStore
 import dev.antigravity.fluidengine.ai.keys.AiKeyVerifier
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
@@ -32,6 +36,7 @@ import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.antigravity.fluidengine.storage.EngineSettingsStore
 import dev.antigravity.fluidengine.ui.theme.FluidListGroup
 import dev.pampa.pampai.core.assistant.db.ReminderEntity
+import dev.antigravity.fluidengine.ui.fluid.FluidAlertAction
 import dev.pampa.pampai.core.assistant.settings.PampaiSettings
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
 import dev.pampa.pampai.core.assistant.tools.RegistryHolder
@@ -47,6 +52,7 @@ import dev.pampa.pampai.feature.assistant.settings.SettingsPage
 import dev.pampa.pampai.feature.assistant.settings.SettingsPageContent
 import dev.pampa.pampai.feature.assistant.settings.ariaKeyStrings
 import dev.pampa.pampai.feature.assistant.settings.assistantSettingsItems
+import dev.pampa.pampai.feature.assistant.settings.billingEmphasis
 import dev.pampa.pampai.feature.assistant.settings.settingsLinks
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import dev.pampa.pampai.feature.assistant.theme.rememberAriaAiBrands
@@ -121,6 +127,37 @@ class PagesSmallFixesTest {
     rule.onAllNodesWithText("Elimina").onLast().performClick()
     rule.waitForIdle()
     assertEquals(listOf("r1"), deleted)
+  }
+
+  /** La voce sparisce mentre la domanda e' aperta: la domanda va via, e non torna se la voce ricompare. */
+  @Test fun questionLeavesWithItsEntry() {
+    var there by mutableStateOf(true)
+    val deleted = mutableListOf<String>()
+    show {
+      val entry = AiAssistHistoryEntry(requestId = "r1", app = "app.di.prova", appName = "App di prova", atMillis = 1_000L, kind = "answer", style = null,
+        question = "Riassumi", inputChars = 10, pageTitle = null, answer = "Fatto", receipts = emptyList(), outcome = "done")
+      FromAppsScreen(groups = if (there) listOf(FromAppsGroup("app.di.prova", "App di prova", null, listOf(entry))) else emptyList(),
+        diagnostics = listOf("assist_history: voce non salvata (SQLiteFullException)"), onBack = {},
+        onOpenApps = {}, onOpenPage = { _, _, _ -> }, onDeleteEntry = { deleted += it }, onDeleteApp = {}, onClearAll = {}, search = null,
+        searchQuery = "", searchHits = null, searchFailed = false, searchOpen = false, onShowAll = {})
+    }
+    assertEquals("mai il nome tecnico di un errore", 0, count("SQLite"))
+    rule.onNodeWithTag("from-apps-delete-r1").performClick()
+    rule.waitForIdle()
+    rule.onNodeWithText("Eliminare questa voce?").assertIsDisplayed()
+    there = false
+    rule.waitForIdle()
+    rule.onNodeWithText("Eliminare questa voce?").assertDoesNotExist()
+    there = true
+    rule.waitForIdle()
+    rule.onNodeWithText("Eliminare questa voce?").assertDoesNotExist()
+    assertEquals(emptyList<String>(), deleted)
+  }
+
+  /** Nella domanda sulla fatturazione spicca solo «Sì». */
+  @Test fun onlyYesStandsOutInBilling() {
+    val answers = AiKeyBilling.entries + null
+    assertEquals(listOf(AiKeyBilling.Billing), answers.filter { billingEmphasis(it) == FluidAlertAction.Emphasis.Preferred })
   }
 
   @Test fun answerHasNoRawMarks() {

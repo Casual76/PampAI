@@ -357,6 +357,25 @@ class TodayBriefingTest {
     assertEquals(0, calendarCalls)
   }
 
+  /** L'app dei bus puo' rispondere con dati che aveva gia': vale la sua ora, mai dopo adesso; se non la dice, nessuna. */
+  @Test
+  fun tileKeepsTheSourcesReadingTime() = runBlocking {
+    suspend fun readAt(freshness: ToolFreshness?): Long? {
+      val registry = RegistryHolder(PampaiVariant.Release)
+      registry.setRemote(listOf(remoteSet("dev.antigravity.fluidtransit", "bus", "Fluid Transit", "prossimi_passaggi",
+        schema = Schema.obj(mapOf("quanti" to Schema.int("quanti"))),
+        bridge = RecordingBridge { _, _ ->
+          RemoteResult.Done("bus", false, emptyList(), ToolResultDetails(ToolOutcome.COMPLETED, card = busCard, freshness = freshness))
+        })))
+      val briefing = TodayBriefing(context, settingsStore { DEFAULT_TODAY_SECTIONS }, registry, unusedForeground(), { baseMillis }, { zone },
+        { _, _, _ -> emptyList() }, { true })
+      return briefing.load(locked = false, temporary = false).tiles.single { it.section == "trasporti" }.readAtMillis
+    }
+    assertEquals(baseMillis - 240_000L, readAt(ToolFreshness(observedAtMillis = baseMillis - 240_000L)))
+    assertEquals(baseMillis, readAt(ToolFreshness(observedAtMillis = baseMillis + 60_000L)))
+    assertEquals(null, readAt(null))
+  }
+
   @Test
   fun calendarOptInRespectsPermissionAndSkipsEmptyDay() = runBlocking {
     var hasPerm = false

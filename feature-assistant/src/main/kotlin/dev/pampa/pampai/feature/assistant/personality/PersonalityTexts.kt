@@ -37,6 +37,16 @@ internal object PersonalityTexts {
   const val LEAVE_MESSAGE = "Quello che hai cambiato nella personalità andrà perso."
   const val LEAVE_STAY = "Resta qui"
   const val LEAVE_CONFIRM = "Esci senza salvare"
+  const val SAVING_TITLE = "Sto ancora salvando"
+  const val SAVING_MESSAGE = "Finisco anche se esci. Se però non ci riesco, quello che hai cambiato andrà perso."
+  const val SAVING_CONFIRM = "Esci"
+
+  /** Le due domande prima di tornare a un testo di prima. Una bozza non salvata non e' in cronologia: si dice. */
+  fun restoreDefaultMessage(unsaved: Boolean): String =
+    "Aria torna al testo di partenza. " + if (unsaved) UNSAVED_LOST else "Quello di adesso resta nella cronologia: puoi tornarci quando vuoi."
+  fun restoreVersionMessage(unsaved: Boolean): String =
+    "La personalità torna com'era in quella versione. " + if (unsaved) UNSAVED_LOST else "Anche questo resta nella cronologia."
+  private const val UNSAVED_LOST = "Quello che hai scritto e non hai salvato andrà perso: nella cronologia restano solo i testi salvati."
   const val EXPORT_FAILED = "Non sono riuscita a preparare il file."
   const val CHOOSER = "Scarica soul.md"
 

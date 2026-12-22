@@ -249,8 +249,8 @@ class ChatScreenshots {
     rule.onNodeWithTag("flow-conversation").performScrollToIndex(6)
   }
 
-  private fun shootLive(name: String, mode: ThemeMode) {
-    showLive { PampaiTheme(EngineSettings(themeMode = mode, dynamicColorEnabled = false)) { Flow() } }
+  private fun shootLive(name: String, mode: ThemeMode, content: @Composable () -> Unit = { Flow() }) {
+    showLive { PampaiTheme(EngineSettings(themeMode = mode, dynamicColorEnabled = false)) { content() } }
     rule.onRoot().captureRoboImage(File(out, "$name.png").absolutePath)
   }
 
@@ -321,7 +321,7 @@ class ChatScreenshots {
   @Config(qualifiers = "w1280dp-h800dp-xhdpi")
   fun tabletProseReadingColumn() = shoot("adaptive-tablet-prose", ThemeMode.LIGHT) { Screen(empty = false) }
 
-  @Test fun compactLargeTypeScreenshot() = shoot("adaptive-compact-large-type", ThemeMode.DARK) {
+  @Test fun compactLargeTypeScreenshot() = shootLive("adaptive-compact-large-type", ThemeMode.DARK) {
     val density = LocalDensity.current
     CompositionLocalProvider(LocalDensity provides Density(density.density, 1.8f)) { Flow() }
   }

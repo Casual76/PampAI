@@ -109,7 +109,7 @@ class SettingChangeExecutor(
     for ((id, value) in plan.changes) {
       if (!components.write(id, value)) {
         rollback(before, written)
-        return SettingApplyResult.Failed("non sono riuscito a cambiare «${plan.entry.title}».")
+        return SettingApplyResult.Failed("non sono riuscita a cambiare «${plan.entry.title}».")
       }
       written += id
     }
@@ -145,7 +145,7 @@ class SettingChangeExecutor(
     if (op !is SettingOp.OpenPage && op !is SettingOp.OpenSystem) return null
     if (!runOp(op, request) { }) {
       val hint = if (op is SettingOp.OpenSystem) " L'utente la apre da [[impostazioni:permessi]]." else ""
-      return SettingApplyResult.Failed("non sono riuscito ad aprire «${plan.entry.title}».$hint")
+      return SettingApplyResult.Failed("non sono riuscita ad aprire «${plan.entry.title}».$hint")
     }
     return SettingApplyResult.Opened(plan.summary, plan.chip)
   }
@@ -162,7 +162,7 @@ class SettingChangeExecutor(
     val done = runOp(op, request, defer)
     if (!done) {
       changes.update(record.id) { it.copy(statusNote = NOT_DONE) }
-      return SettingApplyResult.Failed("non sono riuscito: «${plan.entry.title}» non è cambiato.")
+      return SettingApplyResult.Failed("non sono riuscita: «${plan.entry.title}» non è cambiato.")
     }
     return applied(record, plan)
   }
@@ -221,7 +221,7 @@ class SettingChangeExecutor(
     if (after.isEmpty()) return SettingUndoResult.NotReversible
     for ((id, value) in after) if (components.read(id) != value) return markStale(record, STALE)
     for ((id, value) in SettingValues.decode(record.beforePayload)) {
-      if (!components.write(id, value)) return SettingUndoResult.Failed("non sono riuscito a rimettere «${record.title}» com'era.")
+      if (!components.write(id, value)) return SettingUndoResult.Failed("non sono riuscita a rimettere «${record.title}» com'era.")
     }
     return markUndone(record)
   }

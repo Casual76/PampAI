@@ -19,6 +19,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -463,7 +464,7 @@ internal fun FromAppsScreen(
       item(key = "diagnostics-banner") {
         FluidInlineMessage(
           title = "Alcune voci non sono state salvate",
-          message = "${diagnostics.size} avvisi di scrittura recenti (${diagnostics.last()}).",
+          message = "Qualche domanda recente potrebbe mancare qui.",
           tone = FluidTone.Warning,
           glass = true,
           modifier = Modifier.testTag(FROM_APPS_DIAGNOSTICS_TAG),
@@ -673,7 +674,10 @@ internal fun FromAppsScreen(
     )
   }
 
-  confirmDeleteEntry?.let { requestId ->
+  // La voce puo' sparire mentre la domanda e' aperta (revoca, scadenza, un'altra finestra): la domanda va via con lei.
+  val entryGone = confirmDeleteEntry?.let { id -> groups.none { g -> g.entries.any { it.requestId == id } } } == true
+  LaunchedEffect(entryGone) { if (entryGone) confirmDeleteEntry = null }
+  confirmDeleteEntry?.takeIf { !entryGone }?.let { requestId ->
     FluidAlert(
       onDismissRequest = { confirmDeleteEntry = null },
       title = "Eliminare questa voce?",

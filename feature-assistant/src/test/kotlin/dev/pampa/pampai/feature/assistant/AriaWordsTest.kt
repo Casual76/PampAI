@@ -23,7 +23,7 @@ class AriaWordsTest {
 
   @Test fun ariaSpeaksInTheFeminine() {
     assertTrue("la prova legge davvero il codice: ${lines.size} righe", lines.size > 10_000)
-    assertEquals(emptyList<String>(), found(Regex("Non sono riuscito")))
+    assertEquals(emptyList<String>(), found(Regex("sono riuscito", RegexOption.IGNORE_CASE)))
   }
 
   @Test fun errorsDoNotShowClassNames() {
