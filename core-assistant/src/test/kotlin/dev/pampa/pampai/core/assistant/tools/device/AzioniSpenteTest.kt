@@ -220,6 +220,18 @@ class AzioniSpenteTest {
     } finally { db.close() }
   }
 
+  /** La data che stampano i promemoria, creati ed elencati, vale per crearne un altro alla stessa ora. */
+  @Test fun printedReminderDatesAreReadBack() = runBlocking {
+    val ctx = context(actions = true)
+    val (repository, times) = reminders(ctx)
+    val at = LocalDateTime.of(2027, 1, 8, 8, 5).atZone(rome).toInstant().toEpochMilli()
+    coEvery { repository.list() } returns listOf(ReminderEntity(id = 1L, text = "prova", atMillis = at, repeat = "NONE"))
+    val created = PromemoriaCreaTool().run(args("testo" to "prova", "quando" to "2027-01-08 08:05"), ctx).text
+    val printed = listOf(created.substringAfter("quando: ").lines().first(), PromemoriaElencoTool().run(args(), ctx).text.substringAfter("#1 ").substringBefore(" · "))
+    for (text in printed) PromemoriaCreaTool().run(args("testo" to "prova", "quando" to text), ctx).let { assertTrue("$text: ${it.text}", it.text.contains("promemoria creato")) }
+    assertEquals(listOf(at, at, at), times)
+  }
+
   /** Il modello deve sapere come scrivere: ogni argomento con un giorno o un'ora lo dice, e in poche parole. */
   @Test fun everyDateArgumentSaysHowToWriteIt() {
     val fields = calendarTools().associate { it.name to it.parameters } + listOf(PromemoriaCreaTool(), SvegliaCreaTool(), SvegliaDisattivaTool(), dev.pampa.pampai.core.assistant.tools.calc.DataCalcolaTool(), dev.pampa.pampai.core.assistant.tools.calc.FusoOrarioTool()).associate { it.name to it.parameters }

@@ -9,6 +9,7 @@ import dev.antigravity.fluidengine.ai.tools.ToolOutcome
 import dev.antigravity.fluidengine.ai.tools.ToolOutput
 import dev.pampa.pampai.core.assistant.permissions.PermissionGate
 import dev.pampa.pampai.core.assistant.receipts.CalendarReceipts
+import dev.pampa.pampai.core.assistant.tools.Dates
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import io.mockk.coEvery
 import io.mockk.every
@@ -95,7 +96,7 @@ class EventiRipetutiTest {
   }
 
   @Test fun deletesOnlyTheRequestedDate() {
-    for ((index, day) in listOf("2026-12-22", "2026-12-29", "2027-01-12").withIndex()) {
+    for ((index, day) in listOf("2026-12-22", "2026-12-29 (mar)", "2027-01-12").withIndex()) {
       setUp()
       asked.clear()
       val out = delete(context(), "id" to 77, "data" to day)
@@ -107,9 +108,34 @@ class EventiRipetutiTest {
       assertNull("nessuna scheda per una data tolta", out.result?.card)
       assertTrue(asked.single().second, asked.single().second.contains("solo di") && asked.single().second.contains("le altre date restano"))
     }
-    // Copiata com'e' dall'elenco, col giorno fra parentesi, non e' una forma certa: si riscrive.
+    // Copiata dall'elenco va bene; col giorno della settimana sbagliato no.
     setUp()
-    assertUntouched(delete(context(), "id" to 77, "data" to "2026-12-29 (mar)"))
+    assertUntouched(delete(context(), "id" to 77, "data" to "2026-12-29 (mer)"))
+  }
+
+  /** Le date come le stampano davvero l'elenco e le ricevute, date indietro allo strumento cosi' come sono. */
+  @Test fun printedDatesAreReadBack() {
+    val stamp = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2} \\([a-z]{3}\\)(?: [0-9]{2}:[0-9]{2})?")
+    calendar.single(10L) { put(Events.TITLE, "Notte finta"); put(Events.DTSTART, at("2026-12-23T22:00")); put(Events.DTEND, at("2026-12-24T02:00")) }
+    calendar.single(11L) { put(Events.TITLE, "Ferie finte"); put(Events.ALL_DAY, 1); put(Events.EVENT_TIMEZONE, "UTC"); put(Events.DTSTART, utc("2026-12-28")); put(Events.DTEND, utc("2026-12-31")) }
+    val today = LocalDate.of(2026, 12, 21)
+    val list = runBlocking { EventiCalendarioTool().run(args("da" to "2026-12-21", "a" to "2027-01-31"), context()) }
+    val lines = list.text.lines().filter { it.contains("#") }
+    val items = list.result!!.data!!["items"] as kotlinx.serialization.json.JsonArray
+    assertEquals(6, lines.size)
+    lines.zip(items).forEach { (line, item) ->
+      val read = checkNotNull(Dates.moment(checkNotNull(stamp.find(line)) { line }.value, today)) { line }
+      val begin = ((item as JsonObject)["begin"] as JsonPrimitive).content.toLong()
+      assertEquals(line, begin, if (read.time == null) utc(read.date.toString()) else read.date!!.atTime(read.time).atZone(rome).toInstant().toEpochMilli())
+      // Nella riga ogni altra data si rilegge, anche la fine.
+      stamp.findAll(line).forEach { assertTrue(line, Dates.moment(it.value, today) != null) }
+    }
+    // L'elenco e' la domanda, la ricevuta la risposta: la data della riga cancella proprio quella lezione, e la ricevuta la ridice.
+    val third = stamp.find(lines.last { it.contains("#77") })!!.value
+    val out = delete(context(), "id" to 77, "data" to third)
+    assertEquals(out.text, ToolOutcome.COMPLETED, out.result?.outcome)
+    assertEquals(lessons.dropLast(1), calendar.visible().filter { it.first == 77L }.map { it.second })
+    assertEquals(out.text, LocalDate.parse(third.take(10)), Dates.moment(checkNotNull(stamp.find(out.text)) { out.text }.value, today)?.date)
   }
 
   @Test fun deleteReceiptIsConfirmedAgainLater() {
