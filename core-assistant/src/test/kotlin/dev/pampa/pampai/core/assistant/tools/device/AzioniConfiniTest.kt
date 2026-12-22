@@ -583,6 +583,7 @@ class AzioniConfiniTest {
     assertEquals("07:15", QuickCommands.match("svegliami domattina alle 7.15", night)?.args?.get("ora"))
     assertNull(QuickCommands.match("ricordami domani alle 18 di chiamare", night))
     assertNull(QuickCommands.match("timer di 10 minuti per il primo", night))
-    assertEquals("secondo", QuickCommands.match("timer di 10 minuti per il secondo", night)?.args?.get("etichetta"))
+    assertNull(QuickCommands.match("timer di 10 minuti per il secondo", night))
+    assertEquals("pasta", QuickCommands.match("timer di 10 minuti per la pasta", night)?.args?.get("etichetta"))
   }
 }
