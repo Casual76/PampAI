@@ -226,7 +226,6 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
   val temporary by controller.temporaryChat.collectAsStateWithLifecycle()
   val connected by controller.connectedApps.collectAsStateWithLifecycle()
   val draft by controller.draft.collectAsStateWithLifecycle()
-  val leaving by controller.leaving.collectAsStateWithLifecycle()
   // Stati di snapshot, non flussi: al primo fotogramma sono gia' quelli dell'apparizione corrente.
   val openKeys: () -> Unit = { actions.chip(AnswerChip(AriaChips.SETTINGS, "chiavi")) }
   val shownStamp = controller.shownStamp
@@ -482,7 +481,7 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
                 reducedMotion = reducedMotion,
               )
               // Sotto un errore no: su uno schermo basso spingerebbero fuori il campo.
-              !locked && exchange == null && !state.isBusy && live !is AssistantState.Failed && draft.isBlank() && leaving == null && attachments.isEmpty() && suggestions.isNotEmpty() ->
+              !locked && exchange == null && !state.isBusy && live !is AssistantState.Failed && draft.isBlank() && attachments.isEmpty() && suggestions.isNotEmpty() ->
                 SessionSuggestionsRow(suggestions, onAsk = { prompt -> controller.ask(prompt) }, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
             }
             if (attachments.isNotEmpty()) SessionAttachments(attachments, controller::removeAttachment)
@@ -490,7 +489,7 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
               SessionBar(preparingVoice = controller.preparingVoice.collectAsStateWithLifecycle().value, text = draft,
                 currentText = { controller.draft.value }, onTextChange = { controller.draft.value = it }, stamp = shownStamp,
                 state = state, textMode = textMode, speaking = speaking, hasAttachments = attachments.isNotEmpty(),
-                backdrop = backdrop, micLevel = controller.micLevel, onAsk = { controller.askDraft() },
+                backdrop = backdrop, micLevel = controller.micLevel, onAsk = controller::askPrepared,
                 onVoice = controller::startVoice, onStopVoice = controller::stopVoice, onStop = controller::cancel,
                 onStopSpeaking = controller::stopSpeaking, onAttachScreen = { controller.attachScreen() },
                 imeLink = imeLink, onDictate = { bridge.dictateFromField() }, keyboardOpen = imeVisible,

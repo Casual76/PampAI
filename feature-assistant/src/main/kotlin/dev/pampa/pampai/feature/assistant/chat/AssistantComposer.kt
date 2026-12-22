@@ -111,10 +111,6 @@ internal fun AssistantComposer(
    * ridotto il fascio sta fermo (lo fa l'alone stesso).
    */
   dictationHalo: FluidComposerHalo? = null,
-  /** Il testo che c'è adesso, anche se [value] è ancora quello dell'ultimo disegno: un invio l'ha già tolto. */
-  current: (() -> String)? = null,
-  /** Cambia quando il testo arriva da fuori ed è uguale a quello che c'era: si riparte dalla fine lo stesso. */
-  rewrites: Int = 0,
 ) {
   val context = LocalContext.current
   // Il materiale della capsula, pubblicato per i tasti che ci stanno sopra: una lente appoggiata su
@@ -138,9 +134,9 @@ internal fun AssistantComposer(
   val input: @Composable () -> Unit = {
     if (voiceActive && voiceLine != null) voiceLine()
     else if (imeLink != null) FluidImeLinkHost(imeLink) {
-      ComposerField(value, onValueChange, placeholder, onSend, maxLines, inputModifier.testTag(LINKED_FIELD_TAG), imeLink.keyboardOptions(LineKeyboard), current, rewrites)
+      ComposerField(value, onValueChange, placeholder, onSend, maxLines, inputModifier.testTag(LINKED_FIELD_TAG), imeLink.keyboardOptions(LineKeyboard))
     }
-    else ComposerField(value, onValueChange, placeholder, onSend, maxLines, inputModifier, LineKeyboard, current, rewrites)
+    else ComposerField(value, onValueChange, placeholder, onSend, maxLines, inputModifier, LineKeyboard)
   }
   val controls: @Composable RowScope.(GlassBackdropState) -> Unit = { buttons ->
     when (action) {
@@ -391,29 +387,19 @@ private fun ComposerField(
   maxLines: Int,
   modifier: Modifier,
   keyboard: KeyboardOptions,
-  current: (() -> String)?,
-  rewrites: Int,
 ) {
   val scheme = MaterialTheme.colorScheme
   // Come il campo di Compose che prende una stringa, ma con la parola in composizione a portata di mano.
-  var edited by remember(rewrites) { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+  var edited by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
   // Un testo che arriva da fuori (una bozza, la dettatura, «Modifica») si continua dalla fine, e non ha parole a metà.
   val shown = if (edited.text == value) edited else TextFieldValue(value, TextRange(value.length))
-  // Fra un testo cambiato da fuori (un invio lo toglie) e il disegno dopo, la tastiera scrive ancora su quello di prima.
-  val behind = remember { arrayOfNulls<Behind>(1) }
-  SideEffect { edited = shown; behind[0] = null }
+  SideEffect { edited = shown }
   // Compose non dice niente se una modifica riporta il campo a com'è disegnato: una lettera scritta e cancellata nello stesso
   // fotogramma restava. Con un segno che non si vede, quello disegnato non è mai uguale a quello scritto.
   val drawn = shown.copy(annotatedString = remember(value) { buildAnnotatedString { append(value); addStringAnnotation("disegnato", "", 0, 0) } })
   BasicTextField(
     value = drawn,
-    onValueChange = change@{ next ->
-      val now = current?.invoke()
-      if (behind[0] == null && now != null && now != edited.text) behind[0] = Behind(edited, now)
-      behind[0]?.let { late ->
-        onValueChange(late.now + late.added(next.text))
-        return@change
-      }
+    onValueChange = { next ->
       // Rispetto all'ultimo testo scritto, non a quello disegnato: due tasti nello stesso fotogramma contano tutti e due.
       val changed = next.text != edited.text
       edited = next
@@ -433,21 +419,6 @@ private fun ComposerField(
       }
     },
   )
-}
-
-/** La tastiera ha davanti [old], ma il testo del campo è già [now]. */
-private class Behind(private val old: TextFieldValue, val now: String) {
-  /**
-   * Le parole nuove che [next] mette in [old]. Una cancellatura, o una correzione della parola che si stava componendo, riguardano
-   * il testo di prima: niente.
-   */
-  fun added(next: String): String {
-    val start = old.text.commonPrefixWith(next)
-    val end = old.text.substring(start.length)
-    if (next.length < start.length + end.length || !next.endsWith(end)) return ""
-    val words = next.substring(start.length, next.length - end.length)
-    return if (old.composition != null && words.firstOrNull()?.isWhitespace() == false) "" else words
-  }
 }
 
 /** Alla tastiera sullo schermo non si chiede «Invia»: il suo Invio va a capo. */

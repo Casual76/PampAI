@@ -350,7 +350,7 @@ class ChatViewModel @Inject constructor(
   }
 
   /** Vero se nel campo, o a voce, c'è qualcosa che una chat nuova farebbe perdere. */
-  private fun unsentHere(): Boolean = departing != null || field?.let { it.all.isNotBlank() || it.editing != null } == true ||
+  private fun unsentHere(): Boolean = field?.let { it.text.isNotBlank() || it.editing != null } == true ||
     pendingAttachments.value.isNotEmpty() || sharedText.value != null || handoffDraft.value != null || landing.any { it.isActive } || dictating()
 
   /** Vero se la persona sta dettando in questa chat, o la sua voce sta ancora diventando testo. */
@@ -1384,12 +1384,6 @@ class ChatViewModel @Inject constructor(
    *   composer allora tiene il testo.
    */
   suspend fun send(text: String, sourceOverride: String? = null, suggestion: Boolean = false, onStarted: () -> Unit = {}): Boolean {
-    // Un suggerimento toccato non l'ha scritto nessuno: se la chat cambia prima che parta, si lascia perdere.
-    val mine = if (suggestion) null else Departing()
-    return departing(mine) { sendNow(text, sourceOverride, suggestion, mine, onStarted) }
-  }
-
-  private suspend fun sendNow(text: String, sourceOverride: String?, suggestion: Boolean, mine: Departing?, onStarted: () -> Unit): Boolean {
     // Una domanda nuova ferma il riprovo da solo della risposta di prima.
     retryClock.cancel()
     val epoch = textPreparationGeneration
@@ -1398,11 +1392,18 @@ class ChatViewModel @Inject constructor(
     // la persona ha riscritto la domanda o se il suggerimento ha le stesse parole.
     val sending = if (suggestion) emptyList() else takenBack(text)
     val staying = if (suggestion) taken else takenBack(field?.text) - sending.toSet()
-    // Tutto com'è adesso, prima di ogni attesa: quello che cambia dopo è della domanda dopo.
     val attachments = trayWithout(staying)
+    val sendTarget = runtime.activeConversationId.value
+    runtime.modelSelection.loaded.first { it }
+    if (epoch != textPreparationGeneration || runtime.activeConversationId.value != sendTarget) return false
+    if (!stillInTray(attachments)) return false
     // Il testo di un'altra app parte con la domanda della persona, come citazione. Un suggerimento parla d'altro.
     val quoted = if (suggestion) null else sharedText.value
     if (text.isBlank() && attachments.isEmpty() && quoted == null) return false
+    if (state.value.blockedByConsent) {
+      notices.tryEmit("Aria è spenta: accendila nelle impostazioni.")
+      return false
+    }
     val question = quoted?.under(text) ?: text
     // Nel campo ci sono solo parole della persona, tranne quando vi è tornato un messaggio con un testo di altri.
     val words = if (sourceOverride == SOURCE_SHARE) "" else text
@@ -1414,20 +1415,12 @@ class ChatViewModel @Inject constructor(
     val capturedWebSearch = webSearchNext.value && staying.none { it.request.forceWebSearch }
     // R11: se il composer conserva ancora una bozza condivisa (es. voce avviata e annullata), la provenienza resta `share`.
     val capturedSource = if (quoted != null || sourceOverride == SOURCE_SHARE || draftSource == SOURCE_SHARE) SOURCE_SHARE else SOURCE_APP
-    val captured = AssistantRequest(
+    val policy = selectedPolicy(capturedConversation)
+    val request = AssistantRequest(
       capturedConversation, question, AskMode.TEXT, attachments, Surface.APP,
-      plugin = capturedPlugin, deep = capturedDeep, temporary = capturedTemporary,
+      plugin = capturedPlugin, deep = capturedDeep, temporary = capturedTemporary, modelPolicy = policy,
       source = capturedSource, shareConfirmed = false, forceWebSearch = capturedWebSearch, words = words,
     )
-    mine?.keep(captured, sending)
-    runtime.modelSelection.loaded.first { it }
-    if (epoch != textPreparationGeneration || runtime.activeConversationId.value != capturedConversation) return false
-    if (!stillInTray(attachments) || quoted != null && sharedText.value !== quoted) return false
-    if (state.value.blockedByConsent) {
-      notices.tryEmit("Aria è spenta: accendila nelle impostazioni.")
-      return false
-    }
-    val request = captured.copy(modelPolicy = selectedPolicy(capturedConversation))
     try { if (!SendAdmission(engine::preflight).admit(request) {
         epoch == textPreparationGeneration && capturedConversation == runtime.activeConversationId.value &&
           stillInTray(attachments) && !state.value.blockedByConsent && (quoted == null || sharedText.value === quoted)
@@ -1445,63 +1438,6 @@ class ChatViewModel @Inject constructor(
     // Il testo condiviso e' partito (o e' in coda, con la sua provenienza nella richiesta): i turni dopo sono della persona.
     draftLeft(capturedSource)
     return true
-  }
-
-  /**
-   * Una domanda uscita dal campo e non ancora accettata. Se la persona apre un'altra chat resta in quella da cui partiva, come bolla
-   * non inviata ([leaveDeparting]).
-   */
-  private inner class Departing {
-    private val page = runtime.liveTrack.value.pageKey
-    private val openings = runtime.openings
-    private val temporary = state.value.temporary
-    var request: AssistantRequest? = null
-      private set
-    /** Quelle riprese con la X che partono con lei. */
-    var sending: List<QueuedRequest> = emptyList()
-      private set
-    /** I file che ha preso dal vassoio. */
-    var tray: List<PendingAttachment> = emptyList()
-      private set
-    var inFlight = true
-
-    fun keep(request: AssistantRequest, sending: List<QueuedRequest>, tray: List<PendingAttachment> = request.attachments) {
-      this.request = request
-      this.sending = sending
-      this.tray = tray
-    }
-
-    /**
-     * Vero se la sua chat è ancora quella aperta, e resta: una temporanea sparisce, e una cancellata non c'è più. Una chat nuova può
-     * aver ricevuto intanto il suo id: allora la chiave cambia, ma nessuno ne ha aperta un'altra.
-     */
-    fun hasItsPage(): Boolean = !temporary && (openings == runtime.openings || page == runtime.liveTrack.value.pageKey)
-  }
-
-  private var departing: Departing? = null
-
-  /** Rifiutata con la chat davanti, la domanda è di nuovo nel campo, dove si vede. Se la chat è coperta si aspetta che torni. */
-  private suspend fun departing(mine: Departing?, send: suspend () -> Boolean): Boolean {
-    if (mine == null) return send()
-    departing = mine
-    var accepted = false
-    try {
-      accepted = send()
-    } finally {
-      mine.inFlight = false
-      if (departing === mine && (accepted || chatVisible || mine.request == null)) departing = null
-    }
-    return accepted
-  }
-
-  /** Si lascia la chat con una domanda mandata e non accettata: diventa una bolla, e il campo non la tiene più. */
-  private fun leaveDeparting() {
-    val mine = departing ?: return
-    departing = null
-    field?.letGo()
-    val request = mine.request ?: return
-    leaveField(sent = mine.sending, attachments = mine.tray)
-    if (mine.hasItsPage()) runtime.keepUnsent(request)
   }
 
   /** La chiave provvisoria del runtime basta per la fila. Solo il motore crea una chat, all'inizio del turno. */
@@ -1539,7 +1475,6 @@ class ChatViewModel @Inject constructor(
   /** La chat torna davanti. Riattiva il conto del riprovo e segna come lette le risposte visibili. */
   fun onChatVisible() {
     chatVisible = true
-    if (departing?.inFlight == false) departing = null
     retryClock.resume()
     runtime.chatShown(this, true)
     runtime.liveTrack.value.pageKey?.let { runtime.chatOpened(it) }
@@ -1635,8 +1570,7 @@ class ChatViewModel @Inject constructor(
     sent: List<QueuedRequest>? = null, attachments: List<PendingAttachment> = emptyList(), rewriting: Boolean = false,
   ) {
     if (sent == null) {
-      // Una che sta partendo non resta: con «Modifica» va avanti da sola.
-      val back = takenBack(if (rewriting) field?.text else field?.all)
+      val back = takenBack(field?.text)
       // «Modifica» riscrive il testo ma lascia nel vassoio le foto della bozza corretta.
       // Restano legate alla X anche se «Annulla» poi svuota il campo.
       val kept = taken.filter { rewriting && it !in back && it.request.attachments.isNotEmpty() }
@@ -2045,7 +1979,6 @@ class ChatViewModel @Inject constructor(
   // Salviamo la generazione insieme alla bozza per distinguerla anche dopo la morte del processo.
   internal val composerEpoch = MutableStateFlow(savedStateHandle.get<Long>(KEY_COMPOSER_EPOCH) ?: 0L)
   private fun clearComposer() {
-    leaveDeparting()
     leaveField()
     textPreparationGeneration++
     voicePreparation.cancel()
@@ -2316,11 +2249,6 @@ class ChatViewModel @Inject constructor(
   }
 
   suspend fun editAndResend(message: Message, newText: String, sourceOverride: String? = null, onStarted: () -> Unit = {}): Boolean {
-    val mine = Departing()
-    return departing(mine) { editNow(message, newText, sourceOverride, mine, onStarted) }
-  }
-
-  private suspend fun editNow(message: Message, newText: String, sourceOverride: String?, mine: Departing, onStarted: () -> Unit): Boolean {
     retryClock.cancel()
     val epoch = textPreparationGeneration
     if (message.conversationId != runtime.activeConversationId.value) return false
@@ -2338,12 +2266,6 @@ class ChatViewModel @Inject constructor(
     val capturedWebSearch = webSearchNext.value && staying.none { it.request.forceWebSearch }
     // Le foto di prima le ricopia il motore: dal vassoio partono solo quelle nuove, e il limite vale per tutte insieme.
     val tray = trayWithout(staying)
-    val others = sourceOverride == SOURCE_SHARE || fromAnotherApp(message)
-    // Come in [send]: un file condiviso aggiunto durante la modifica porta con sé la sua provenienza.
-    val capturedSource = if (quoted != null || others || draftSource == SOURCE_SHARE) SOURCE_SHARE else SOURCE_APP
-    val captured = AssistantRequest(message.conversationId, quoted?.under(newText) ?: newText, AskMode.TEXT, tray, anchor = Anchor.Edit(message.id),
-      modelPolicy = policy, source = capturedSource, forceWebSearch = capturedWebSearch, words = if (others) "" else newText)
-    mine.keep(captured, sending)
     val before = if (tray.isEmpty()) emptyList() else conversations.pendingAttachmentsOf(message.id)
     if (!stillInTray(tray)) return false
     val added = tray.filter { new -> before.none { it.bytes.contentEquals(new.bytes) } }
@@ -2351,8 +2273,11 @@ class ChatViewModel @Inject constructor(
       notices.tryEmit("Al massimo $MAX_ATTACHMENTS allegati per messaggio, compresi quelli che la domanda ha già.")
       return false
     }
-    val request = captured.copy(attachments = added)
-    mine.keep(request, sending, tray)
+    val others = sourceOverride == SOURCE_SHARE || withContext(Dispatchers.IO) { fromAnotherApp(message) }
+    // Come in [send]: un file condiviso aggiunto durante la modifica porta con sé la sua provenienza.
+    val capturedSource = if (quoted != null || others || draftSource == SOURCE_SHARE) SOURCE_SHARE else SOURCE_APP
+    val request = AssistantRequest(message.conversationId, quoted?.under(newText) ?: newText, AskMode.TEXT, added, anchor = Anchor.Edit(message.id),
+      modelPolicy = policy, source = capturedSource, forceWebSearch = capturedWebSearch, words = if (others) "" else newText)
     try { if (!SendAdmission(engine::preflight).admit(request) {
         epoch == textPreparationGeneration && message.conversationId == runtime.activeConversationId.value &&
           stillInTray(tray) && !state.value.blockedByConsent && sharedText.value === quoted

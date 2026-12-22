@@ -136,7 +136,6 @@ import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
@@ -174,23 +173,6 @@ internal class ComposerState(text: String = "", source: String = SOURCE_APP) {
   var editing by mutableStateOf<Edit?>(null)
     private set
 
-  /** Una frase uscita dal campo con l'invio, e quello che la accompagnava. */
-  class Leaving(val text: String, val source: String, val editing: Edit?)
-
-  /**
-   * La frase che sta partendo: il campo è già vuoto, e quello che si scrive intanto è un'altra domanda. Accettata sparisce
-   * ([left]), se no torna davanti ([putBack]). Nello stato salvato c'è ancora, come se non fosse uscita.
-   */
-  var leaving by mutableStateOf<Leaving?>(null)
-    private set
-
-  /** Tutto quello che non è ancora stato accettato, con la frase in partenza davanti. */
-  val all: String get() = leaving?.text?.ahead(text) ?: text
-
-  /** Cresce quando [startEditing] riscrive il campo: il cursore riparte dalla fine anche se le parole sono le stesse. */
-  var rewrites by mutableIntStateOf(0)
-    private set
-
   /** Chiamato prima che [startEditing] riscriva il campo: quello che c'era e veniva da una bolla torna bolla. */
   internal var beforeRewrite: () -> Unit = {}
 
@@ -200,7 +182,6 @@ internal class ComposerState(text: String = "", source: String = SOURCE_APP) {
    */
   fun startEditing(message: Message, shared: Boolean = false) {
     beforeRewrite()
-    rewrites++
     editing = Edit(message.conversationId, message.id)
     text = message.text
     source = if (shared) SOURCE_SHARE else SOURCE_APP
@@ -228,32 +209,12 @@ internal class ComposerState(text: String = "", source: String = SOURCE_APP) {
     text = if (text.isBlank()) url else text.trimEnd() + " " + url
   }
 
-  /** L'invio: prende la frase com'è adesso e svuota il campo. */
-  fun leave(): Leaving = Leaving(text, source, editing).also {
-    leaving = it
-    text = ""
+  /** La domanda [submitted] e' partita (o e' in coda): nel campo resta solo quello scritto dopo l'invio, e nessuna correzione. */
+  fun sent(submitted: String = text) {
+    text = text.removePrefix(submitted).trimStart()
     editing = null
     source = SOURCE_APP
   }
-
-  /** [sentence] e' partita (o e' in coda). Lo spazio che la staccava da quella scritta dopo non serve piu'. */
-  fun left(sentence: Leaving) {
-    if (leaving !== sentence) return
-    leaving = null
-    text = text.trimStart()
-  }
-
-  /** [sentence] non e' partita: torna davanti a quello scritto intanto, con la sua modifica e la sua provenienza. */
-  fun putBack(sentence: Leaving) {
-    if (leaving !== sentence) return
-    leaving = null
-    text = sentence.text.ahead(text)
-    editing = sentence.editing ?: editing
-    if (sentence.source == SOURCE_SHARE) source = SOURCE_SHARE
-  }
-
-  /** La frase in partenza ha un altro posto (una bolla nella sua chat): il campo non la riprende piu'. */
-  fun letGo() { leaving = null }
 
   companion object {
     const val SOURCE_APP = "app"
@@ -261,10 +222,8 @@ internal class ComposerState(text: String = "", source: String = SOURCE_APP) {
 
     val Saver: Saver<ComposerState, Any> = listSaver(
       save = { state ->
-        val going = state.leaving
-        val edit = going?.editing ?: state.editing
-        listOf(state.all, if (going?.source == SOURCE_SHARE) SOURCE_SHARE else state.source, edit?.conversationId?.toString().orEmpty(),
-          edit?.messageId?.toString().orEmpty())
+        listOf(state.text, state.source, state.editing?.conversationId?.toString().orEmpty(),
+          state.editing?.messageId?.toString().orEmpty())
       },
       restore = { saved ->
         ComposerState(saved.getOrElse(0) { "" }, saved.getOrElse(1) { SOURCE_APP }).apply {
@@ -275,13 +234,6 @@ internal class ComposerState(text: String = "", source: String = SOURCE_APP) {
       },
     )
   }
-}
-
-/** Un testo che torna nel campo, davanti a quello scritto intanto ([later]). */
-internal fun String.ahead(later: String): String = when {
-  later.isBlank() -> this
-  isBlank() -> later
-  else -> trimEnd() + "\n\n" + later.trimStart()
 }
 
 @Composable
@@ -322,7 +274,7 @@ internal class ComposerFeeds(
 
 /**
  * Cosa fa il composer quando lo si tocca. [onSend] torna false se la domanda non e' partita ne' e'
- * finita in coda (Aria spenta con le chiavi): allora torna nel campo ([ComposerState.putBack]).
+ * finita in coda (Aria spenta con le chiavi): allora il testo resta nel campo.
  *
  * F12.pampai.6c · [attach] allega e dice se l'allegato e' arrivato (la consegna animata, P-07, finisce con l'esito);
  * [onReplaceAttachment] mette il ritaglio (P-06) al posto dell'allegato; [onWebSearch] accende o toglie la pillola
@@ -769,7 +721,7 @@ internal fun Composer(
   var cropping by rememberSaveable { mutableStateOf<Int?>(null) }
 
   // Non si ignora piu' niente: con Aria al lavoro la domanda va in coda (lo decide chi riceve
-  // `onSend`). Il campo si svuota subito; se non e' partita ne' in coda, la frase torna davanti.
+  // `onSend`), e il campo si svuota solo se e' partita o in coda davvero.
   val sendScope = rememberCoroutineScope()
   var preparingSend by remember { mutableStateOf(false) }
   var preparation by remember { mutableStateOf<Job?>(null) }
@@ -788,34 +740,26 @@ internal fun Composer(
     kotlinx.coroutines.delay(SENT_HOLD_MS)
     sentHold = false
   }
-  fun deliver(send: suspend () -> Boolean) {
+  fun deliver(submittedText: String, send: suspend () -> Boolean) {
     if (preparingSend || model.preparingVoice) return
     preparingSend = true
     val liveAtSend = state.live
     // La domanda parte: il pannello del «+» e il suggerimento hanno finito.
     panel.close()
     hintDone()
-    val sentence = composer.leave()
-    // Parte adesso, con quello che c'e' adesso: allegati e citazione li prende chi riceve `onSend`, nello stesso passo.
-    val job = sendScope.launch(start = CoroutineStart.UNDISPATCHED) {
+    preparation = sendScope.launch {
       try {
-        if (send()) {
-          composer.left(sentence)
-          sentLive = liveAtSend
-          sentHold = true
-        }
-      } finally {
-        composer.putBack(sentence)
-        preparingSend = false
-        preparation = null
-      }
+        val accepted = send()
+        if (accepted) { sentLive = liveAtSend; sentHold = true }
+        if (accepted && composer.text.startsWith(submittedText)) composer.sent(submittedText)
+      } finally { preparingSend = false; preparation = null }
     }
-    if (job.isActive) preparation = job
   }
   fun submit() {
-    val query = composer.text.trim()
+    val submittedText = composer.text
+    val query = submittedText.trim()
     if (query.isEmpty() && state.attachments.isEmpty() && shared == null) return
-    deliver { actions.onSend(query) }
+    deliver(submittedText) { actions.onSend(query) }
   }
 
   // La strada per le impostazioni resta in vista quando serve: senza chiavi (i comandi rapidi
@@ -872,7 +816,7 @@ internal fun Composer(
     onMute = actions.onStopSpeaking,
     pills = if (!hasPills) null else ({
       settingsPill?.let { FluidComposerPill(if (state.hasKeys) Icons.Rounded.PowerSettingsNew else Icons.Rounded.Key, it, accent = true, removable = false, trailingLink = Icons.Rounded.ChevronRight, onClick = actions.onOpenSettings) }
-      shared?.let { SharedTextCard(it, asks, sharedSize, onAsk = { ask -> deliver { actions.onAsk(ask) } }, onRemove = actions.onRemoveShared) }
+      shared?.let { SharedTextCard(it, asks, sharedSize, onAsk = { ask -> deliver("") { actions.onAsk(ask) } }, onRemove = actions.onRemoveShared) }
       if (editing != null) FluidComposerPill(Icons.Rounded.Edit, "Modifico il messaggio", accent = true, onClick = { composer.cancelEditing(state.messages) })
       // C7 · «Cerca sul web»: accentata, la X la toglie; parte con la domanda (anche in coda) e poi si spegne.
       if (model.webSearch) FluidComposerPill(Icons.Rounded.TravelExplore, ComposerActionKind.WebSearch.pillLabel, accent = true,
@@ -952,8 +896,6 @@ internal fun Composer(
     maxLines = fieldLines,
     resampleIntervalMillis = resampleIntervalMillis,
     onPillsHeight = { pillsHeight = it },
-    current = { composer.text },
-    rewrites = composer.rewrites,
   )
 
   cropping?.let { index ->
