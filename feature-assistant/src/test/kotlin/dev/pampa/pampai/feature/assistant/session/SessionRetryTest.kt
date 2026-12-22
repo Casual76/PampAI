@@ -36,9 +36,13 @@ class SessionRetryTest {
 
   private val sent = mutableListOf<AssistantRequest>()
 
+  /** I messaggi della chat, adesso. */
+  private var saved = emptyList<Message>()
+
   private fun TestScope.rig(messages: List<Message>, conversation: Long? = 1L): SessionRig {
     val rig = SessionRig(CoroutineScope(backgroundScope.coroutineContext))
-    every { rig.conversations.observeMessages(any()) } returns flowOf(messages)
+    saved = messages
+    every { rig.conversations.observeMessages(any()) } answers { flowOf(saved) }
     every { rig.runtime.submitIfCurrent(any(), any(), any()) } answers { sent += firstArg<AssistantRequest>(); true }
     rig.controller.onShow(startVoice = false)
     runCurrent()
@@ -74,10 +78,12 @@ class SessionRetryTest {
   @Test
   fun questionThatNeverReachedTheChatIsSentAgain() = runTest {
     val rig = rig(emptyList(), conversation = null)
+    rig.controller.askPrepared("Che ore sono?")
     rig.state.value = failed("Che ore sono?")
     rig.controller.retry()
     runCurrent()
-    val request = sent.single()
+    val request = sent.last()
+    assertEquals(2, sent.size)
     assertEquals(Anchor.Continue, request.anchor)
     assertEquals("Che ore sono?", request.question)
   }
@@ -85,11 +91,30 @@ class SessionRetryTest {
   /** L'errore e' arrivato con la risposta gia' salvata: l'azione puo' essere fatta, e la domanda non riparte da capo. */
   @Test
   fun failureAfterTheAnswerWasSavedStillRegenerates() = runTest {
+    val rig = rig(emptyList())
+    rig.controller.askPrepared("Scrivi un appunto")
+    saved = listOf(ChatVmFixture.question(10, "Scrivi un appunto"), ChatVmFixture.answer(11, 10, text = "Fatto."))
+    rig.state.value = failed("Scrivi un appunto")
+    rig.controller.retry()
+    runCurrent()
+    assertEquals(Anchor.Regenerate(11L), sent.last().anchor)
+    // Fallisce anche la seconda volta: e' ancora la stessa domanda, e non se ne scrive un'altra.
+    sent.clear()
+    saved = saved + ChatVmFixture.answer(12, 10, status = MessageStatus.FAILED, failureKind = FailureKind.NETWORK)
+    rig.controller.retry()
+    runCurrent()
+    assertEquals(Anchor.Regenerate(12L), sent.single().anchor)
+  }
+
+  /** Un errore di una domanda che questo pop-up non ha mandato, con la risposta gia' riuscita: non si tocca, e lo si dice. */
+  @Test
+  fun unknownFailureNeverRedoesAFinishedAnswer() = runTest {
     val rig = rig(listOf(ChatVmFixture.question(10, "Scrivi un appunto"), ChatVmFixture.answer(11, 10, text = "Fatto.")))
     rig.state.value = failed("Scrivi un appunto")
     rig.controller.retry()
     runCurrent()
-    assertEquals(Anchor.Regenerate(11L), sent.single().anchor)
+    assertTrue(sent.isEmpty())
+    assertEquals("Questa domanda non si può riprovare da qui: scrivila di nuovo.", rig.controller.notice.value)
   }
 
   @Test
@@ -125,5 +150,37 @@ class SessionRetryTest {
     gate.complete(Unit)
     runCurrent()
     assertTrue(sent.isEmpty())
+  }
+
+  /** Chiuso e riaperto subito il pop-up: la domanda di prima non riparte da sola in quello nuovo. */
+  @Test
+  fun reopenedPopupDoesNotSendTheOldRetry() = runTest {
+    val gate = CompletableDeferred<Unit>()
+    val rig = rig(listOf(ChatVmFixture.question(10), ChatVmFixture.answer(11, 10, status = MessageStatus.FAILED, failureKind = FailureKind.NETWORK)))
+    coEvery { rig.runtime.preflight(any()) } coAnswers { gate.await() }
+    rig.controller.retry()
+    runCurrent()
+    rig.controller.onHide()
+    rig.controller.onShow(startVoice = false)
+    gate.complete(Unit)
+    runCurrent()
+    assertTrue(sent.isEmpty())
+  }
+
+  /** La stessa frase di una domanda gia' riuscita, con una foto nuova: si rimanda quella, e la risposta di prima resta. */
+  @Test
+  fun sameWordsNeverRedoAFinishedAnswer() = runTest {
+    val rig = rig(listOf(ChatVmFixture.question(10, "Spiegami questo"), ChatVmFixture.answer(11, 10, text = "Ecco.")))
+    val photo = dev.pampa.pampai.core.assistant.attachments.PendingAttachment(
+      dev.pampa.pampai.core.assistant.db.AttachmentKind.IMAGE, "image/jpeg", "schermo.jpg", ByteArray(4))
+    (rig.controller.attachments as kotlinx.coroutines.flow.MutableStateFlow).value = listOf(photo)
+    assertTrue(rig.controller.askPrepared("Spiegami questo"))
+    sent.clear()
+    rig.state.value = failed("Spiegami questo")
+    rig.controller.retry()
+    runCurrent()
+    val request = sent.single()
+    assertEquals(Anchor.Continue, request.anchor)
+    assertEquals(listOf(photo), request.attachments)
   }
 }

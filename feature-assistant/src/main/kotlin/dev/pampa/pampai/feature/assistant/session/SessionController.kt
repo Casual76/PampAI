@@ -248,6 +248,7 @@ class SessionController(
     lockedFlow.value = true
     if (alreadyLocked) return
     voicePreparation.cancel()
+    retryJob?.cancel()
     synchronized(dictationLock) {
       dictationToken++
       draftGeneration++
@@ -259,7 +260,7 @@ class SessionController(
     runtime.selectSessionConversation(null)
     draft.value = ""
     attachmentsFlow.value = emptyList()
-    lastSent = emptyList()
+    lastSent = null
     notice.value = null
     selecting.value = false
     onHiding?.invoke()
@@ -277,6 +278,7 @@ class SessionController(
    */
   fun onShow(startVoice: Boolean, locked: Boolean = false): Long {
     voicePreparation.cancel()
+    retryJob?.cancel()
     val now = System.currentTimeMillis()
     this.locked = locked
     lockedFlow.value = locked
@@ -293,7 +295,7 @@ class SessionController(
     val continues = !locked && recent
     if (!continues) runtime.selectSessionConversation(null)
     synchronized(dictationLock) { draftGeneration++ }
-    if (!continues) { draft.value = ""; attachmentsFlow.value = emptyList(); lastSent = emptyList() }
+    if (!continues) { draft.value = ""; attachmentsFlow.value = emptyList(); lastSent = null }
     notice.value = null
     selecting.value = false
     // Provvisorio: [begin] lo corregge con l'impostazione "parti in testo". Durante l'orb la barra
@@ -339,6 +341,7 @@ class SessionController(
     // R10: nascondere l'overlay chiude lo snapshot D4 della conversazione attiva.
     conversationId.value?.let { runCatching { onSessionClosed(it) } }
     voicePreparation.cancel()
+    retryJob?.cancel()
     synchronized(dictationLock) {
       dictationToken++
       draftGeneration++
@@ -372,49 +375,69 @@ class SessionController(
 
   fun ask(text: String) { scope.launch { askPrepared(text) } }
 
-  /** Gli allegati dell'ultima domanda mandata: servono a [retry] se la domanda non e' arrivata nella chat. */
-  private var lastSent: List<PendingAttachment> = emptyList()
-  private var retrying = false
+  /**
+   * L'ultima domanda mandata da qui, per [retry]: i suoi allegati e l'ultimo messaggio che c'era nella chat ([after]). Quella
+   * salvata dopo e' la sua; se non c'e', la domanda non e' arrivata. Il testo non basta a riconoscerla: si puo' chiedere due
+   * volte la stessa cosa. [question]: rifacendo una risposta la domanda non si riscrive, ed e' questa.
+   */
+  private class Sent(val attachments: List<PendingAttachment>, val after: Long, val question: Long? = null)
+
+  private var lastSent: Sent? = null
+  private var retryJob: Job? = null
+
+  /** L'ultimo messaggio di una chat. Se non si legge nessuna domanda risulta salvata dopo: nel dubbio non si rifa' una risposta. */
+  private suspend fun lastMessage(id: Long?): Long = if (id == null) 0L else try {
+    conversations.observeMessages(id).first().maxOfOrNull { it.id } ?: 0L
+  } catch (e: kotlinx.coroutines.CancellationException) {
+    throw e
+  } catch (e: Exception) {
+    Long.MAX_VALUE
+  }
 
   /**
    * «Riprova» sotto un errore: la stessa domanda, come nella chat. Se e' gia' nella chat si rigenera la sua risposta
    * ([Anchor.Regenerate]): resta la stessa domanda anche per il registro delle operazioni, che non rifa' un'azione gia'
-   * partita. Se nella chat non e' arrivata, nessuno strumento e' partito e si manda di nuovo.
+   * partita. Se nella chat non e' arrivata, nessuno strumento e' partito e si manda di nuovo coi suoi allegati.
+   *
+   * Vale solo per il pop-up in cui si tocca: chiuso o riaperto prima che parta, non parte piu'.
    */
   fun retry() {
-    if (!visible || retrying || runtime.sessionBusy) return
-    retrying = true
-    scope.launch {
-      try {
-        retryNow()
-      } finally {
-        retrying = false
-      }
-    }
+    if (!visible || retryJob?.isActive == true || runtime.sessionBusy) return
+    val opening = shownStamp
+    retryJob = scope.launch { retryNow(opening) }
   }
 
-  private suspend fun retryNow() {
+  private suspend fun retryNow(opening: Long) {
     val runtimeGeneration = runtime.sessionGeneration
     val id = conversationId.value
-    val failed = runtime.sessionState.value as? AssistantState.Failed
+    // Un ascolto non riuscito non ha una domanda: non e' lui da rifare.
+    val failed = (runtime.sessionState.value as? AssistantState.Failed)?.takeIf { it.question != null }
+    val sent = lastSent.takeIf { failed != null }
     modelSelection.loaded.first { it }
     val policy = modelSelection.state.value.selected(id)
     val saved = if (id == null) emptyList() else conversations.observeMessages(id).first()
-    val question = saved.lastOrNull { it.role == MessageRole.USER }?.takeIf { failed == null || it.text == failed.question }
-    // Una risposta gia' finita si rifa' solo se dopo di lei qualcosa e' fallito, e sempre rigenerando: nel dubbio non si ripete.
+    val question = saved.lastOrNull { it.role == MessageRole.USER }?.takeIf { sent == null || it.id > sent.after || it.id == sent.question }
+    // Una risposta gia' finita si rifa' solo se e' della domanda appena fallita, e sempre rigenerando: nel dubbio non si ripete.
     val answer = question?.let { q -> saved.lastOrNull { it.role == MessageRole.ASSISTANT && it.parentId == q.id } }
-      ?.takeIf { failed != null || it.status != MessageStatus.DONE }
+      ?.takeIf { sent != null || it.status != MessageStatus.DONE }
     val request = when {
       question != null && answer != null -> AssistantRequest(id, question.text, AskMode.TEXT, surface = Surface.SESSION, locked = locked,
         modelPolicy = policy, anchor = Anchor.Regenerate(answer.id), retryResearch = true)
-      failed?.question != null -> AssistantRequest(id, failed.question.orEmpty(), AskMode.TEXT, lastSent, Surface.SESSION, locked = locked, modelPolicy = policy)
-      else -> return
+      failed != null && sent != null ->
+        AssistantRequest(id, failed.question.orEmpty(), AskMode.TEXT, sent.attachments, Surface.SESSION, locked = locked, modelPolicy = policy)
+      else -> {
+        if (failed != null) notice.value = CANNOT_RETRY
+        return
+      }
     }
     try { runtime.preflight(request) }
     catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: Exception) { notice.value = e.message ?: "Non riesco a riprovare adesso."; return }
-    if (!visible || id != conversationId.value) return
-    if (runtime.submitIfCurrent(request, runtimeGeneration, replaceBusy = false)) notice.value = null
+    if (!visible || opening != shownStamp || id != conversationId.value) return
+    if (runtime.submitIfCurrent(request, runtimeGeneration, replaceBusy = false)) {
+      notice.value = null
+      lastSent = Sent(sent?.attachments.orEmpty(), saved.maxOfOrNull { it.id } ?: 0L, question?.id.takeIf { answer != null })
+    }
   }
 
   suspend fun askPrepared(text: String): Boolean {
@@ -424,6 +447,7 @@ class SessionController(
     val attached = attachmentsFlow.value
     val target = conversationId.value
     modelSelection.loaded.first { it }
+    val after = lastMessage(target)
     if (!visible || generation != draftGeneration || target != conversationId.value) return false
     val question = text.trim()
     if (question.isEmpty() && attached.isEmpty()) return false
@@ -438,7 +462,7 @@ class SessionController(
       return false
     }
     attachmentsFlow.value = attachmentsFlow.value.filter { it !in attached }
-    lastSent = attached
+    lastSent = Sent(attached, after)
     notice.value = null
     return true
   }
@@ -456,7 +480,9 @@ class SessionController(
     val id = conversationId.value
     val policy = modelSelection.state.value.selected(id)
     var admitted = false
+    var after = 0L
     voicePreparation.start(preflight = {
+      after = lastMessage(id)
       try { runtime.preflight(AssistantRequest(id, "", AskMode.VOICE, attached, Surface.SESSION, locked = locked, modelPolicy = policy)); admitted = true }
       catch (e: kotlinx.coroutines.CancellationException) { throw e }
       catch (e: Exception) { notice.value = e.message ?: "Bozza conservata" }
@@ -464,7 +490,7 @@ class SessionController(
       textMode.value = false
       notice.value = null
       attachmentsFlow.value = attachmentsFlow.value.filter { it !in attached }
-      lastSent = attached
+      lastSent = Sent(attached, after)
       runtime.startListening(id, Surface.SESSION, attached, locked = locked, modelPolicy = policy)
     })
   }
@@ -733,6 +759,9 @@ class SessionController(
 
   private companion object {
     const val CONTINUE_WINDOW_MILLIS = 120_000L
+
+    /** Non si sa piu' con che allegati era partita, o se Aria aveva gia' risposto: riprovare da soli potrebbe sbagliare. */
+    const val CANNOT_RETRY = "Questa domanda non si può riprovare da qui: scrivila di nuovo."
 
     /** Lo stesso freno della chat (`ChatViewModel`): circa quindici aggiornamenti al secondo. */
     const val AnsweringThrottleMillis = 66L
