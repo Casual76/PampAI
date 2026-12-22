@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Extension
@@ -928,23 +929,21 @@ internal fun DeliveryTile(delivery: FieldDelivery, onCancel: () -> Unit = {}, on
   }
 }
 
-/** Un allegato nel vassoio: la foto con la sua anteprima (toccata si ritaglia, P-06), il documento col nome. */
+/**
+ * Un allegato nel vassoio: la foto con la sua anteprima (toccata si ritaglia, P-06), il documento col nome. Una foto che non si
+ * legge sta come un documento: l'icona e il nome, e non si tocca, perche' non c'e' niente da ritagliare.
+ */
 @Composable
 internal fun AttachmentTile(attachment: PendingAttachment, onRemove: () -> Unit, onOpen: (() -> Unit)?) {
-  if (attachment.kind == AttachmentKind.IMAGE) {
-    val bitmap = remember(attachment) {
-      runCatching {
-        BitmapFactory.decodeByteArray(attachment.bytes, 0, attachment.bytes.size, BitmapFactory.Options().apply { inSampleSize = 4 })?.asImageBitmap()
-      }.getOrNull()
-    }
-    val ratio = bitmap?.let { (it.width.toFloat() / it.height.coerceAtLeast(1)).coerceIn(0.75f, 2f) }
+  val photo = rememberAttachmentPhoto(attachment)
+  if (photo?.readable == true) {
     FluidComposerAttachment(
-      label = attachment.name.take(40), onRemove = onRemove, style = FluidComposerAttachmentStyle.Photo,
-      removeDescription = "Togli ${attachment.name.take(40)}",
-      onOpen = onOpen, aspectRatio = ratio,
+      label = attachment.name, onRemove = onRemove, style = FluidComposerAttachmentStyle.Photo,
+      removeDescription = "Togli ${attachment.name}",
+      onOpen = onOpen, aspectRatio = photo.ratio,
       modifier = Modifier.testTag(ATTACHMENT_TAG),
     ) {
-      bitmap?.let { androidx.compose.foundation.Image(it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize()) }
+      photo.image?.let { androidx.compose.foundation.Image(it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize()) }
     }
   } else {
     FluidComposerAttachment(
@@ -952,7 +951,7 @@ internal fun AttachmentTile(attachment: PendingAttachment, onRemove: () -> Unit,
       removeDescription = "Togli ${attachment.name}",
       modifier = Modifier.testTag(ATTACHMENT_TAG),
     ) {
-      Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.align(Alignment.Center))
+      Icon(if (photo == null) Icons.Rounded.Description else Icons.Rounded.BrokenImage, contentDescription = null, modifier = Modifier.align(Alignment.Center))
     }
   }
 }

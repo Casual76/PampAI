@@ -14,21 +14,44 @@ import dev.pampa.pampai.feature.assistant.session.DraftHandoffs
  *
  * Trasparente, sopra lo schermo bloccato (`showWhenLocked`), non esportata: non mostra niente di suo. Senza lo sblocco non si
  * apre niente, e la bozza che il pop-up le aveva affidato si butta.
+ *
+ * Girare il telefono non la rifa' (`configChanges` nel Manifest): la richiesta in corso e la bozza restano quelle. Se Android
+ * la ferma senza dire com'e' andata (schermo spento), quando torna davanti guarda da se': sbloccato apre, bloccato richiede.
  */
 class SbloccaPrimaActivity : Activity() {
-  private var chiesto = false
+  /** Quante volte si e' chiesto lo sblocco: vale solo la risposta all'ultima. */
+  private var richieste = 0
+  private var fermata = false
+  private val richiedi = Runnable { chiedi() }
 
   override fun onResume() {
     super.onResume()
     // Qui e non in onCreate: Android rifiuta la richiesta di un'Activity che non si vede ancora.
-    if (chiesto) return
-    chiesto = true
+    if (richieste == 0 || getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != true) return chiedi()
+    // Un «no» gia' detto puo' arrivare un attimo dopo il ritorno: gli si lascia il tempo di chiudere.
+    if (fermata) window.decorView.postDelayed(richiedi, ATTESA_RISPOSTA_MILLIS)
+    fermata = false
+  }
+
+  override fun onPause() {
+    window.decorView.removeCallbacks(richiedi)
+    super.onPause()
+  }
+
+  override fun onStop() {
+    fermata = true
+    super.onStop()
+  }
+
+  private fun chiedi() {
+    if (isFinishing) return
+    val questa = ++richieste
     val keyguard = getSystemService(KeyguardManager::class.java)
     if (keyguard?.isKeyguardLocked != true) return apri()
     keyguard.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
       override fun onDismissSucceeded() = apri()
-      override fun onDismissCancelled() = lascia()
-      override fun onDismissError() = lascia()
+      override fun onDismissCancelled() = lascia(questa)
+      override fun onDismissError() = lascia(questa)
     })
   }
 
@@ -38,12 +61,15 @@ class SbloccaPrimaActivity : Activity() {
     finish()
   }
 
-  private fun lascia() {
+  private fun lascia(richiesta: Int) {
+    // Se Android l'ha rifatta, la bozza e' gia' di quella nuova.
+    if (richiesta != richieste || isFinishing || isChangingConfigurations || isDestroyed) return
     intent.getStringExtra(DraftHandoffs.EXTRA)?.let(DraftHandoffs::discard)
     finish()
   }
 
   companion object {
+    private const val ATTESA_RISPOSTA_MILLIS = 800L
     private const val FLAGS = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
 
     /** Lo stesso lancio di [verso] (`MainActivity` coi suoi extra), dopo lo sblocco. */

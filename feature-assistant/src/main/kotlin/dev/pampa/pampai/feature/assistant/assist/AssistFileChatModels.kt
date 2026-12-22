@@ -73,6 +73,10 @@ data class AssistFileChatUi(
   val asking: String? = null,
   /** L11: una domanda che non e' partita, o fermata prima di partire: torna nel campo, senza cancellare quello che c'e'. */
   val returned: String? = null,
+  /** Cresce a ogni ritorno: due volte la stessa domanda sono due ritorni. */
+  val returnedCount: Int = 0,
+  /** La risposta e' gia' nella chat e la richiesta si sta chiudendo: il tasto e' ancora «Ferma», ma non c'e' un turno in corso. */
+  val closing: Boolean = false,
   /** Falso finche' la chat non e' stata letta: la pagina si apre in fondo solo quando sa dov'e' il fondo. */
   val loaded: Boolean = true,
   val isText: Boolean = false,

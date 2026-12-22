@@ -7,9 +7,10 @@ import android.util.DisplayMetrics
 import android.view.WindowManager
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -36,19 +38,23 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import dev.antigravity.fluidengine.aiui.chat.FluidGlassRoundButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -56,6 +62,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -403,7 +410,7 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
         FluidDictationGlowDefaults.Style.copy(cornerRadius = if (imeVisible) 0.dp else FluidRadius.Sheet)
       }
       // N-3: evita doppioni con `ExchangeHeader` (ora liveRegion) e garantisce annunci anche dal secondo turno.
-      val cardShowsStatus = exchange != null && live != null &&
+      val cardShowsStatus = exchange != null && live?.forCard() != null &&
         (live.isBusy || live is AssistantState.Failed || live is AssistantState.Cancelled)
       Box(
         Modifier.align(Alignment.BottomCenter).fluidReadingWidth(max = 640.dp).fillMaxWidth().heightIn(max = availableHeight * 0.85f)
@@ -457,7 +464,7 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
                   remedies = SessionRemedies(onRetry = controller::retry, onOpenKeys = openKeys))
               }
             }
-            SessionNotice(notice, live, controller::dismissNotice, actions.openAssistSettings, Modifier.padding(horizontal = 12.dp), openKeys)
+            SessionNotice(notice, live.takeUnless { exchange.alreadySays(it) }, controller::dismissNotice, actions.openAssistSettings, Modifier.padding(horizontal = 12.dp), openKeys)
             when {
               // P4 · Le parole dal vivo nel pop-up, sopra il campo: tastiera coprente, incognito, vecchia o chiusa.
               plan.words == WordsPlace.AboveField -> FluidLiveDictationText(
@@ -469,7 +476,8 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
                 enabled = !partial.isNullOrBlank(),
                 reducedMotion = reducedMotion,
               )
-              !locked && exchange == null && !state.isBusy && draft.isBlank() && attachments.isEmpty() && suggestions.isNotEmpty() ->
+              // Sotto un errore no: su uno schermo basso spingerebbero fuori il campo.
+              !locked && exchange == null && !state.isBusy && live !is AssistantState.Failed && draft.isBlank() && attachments.isEmpty() && suggestions.isNotEmpty() ->
                 SessionSuggestionsRow(suggestions, onAsk = { prompt -> controller.ask(prompt) }, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
             }
             if (attachments.isNotEmpty()) SessionAttachments(attachments, controller::removeAttachment)
@@ -565,14 +573,46 @@ private fun SessionHeader(
  * Gli allegati in attesa, sopra la barra: gli stessi riquadri della chat ([AttachmentTile]). Si tolgono solo dalla X, che ha il
  * suo bersaglio di 48 dp e il suo nome per TalkBack; sporge sopra il riquadro, da qui il margine in alto.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SessionAttachments(attachments: List<PendingAttachment>, onRemove: (Int) -> Unit) {
-  Row(
-    horizontalArrangement = Arrangement.spacedBy(6.dp),
-    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, top = 16.dp),
-  ) {
-    attachments.forEachIndexed { index, attachment ->
-      key(attachment) { AttachmentTile(attachment, onRemove = { onRemove(index) }, onOpen = null) }
+  // Un allegato si riconosce da se stesso: due con lo stesso nome restano due, anche togliendone uno.
+  val keys = remember(attachments) {
+    val seen = HashMap<Int, Int>()
+    attachments.map { val id = System.identityHashCode(it); "$id-${seen.merge(id, 1, Int::plus)}" }
+  }
+  // L'ultimo aggiunto lo porta in vista la fila: fuori schermo, in una fila pigra, non c'e' ancora e non puo' farlo da se'.
+  val row = rememberLazyListState()
+  val reducedMotion = LocalFluidMotionPolicy.current.reducedMotion
+  var shown by remember { mutableIntStateOf(0) }
+  LaunchedEffect(attachments.size) {
+    val before = shown
+    shown = attachments.size
+    when {
+      attachments.size <= before -> Unit
+      before == 0 || reducedMotion -> row.scrollToItem(attachments.lastIndex)
+      else -> row.animateScrollToItem(attachments.lastIndex)
+    }
+  }
+  // Un riquadro si porta in vista appena disegnato, e qui si ridisegna ogni volta che rientra: sposterebbe la fila sotto il dito.
+  // Lo si ascolta solo quando la tastiera lo sceglie.
+  var focused by remember { mutableStateOf(false) }
+  val onlyFocus = remember {
+    object : BringIntoViewSpec {
+      override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float =
+        if (focused) super.calculateScrollDistance(offset, size, containerSize) else 0f
+    }
+  }
+  CompositionLocalProvider(LocalBringIntoViewSpec provides onlyFocus) {
+    LazyRow(
+      state = row,
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+      contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 16.dp),
+      modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.hasFocus },
+    ) {
+      itemsIndexed(attachments, key = { index, _ -> keys[index] }) { index, attachment ->
+        AttachmentTile(attachment, onRemove = { onRemove(index) }, onOpen = null)
+      }
     }
   }
 }

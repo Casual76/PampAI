@@ -170,9 +170,15 @@ object NotificheFoto {
   }
 
   /** Il messaggio della finestra del sì: puntuale o primo sì H4 (`perSempre`), senza mai anteprima ne' istruzione. */
-  fun messaggioConferma(domanda: DomandaFoto): String {
-    val testa = "${domanda.nomeApp} vuole modificare una foto con ${domanda.servizio} ${domanda.modello}"
-    val corpo = if (domanda.perSempre) {
+  fun messaggioConferma(domanda: DomandaFoto): String = "${azioneConferma(domanda)}\n\n${costoConferma(domanda)}"
+
+  /** Che cosa vuole fare l'app: la finestra lo tiene fermo sotto il suo nome. */
+  fun azioneConferma(domanda: DomandaFoto): String =
+    "${domanda.nomeApp} vuole modificare una foto con ${domanda.servizio} ${domanda.modello}"
+
+  /** Quanto puo' costare, e che cosa si concede. */
+  fun costoConferma(domanda: DomandaFoto): String =
+    if (domanda.perSempre) {
       "Il prezzo non è noto. Se consenti, da ora questo modello potrà partire senza chiedertelo e senza un limite di spesa. Puoi cambiare idea in App che usano PampAI"
     } else {
       when {
@@ -181,8 +187,6 @@ object NotificheFoto {
         else -> "Circa ${formattaUsd(domanda.prezzoUsd)} a modifica"
       }
     }
-    return "$testa\n\n$corpo"
-  }
 
   fun testoConferma(domanda: DomandaFoto): String =
     if (domanda.perSempre) TASTO_CONSENTI_MODELLO else TASTO_MODIFICA

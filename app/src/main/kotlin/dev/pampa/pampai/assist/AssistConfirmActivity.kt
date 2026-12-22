@@ -19,8 +19,8 @@ import kotlinx.coroutines.launch
  *   l'azione, l'oggetto e i destinatari, AI-51) la prende dal broker dello stesso processo ([AssistConfirmationBroker.current]).
  *   Una richiesta che non c'e' piu', o un gettone sbagliato o gia' usato: si chiude subito senza mostrare niente.
  * - Quando si vede ([onResume]) lo dice al broker ([AssistConfirmationBroker.markShown]): la notifica di ripiego non parte.
- * - «Conferma» e' il sì, «Annulla» (e Indietro, e il tocco fuori) il no; poi si chiude. Per un'azione che non si puo'
- *   annullare ([AzioniIrreversibili]) «Conferma» ha il colore delle azioni che cancellano.
+ * - «Conferma» e' il sì, «Annulla» e Indietro il no; poi si chiude. Un tocco fuori non fa niente (N-3): sotto c'e' l'app in
+ *   cui si stava toccando. Il testo dell'app arriva ripulito ([TestoDiAltri]). Per un'azione che non si puo' annullare ([AzioniIrreversibili]) «Conferma» ha il colore delle azioni che cancellano.
  * - Guarda [AssistConfirmationBroker.active]: se la richiesta e' decisa altrove (la notifica), scade o l'app la annulla, la
  *   finestra si chiude da sola. Chiudere la finestra senza rispondere (una rotazione, Home) non e' un no.
  */
@@ -91,12 +91,14 @@ class AssistConfirmActivity : FinestraActivity() {
   }
 
   private fun show(request: AssistPendingConfirmation) {
-    val message = listOfNotNull(request.title.takeIf { it.isNotBlank() }, request.detail?.takeIf { it.isNotBlank() })
-      .joinToString("\n\n")
+    val azione = TestoDiAltri.di(request.title)
+    val dettagli = TestoDiAltri.di(request.detail.orEmpty())
     mostra(
       Finestra(
         titolo = "${request.appLabel}: conferma",
-        messaggio = message,
+        azione = azione.testo,
+        messaggio = dettagli.testo,
+        allerta = TestoDiAltri.AVVISO_NASCOSTI.takeIf { azione.nascosti || dettagli.nascosti },
         tasti = listOf(
           Finestra.Tasto(CANCEL) { answer(false) },
           Finestra.Tasto(CONFIRM, irreversibile = AzioniIrreversibili.contiene(request.toolName)) { answer(true) },
@@ -149,23 +151,5 @@ class AssistConfirmActivity : FinestraActivity() {
       .setPackage(context.packageName)
       .putExtra(EXTRA_ID, id)
       .putExtra(EXTRA_TOKEN, token)
-  }
-}
-
-/**
- * Le azioni di un'altra app che non si possono annullare, dal nome dello strumento: il catalogo dell'app non lo dichiara. Nel
- * dubbio si': un tasto rosso in piu' non fa danni, un'azione definitiva col tasto di sempre si'.
- */
-internal object AzioniIrreversibili {
-  private val definitive = setOf(
-    "elimina", "rimuovi", "cancella", "svuota", "invia", "manda", "inoltra", "spedisci", "rispondi", "pubblica", "paga", "compra",
-  )
-  private val annullabili = setOf(
-    "crea", "bozza", "prepara", "archivia", "aggiungi", "salva", "segna", "sposta", "etichetta", "rinomina", "create", "append", "rename",
-  )
-
-  fun contiene(strumento: String): Boolean {
-    val parole = strumento.lowercase().split('_')
-    return parole.any { it in definitive } || parole.none { it in annullabili }
   }
 }

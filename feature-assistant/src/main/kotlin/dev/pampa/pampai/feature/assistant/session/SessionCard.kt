@@ -77,6 +77,7 @@ import dev.pampa.pampai.feature.assistant.chat.visibleSettingNotices
 import dev.pampa.pampai.feature.assistant.chat.ResponseBody
 import dev.pampa.pampai.feature.assistant.chat.ResponseMemo
 import dev.pampa.pampai.feature.assistant.chat.responseText
+import dev.pampa.pampai.feature.assistant.theme.scrollSign
 import kotlinx.coroutines.delay
 
 /**
@@ -119,6 +120,17 @@ internal fun currentExchange(messages: List<Message>, runs: List<Run>, live: Ass
 /** Quante domande vengono prima di quella in mostra: la pillola "N precedenti". */
 internal fun earlierExchanges(messages: List<Message>): Int =
   (messages.count { it.role == MessageRole.USER } - 1).coerceAtLeast(0)
+
+/**
+ * Lo stato vivo che riguarda lo scambio in mostra. Un errore o una fermata senza domanda (l'ascolto non e' partito) non e' di
+ * questa risposta: lo dice [SessionNotice], una volta sola.
+ */
+internal fun AssistantState.forCard(): AssistantState? =
+  takeUnless { (it is AssistantState.Failed || it is AssistantState.Cancelled) && it.question() == null }
+
+/** La risposta salvata in mostra e' gia' fallita per la stessa ragione di [live]: dirlo due volte non serve. */
+internal fun Exchange?.alreadySays(live: AssistantState?): Boolean =
+  live is AssistantState.Failed && live.question == null && this?.assistant?.failureKind == live.kind
 
 /** La domanda che uno stato porta con se', se la porta (in ascolto e in trascrizione non c'e'). */
 private fun AssistantState.question(): String? = when (this) {
@@ -198,17 +210,25 @@ internal fun SessionCard(
 ) {
   val keys = remember { ExchangeKeys() }
   val keyed = Exchange(keys.of(exchange), exchange.question, exchange.assistant, exchange.run)
+  val own = live?.forCard()
+  // Sotto un errore i tasti stanno fermi in fondo e scorre tutto il resto, domanda compresa: in poco spazio contano loro.
+  val remedy = remedyFor(keyed, own)
   Column(Modifier.fillMaxWidth().heightIn(max = maxHeight)) {
-    Text(keyed.question, style = MaterialTheme.typography.labelLarge,
-      color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
-      overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+    if (remedy == null) ExchangeQuestion(keyed.question, Modifier.padding(horizontal = 16.dp))
     // The parent reserves the header and composer first; only the answer scrolls.
     Box(Modifier.weight(1f, fill = false)) {
       key(keyed.key) {
-        ExchangeBody(keyed, live, pending, onResolve, onChip, onUndoPersonality, onOpenPersonality, settingActions, appPackage, locked, remedies)
+        ExchangeBody(keyed, own, pending, onResolve, onChip, onUndoPersonality, onOpenPersonality, settingActions, appPackage, locked, failed = remedy != null)
       }
     }
+    if (remedy != null) SessionFailureActions(remedy, remedies)
   }
+}
+
+@Composable
+private fun ExchangeQuestion(question: String, modifier: Modifier = Modifier) {
+  Text(question, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
+    overflow = TextOverflow.Ellipsis, modifier = modifier.padding(vertical = 8.dp))
 }
 
 /**
@@ -222,7 +242,7 @@ private sealed interface Header {
   /** Quale posto occupa: il crossfade scatta fra posti diversi, non a ogni nuovo testo di stato. */
   val slot: Int
 
-  data class Status(val text: String, val error: Boolean, val stopped: Boolean = false) : Header {
+  data class Status(val text: String, val error: Boolean) : Header {
     override val slot = 0
   }
 
@@ -264,7 +284,8 @@ private fun ExchangeBody(
   settingActions: SessionSettingActions,
   appPackage: (String) -> String?,
   locked: Boolean,
-  remedies: SessionRemedies,
+  /** Sotto ci sono i rimedi di un errore: la domanda sta qui dentro e scorre col testo. */
+  failed: Boolean,
 ) {
   val scheme = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
@@ -275,7 +296,7 @@ private fun ExchangeBody(
   val memo = remember { ResponseMemo(freshStart = text.isBlank()) }
   val status = live?.let { state ->
     AssistantTexts.statusLine(state, exchange.run?.provider)
-      ?.takeIf { state.isBusy || state is AssistantState.Failed || state is AssistantState.Cancelled }
+      ?.takeIf { state.isBusy || state is AssistantState.Failed }
   }
 
   // Fra `Done` e la riga del run che arriva da Room passano pochi fotogrammi: la riga di stato
@@ -290,7 +311,7 @@ private fun ExchangeBody(
     holdOver = true
   }
   val header = when {
-    status != null -> Header.Status(status, error = live is AssistantState.Failed, stopped = live is AssistantState.Cancelled)
+    status != null -> Header.Status(status, error = live is AssistantState.Failed)
     exchange.run != null -> Header.Steps(exchange.run)
     awaitingRun && !holdOver -> statusMemo.last?.let { Header.Status(it, error = false) } ?: Header.None
     else -> Header.None
@@ -301,26 +322,27 @@ private fun ExchangeBody(
   Column(
     Modifier
       .then(if (LocalFluidMotionPolicy.current.reducedMotion) Modifier else Modifier.animateContentSize(FluidMotion.snappy()))
+      .scrollSign(scroll, outset = (-5).dp)
       .verticalScroll(scroll)
       .padding(horizontal = 16.dp)
-      .padding(bottom = 22.dp),
+      .padding(bottom = if (failed) 6.dp else 22.dp),
   ) {
+    if (failed) ExchangeQuestion(exchange.question)
     ExchangeHeader(header, appPackage)
     if (pending != null && live is AssistantState.AwaitingConfirmation) FluidConfirmationRow(pending, onConfirm = { onResolve(pending.id, it) }, strings = AriaAssistantStrings, modifier = Modifier.padding(top = 8.dp))
     // `live = false`: la crescita la anima gia' la colonna qui sopra; una seconda molla dentro la
     // prima farebbe inseguire alla card un'altezza che si muove, e la card resterebbe indietro.
     if (text.isNotBlank()) ResponseBody(text, streaming = live is AssistantState.Answering, live = false, memo = memo)
-    // Come e' finita: se la riga sopra lo dice gia' non si ripete.
-    if (live !is AssistantState.Failed && live !is AssistantState.Cancelled) when (answer?.status) {
+    // Come e' finita. Un errore lo dice gia' la riga sopra; «Fermata» sta sempre qui, prima e dopo che la risposta e' salvata.
+    if (live is AssistantState.Cancelled) StoppedLine() else if (live !is AssistantState.Failed) when (answer?.status) {
       MessageStatus.FAILED -> Text(
         text = answer.failureKind?.let { AssistantTexts.failure(it, provider = exchange.run?.provider, limited = AssistantTexts.limited(exchange.run?.switches.orEmpty())) } ?: "Qualcosa è andato storto.",
         style = typography.bodyMedium,
         color = popupErrorInk(),
       )
-      MessageStatus.CANCELLED -> Text(AriaAssistantStrings.stopped, style = typography.bodyMedium, color = scheme.onSurface.copy(alpha = STOPPED_INK))
+      MessageStatus.CANCELLED -> StoppedLine()
       else -> Unit
     }
-    SessionFailureActions(exchange, live, remedies)
     // I chip arrivano con il messaggio finale: sfumano dentro invece di comparire di colpo. "Zitta"
     // non sta qui: e' il tasto tondo della barra, uno solo.
     // F12.pampai.7a · Come in chat, in forma compatta: la cartolina (piu' bassa) → le ricevute → le fonti.
@@ -395,7 +417,6 @@ private fun ExchangeHeader(header: Header, appPackage: (String) -> String?) {
         style = typography.bodyMedium,
         color = when {
           shown.error -> popupErrorInk()
-          shown.stopped -> scheme.onSurface.copy(alpha = STOPPED_INK)
           else -> scheme.primary
         },
         fontWeight = FontWeight.Medium,
@@ -467,23 +488,28 @@ private const val RunHoldMillis = 400L
 @androidx.compose.runtime.Immutable
 internal class SessionRemedies(val onRetry: () -> Unit = {}, val onOpenKeys: () -> Unit = {})
 
+/** Quali tasti stanno sotto una risposta fallita. */
+private class Remedy(val retry: Boolean, val keys: Boolean)
+
 /**
- * I tasti sotto una risposta fallita. «Apri le chiavi» quando il rimedio e' una chiave ([AriaFailure.offersKeys]); «Riprova»
- * negli altri casi: senza una chiave buona la stessa domanda fallirebbe ancora.
+ * «Apri le chiavi» quando il rimedio e' una chiave ([AriaFailure.offersKeys]); «Riprova» negli altri casi: senza una chiave
+ * buona la stessa domanda fallirebbe ancora. Null se la risposta non e' fallita, o non c'e' niente da fare.
  */
+private fun remedyFor(exchange: Exchange, live: AssistantState?): Remedy? {
+  if (live?.isBusy == true) return null
+  val failure = ariaFailureOf(exchange.assistant, exchange.run, live, exchange.run?.provider) ?: return null
+  return Remedy(retry = retriesFromPopup(failure, exchange, live), keys = failure.offersKeys).takeIf { it.retry || it.keys }
+}
+
 @Composable
-private fun SessionFailureActions(exchange: Exchange, live: AssistantState?, remedies: SessionRemedies) {
-  if (live?.isBusy == true) return
-  val failure = ariaFailureOf(exchange.assistant, exchange.run, live, exchange.run?.provider) ?: return
-  val retry = retriesFromPopup(failure, exchange, live)
-  if (!retry && !failure.offersKeys) return
+private fun SessionFailureActions(remedy: Remedy, remedies: SessionRemedies) {
   FlowRow(
-    modifier = Modifier.fillMaxWidth().padding(top = 4.dp).testTag(SESSION_REMEDIES_TAG),
+    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp).testTag(SESSION_REMEDIES_TAG),
     horizontalArrangement = Arrangement.spacedBy(8.dp),
     verticalArrangement = Arrangement.spacedBy(4.dp),
   ) {
-    if (retry) FluidPillAction(Icons.Rounded.Refresh, RETRY_LABEL, onClick = remedies.onRetry)
-    if (failure.offersKeys) FluidPillAction(Icons.Rounded.Key, OPEN_KEYS_LABEL, onClick = remedies.onOpenKeys)
+    if (remedy.retry) FluidPillAction(Icons.Rounded.Refresh, RETRY_LABEL, onClick = remedies.onRetry)
+    if (remedy.keys) FluidPillAction(Icons.Rounded.Key, OPEN_KEYS_LABEL, onClick = remedies.onOpenKeys)
   }
 }
 
@@ -499,6 +525,14 @@ internal const val SESSION_REMEDIES_TAG = "session-remedies"
 /** Il rosso degli errori dell'engine, un filo piu' marcato: sul fondo lilla del pop-up chiaro da solo resta appena sotto 4,5:1. */
 @Composable
 private fun popupErrorInk(): Color = lerp(fluidToneColor(FluidTone.Danger).onContainer, MaterialTheme.colorScheme.onSurface, 0.1f)
+
+@Composable
+private fun StoppedLine() = Text(
+  AriaAssistantStrings.stopped,
+  style = MaterialTheme.typography.bodyMedium,
+  color = MaterialTheme.colorScheme.onSurface.copy(alpha = STOPPED_INK),
+  modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+)
 
 /** L'inchiostro di «Fermata»: il grigio e l'accento del tema, sul fondo lilla del pop-up chiaro, scendono sotto 4,5:1. */
 private const val STOPPED_INK = 0.85f

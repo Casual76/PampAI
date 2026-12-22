@@ -14,8 +14,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material3.MaterialTheme
@@ -45,7 +47,7 @@ import dev.pampa.pampai.feature.assistant.chat.OPEN_KEYS_LABEL
 
 /**
  * La nota breve sopra la barra: lo schermo che manca, il ritaglio troppo piccolo, "Non ho sentito
- * niente". Un tocco la manda via.
+ * niente". Un tocco sulle sue parole la manda via; quella che dice com'e' finito l'ascolto resta finche' vale.
  *
  * **Niente vetro.** E' una riga di due parole che compare e sparisce: una superficie rifrangente
  * qui costerebbe una cattura del fondale per ogni nota, e in mezzo alla pila ne farebbe una terza
@@ -92,14 +94,18 @@ internal fun SessionNotice(
           MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
           ContinuousCornerShape(FluidRadius.Control),
         )
-        .fluidPressable(onClick = onDismiss, role = Role.Button, haptic = null)
-        .padding(horizontal = 12.dp, vertical = 8.dp),
+        // Il testo che si tocca e' gia' alto quanto un dito.
+        .padding(horizontal = 12.dp, vertical = if (notice == null) 8.dp else 0.dp),
     ) {
       Column(Modifier.weight(1f)) {
         Text(
           text = message,
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
+          // Si tocca solo il testo, e solo se toccarlo la manda via: i tasti della riga gli stanno accanto, non dentro.
+          modifier = if (notice == null) Modifier else {
+            Modifier.fluidPressable(onClick = onDismiss, role = Role.Button, haptic = null).fillMaxWidth().heightIn(min = 48.dp).wrapContentHeight()
+          },
         )
         if (keys) FluidPillAction(Icons.Rounded.Key, OPEN_KEYS_LABEL, onClick = onOpenKeys)
       }

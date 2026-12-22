@@ -14,7 +14,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
-import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.bridge.ReadyState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
@@ -201,7 +200,6 @@ class AssistTextChatUiTest {
       context = ApplicationProvider.getApplicationContext(),
       hostProvider = { host },
       chatFlow = rows,
-      saved = SavedStateHandle(),
       turnsFlow = flowOf(textTurns),
       ask = { _, q, _, _ ->
         sentQuestions += q

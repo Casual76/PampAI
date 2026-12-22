@@ -1,5 +1,8 @@
 package dev.pampa.pampai.feature.assistant.assist
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -33,8 +36,10 @@ import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.antigravity.fluidengine.foundation.ThemeMode
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
+import dev.pampa.pampai.core.assistant.db.Message
 import dev.pampa.pampai.core.assistant.runtime.ModelPickerState
 import dev.pampa.pampai.core.assistant.runtime.ModelSelection
+import dev.pampa.pampai.feature.assistant.chat.ChatVmFixture
 import dev.pampa.pampai.feature.assistant.chat.ExactModelControl
 import dev.pampa.pampai.feature.assistant.session.PampaiSessionOverlay
 import dev.pampa.pampai.feature.assistant.session.SessionActions
@@ -43,6 +48,7 @@ import dev.pampa.pampai.feature.assistant.session.SessionRig
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import io.mockk.every
 import io.mockk.mockk
+import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -58,7 +64,7 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * Le schermate della chat dei file, dell'errore e degli allegati nel pop-up e del foglio dei modelli senza chiavi: chiaro e
- * scuro, telefono stretto, telefono e tablet, testo normale e al 200 %. Solo con `-Pscreenshots`; i PNG in `SCREENSHOT_DIR`.
+ * scuro, telefono stretto, telefono, telefono girato e tablet, testo normale e al 200 %. Solo con `-Pscreenshots`; i PNG in `SCREENSHOT_DIR`.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -75,10 +81,12 @@ class ReviewScreenshots {
   @Test @Config(qualifiers = "it-rIT-w320dp-h640dp-xhdpi") fun fileChat320() = fileChat("320")
   @Test fun fileChat412() = fileChat("412")
   @Test @Config(qualifiers = "it-rIT-w800dp-h1280dp-xhdpi") fun fileChatTablet() = fileChat("tablet")
+  @Test @Config(qualifiers = "it-rIT-w640dp-h360dp-land-xhdpi") fun fileChatLandscape() = fileChat("orizzontale")
 
   @Test @Config(qualifiers = "it-rIT-w320dp-h640dp-xhdpi") fun popup320() = popup("320")
   @Test fun popup412() = popup("412")
   @Test @Config(qualifiers = "it-rIT-w800dp-h1280dp-xhdpi") fun popupTablet() = popup("tablet")
+  @Test @Config(qualifiers = "it-rIT-w640dp-h360dp-land-xhdpi") fun popupLandscape() = popup("orizzontale")
 
   @Test @Config(qualifiers = "it-rIT-w320dp-h640dp-xhdpi") fun picker320() = picker("320")
   @Test fun picker412() = picker("412")
@@ -124,9 +132,13 @@ class ReviewScreenshots {
       rule.mainClock.autoAdvance = false
       show { SessionModalRoot(rig.controller.shownStamp) { PampaiSessionOverlay(rig.controller, SessionActions({}, {}, {}, {})) } }
       val question = "Che tempo fa domani a Firenze?"
-      val photo = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", "schermo.jpg", ByteArray(0))
+      val photo = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", "schermo.jpg", testPhoto())
+      val broken = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", "schermo-ritaglio-rovinato.jpg", ByteArray(0))
       val document = PendingAttachment(AttachmentKind.DOCUMENT, "application/pdf", "relazione-molto-lunga-di-prova-2026.pdf", ByteArray(8))
       val attachments = rig.controller.attachments as MutableStateFlow
+      val saved = MutableStateFlow(emptyList<Message>())
+      every { rig.conversations.observeMessages(any()) } returns saved
+      rig.conversation.value = 1L
       variants { variant ->
         listOf(
           "rete" to AssistantState.Failed(question, FailureKind.NETWORK, null, null, null),
@@ -138,14 +150,33 @@ class ReviewScreenshots {
           rig.state.value = state
           shoot("popup-$name-$size-$variant")
         }
+        saved.value = listOf(ChatVmFixture.question(1, question), ChatVmFixture.answer(2, 1, text = answer + "\n\n" + answer))
+        rig.state.value = AssistantState.Failed(null, FailureKind.NO_KEYS, null, null, null)
+        shoot("popup-voce-dopo-risposta-$size-$variant")
         rig.state.value = AssistantState.Idle
-        attachments.value = listOf(photo, document)
+        rig.controller.notice.value = "Ritaglio troppo piccolo."
+        shoot("popup-nota-$size-$variant")
+        rig.controller.dismissNotice()
+        saved.value = emptyList()
+        attachments.value = listOf(photo, broken, document)
+        // La miniatura si legge su un altro filo: si aspetta che arrivi.
+        repeat(5) { rule.waitForIdle(); Thread.sleep(40) }
         shoot("popup-allegati-$size-$variant")
         attachments.value = emptyList()
       }
     } finally {
       scope.cancel()
     }
+  }
+
+  private fun testPhoto(): ByteArray {
+    val bitmap = Bitmap.createBitmap(1_200, 900, Bitmap.Config.ARGB_8888)
+    Canvas(bitmap).apply {
+      drawColor(0xFF7FB3D5.toInt())
+      drawCircle(850f, 260f, 120f, Paint().apply { color = 0xFFF7DC6F.toInt() })
+      drawRect(0f, 600f, 1_200f, 900f, Paint().apply { color = 0xFF229954.toInt() })
+    }
+    return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
   }
 
   private fun picker(size: String) {
