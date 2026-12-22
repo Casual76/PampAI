@@ -11,6 +11,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.text.TextRange
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.pampa.pampai.feature.assistant.chat.LINKED_FIELD_TAG
 import dev.pampa.pampai.feature.assistant.chat.press
@@ -121,9 +122,45 @@ class SessionFieldTest {
     advance()
     rig.controller.draft.value = "Dettato dopo"
     advance()
+    assertEquals("si continua dalla fine", TextRange(12), rule.onNodeWithTag(LINKED_FIELD_TAG).fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
     rule.runOnUiThread { view.press { realKey(KeyEvent.KEYCODE_ENTER, it) } }
     advance()
     sends(1)
+  }
+
+  /** Chi torna a scrivere in mezzo resta in mezzo: la bozza passa dal pop-up e torna al campo senza spostarlo. */
+  @Test fun writingInTheMiddleStaysInTheMiddle() {
+    val ic = open()
+    ic.commitText("Ciao Aria", 1)
+    advance()
+    ic.setSelection(4, 4)
+    advance()
+    ic.commitText(" cara", 1)
+    advance()
+    ic.commitText(",", 1)
+    advance()
+    assertEquals("Ciao cara, Aria", rig.controller.draft.value)
+    assertEquals(TextRange(10), rule.onNodeWithTag(LINKED_FIELD_TAG).fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+  }
+
+  /** Una lettera scritta e cancellata nello stesso fotogramma non resta, nemmeno a metà di una parola. */
+  @Test fun aLetterTakenBackAtOnceIsGone() {
+    val ic = open()
+    ic.commitText("ciao", 1)
+    advance()
+    ic.commitText("a", 1)
+    ic.deleteSurroundingText(1, 0)
+    advance()
+    assertEquals("ciao", rig.controller.draft.value)
+    ic.setComposingText(" mam", 1)
+    advance()
+    ic.setComposingText(" mamm", 1)
+    ic.setComposingText(" mam", 1)
+    advance()
+    assertEquals("ciao mam", rig.controller.draft.value)
+    ic.setComposingText(" mamma", 1)
+    advance()
+    assertEquals("ciao mamma", written())
   }
 
   @Test fun theFieldGrowsWithRoomAndScrollsInside() {

@@ -49,6 +49,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import dev.antigravity.fluidengine.aiui.chat.*
@@ -132,17 +134,9 @@ internal fun AssistantComposer(
   val input: @Composable () -> Unit = {
     if (voiceActive && voiceLine != null) voiceLine()
     else if (imeLink != null) FluidImeLinkHost(imeLink) {
-      LinkedComposerField(
-        value = value, onValueChange = onValueChange, placeholder = placeholder, onSend = onSend,
-        maxLines = maxLines, modifier = inputModifier, link = imeLink,
-      )
+      ComposerField(value, onValueChange, placeholder, onSend, maxLines, inputModifier.testTag(LINKED_FIELD_TAG), imeLink.keyboardOptions(LineKeyboard))
     }
-    // Il campo dell'engine chiede sempre «Invia» alla tastiera sullo schermo: lì Invio manda ancora, finché l'engine non lo
-    // lascia scegliere. Con una tastiera vera Invio manda e Maiusc+Invio va a capo, come nel campo qui sopra.
-    else FluidComposerField(
-      value = value, onValueChange = onValueChange, placeholder = placeholder, enabled = true,
-      onSend = onSend, maxLines = maxLines, modifier = inputModifier.hardwareEnterSends(onSend),
-    )
+    else ComposerField(value, onValueChange, placeholder, onSend, maxLines, inputModifier, LineKeyboard)
   }
   val controls: @Composable RowScope.(GlassBackdropState) -> Unit = { buttons ->
     when (action) {
@@ -377,46 +371,47 @@ private fun ChatInputRow(
 }
 
 /**
- * F12.pampai.8a · Il campo collegato alla tastiera: lo stesso di `FluidComposerField` (testo sul vetro, cursore del
- * colore primario, segnaposto, `fluidNotificationFocusedField`), con le opzioni della tastiera scritte dal modulo
- * ([FluidImeLink.keyboardOptions]): aspetto e `dev.pampa.voice=1` in `privateImeOptions`, mai a mano.
+ * Il campo della chat, della chat dei file e del pop-up. Con la tastiera sullo schermo Invio va a capo e si manda solo con la
+ * freccia; con una tastiera vera Invio manda ([hardwareEnterSends]), ma non a metà di una parola.
  *
- * Con la tastiera sullo schermo Invio va a capo e si manda solo con la freccia; con una tastiera vera Invio manda
- * ([hardwareEnterSends]).
+ * È lo stesso di `FluidComposerField` (testo sul vetro, cursore del colore primario, segnaposto,
+ * `fluidNotificationFocusedField`). F12.pampai.8a · Nel pop-up le opzioni della [keyboard] le scrive il modulo del
+ * collegamento ([FluidImeLink.keyboardOptions]): aspetto e `dev.pampa.voice=1` in `privateImeOptions`, mai a mano.
  */
 @Composable
-private fun LinkedComposerField(
+private fun ComposerField(
   value: String,
   onValueChange: (String) -> Unit,
   placeholder: String,
   onSend: () -> Unit,
   maxLines: Int,
   modifier: Modifier,
-  link: FluidImeLink,
+  keyboard: KeyboardOptions,
 ) {
   val scheme = MaterialTheme.colorScheme
   // Come il campo di Compose che prende una stringa, ma con la parola in composizione a portata di mano.
-  var edited by remember { mutableStateOf(TextFieldValue(value)) }
-  // Svuotato da fuori, il campo non ha più una parola in composizione.
-  val shown = edited.copy(text = value).let { if (it.composition?.collapsed == true) it.copy(composition = null) else it }
-  SideEffect { if (shown.selection != edited.selection || shown.composition != edited.composition) edited = shown }
-  // L'ultimo testo detto a chi scrive, non quello disegnato: due tasti nello stesso fotogramma contano tutti e due.
-  var told by remember(value) { mutableStateOf(value) }
+  var edited by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+  // Un testo che arriva da fuori (una bozza, la dettatura, «Modifica») si continua dalla fine, e non ha parole a metà.
+  val shown = if (edited.text == value) edited else TextFieldValue(value, TextRange(value.length))
+  SideEffect { edited = shown }
+  // Compose non dice niente se una modifica riporta il campo a com'è disegnato: una lettera scritta e cancellata nello stesso
+  // fotogramma restava. Con un segno che non si vede, quello disegnato non è mai uguale a quello scritto.
+  val drawn = shown.copy(annotatedString = remember(value) { buildAnnotatedString { append(value); addStringAnnotation("disegnato", "", 0, 0) } })
   BasicTextField(
-    value = shown,
+    value = drawn,
     onValueChange = { next ->
+      // Rispetto all'ultimo testo scritto, non a quello disegnato: due tasti nello stesso fotogramma contano tutti e due.
+      val changed = next.text != edited.text
       edited = next
-      val changed = next.text != told
-      told = next.text
       if (changed) onValueChange(next.text)
     },
     maxLines = maxLines,
     textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
     cursorBrush = SolidColor(scheme.primary),
-    keyboardOptions = link.keyboardOptions(KeyboardOptions(imeAction = ImeAction.Default)),
+    keyboardOptions = keyboard,
     modifier = modifier.hardwareEnterSends(
       onSend, composing = { edited.composition != null }, onConfirmWord = { edited = edited.copy(composition = null) },
-    ).testTag(LINKED_FIELD_TAG).fluidNotificationFocusedField().padding(horizontal = 10.dp, vertical = 12.dp),
+    ).fluidNotificationFocusedField().padding(horizontal = 10.dp, vertical = 12.dp),
     decorationBox = { inner ->
       Box {
         if (value.isEmpty()) Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurfaceVariant)
@@ -425,6 +420,9 @@ private fun LinkedComposerField(
     },
   )
 }
+
+/** Alla tastiera sullo schermo non si chiede «Invia»: il suo Invio va a capo. */
+private val LineKeyboard = KeyboardOptions(imeAction = ImeAction.Default)
 
 /** Il segno del campo collegato alla tastiera, per le prove. */
 internal const val LINKED_FIELD_TAG = "aria-linked-field"

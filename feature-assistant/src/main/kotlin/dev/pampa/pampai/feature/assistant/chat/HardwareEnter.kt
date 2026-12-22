@@ -52,8 +52,8 @@ private fun KeyEvent.fromRealKeyboard(): Boolean =
 @Composable
 internal fun Modifier.hardwareEnterSends(
   onSend: () -> Unit,
-  composing: () -> Boolean = { false },
-  onConfirmWord: () -> Unit = {},
+  composing: () -> Boolean,
+  onConfirmWord: () -> Unit,
 ): Modifier {
   val enter = remember { HardwareEnter() }
   // Niente `rememberUpdatedState`: due riferimenti alla stessa funzione locale («::submit») per lui sono uguali anche se il
