@@ -77,7 +77,7 @@ private fun ModelControlRow(label: String, modifier: Modifier, backdrop: GlassBa
     }
     // F12.pampai.6b1 (D2 del collaudo sull'emulatore): al 200 % il nome andava a capo a meta' parola («Qwe» / «n 3....»).
     // Due righe solo se si va a capo fra parole intere; se una parola non ci sta, una riga sola con l'ellissi.
-    var oneLine by remember(label, LocalDensity.current.fontScale) { mutableStateOf(false) }
+    var oneLine by remember(label, LocalDensity.current.fontScale, rowWidth) { mutableStateOf(false) }
     // Di un nome di modello bastano quattro lettere; di una frase serve almeno la prima parola («Conf…» non dice niente).
     val readable = if (identity != null) 4 else label.substringBefore(' ').length
     val ink = if (compact) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant

@@ -24,6 +24,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Density
@@ -86,6 +87,10 @@ import dev.pampa.pampai.feature.assistant.memory.RemindersScreen
 import dev.pampa.pampai.feature.assistant.onboarding.OnboardingRoute
 import dev.pampa.pampai.feature.assistant.personality.PersonalityScreen
 import dev.pampa.pampai.core.assistant.runtime.ModelPickerState
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
+import dev.pampa.pampai.feature.assistant.assist.AssistAppItem
+import dev.pampa.pampai.feature.assistant.assist.AssistAppsScreen
+import dev.pampa.pampai.feature.assistant.chat.SHARE_TAG
 import dev.pampa.pampai.feature.assistant.personality.PERSONALITY_DEFAULT_TAG
 import dev.pampa.pampai.feature.assistant.session.PampaiSessionOverlay
 import dev.pampa.pampai.feature.assistant.session.SessionActions
@@ -211,7 +216,7 @@ abstract class RitocchiScenes(private val variant: String, private val dark: Boo
     TodayTile("calendario", SmartCard.CalendarDay("2026-12-21", listOf(
       SmartCard.CalendarDay.Event("Riunione", time = "10:00", endTime = "11:00"), SmartCard.CalendarDay.Event("Dentista", time = "15:30"))), null, "Calendario", "Calendario", null))
   private fun today(name: String, count: Int) {
-    show { Box(Modifier.fillMaxSize().padding(16.dp)) { TodayStrip(TodaySnapshot(tiles.take(count), now), {}) } }
+    show { Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(16.dp)) { TodayStrip(TodaySnapshot(tiles.take(count), now), {}) } }
     shot(name)
   }
   @Test fun oggiUna() = today("oggi-una", 1)
@@ -236,6 +241,41 @@ abstract class RitocchiScenes(private val variant: String, private val dark: Boo
       main.cancel()
     }
   }
+
+  // ---- «Condividi» e «App che usano PampAI»
+  @Test fun condividi() {
+    val f = fixture(MessageStatus.DONE)
+    f.messages.value = listOf(ChatVmFixture.question(1, "Come si fa la carbonara?"), ChatVmFixture.answer(2, 1, "Con uova, guanciale e pecorino."))
+    chat(f)
+    rule.onNodeWithText("Con uova", substring = true, useUnmergedTree = true).performClick()
+    settle(live = true)
+    rule.onNodeWithTag(SHARE_TAG, useUnmergedTree = true).performClick()
+    settle(live = true)
+    shot("condividi")
+  }
+  private fun apps(name: String, consent: AiAssistConsentState) {
+    show {
+      AssistAppsScreen(
+        apps = listOf(
+          AssistAppItem("app.di.prova", "App di prova", installed = true, appConsent = consent, pageConsent = AiAssistConsentState.Allowed,
+            fileConsent = AiAssistConsentState.NotAsked, supportsPage = true, supportsFile = true, fileHostReady = true, historyCount = 3),
+          AssistAppItem("app.altra", "Altra app", installed = true),
+          AssistAppItem("app.assente", "App assente", installed = false, appConsent = AiAssistConsentState.Allowed),
+        ),
+        onBack = {}, onSetAppConsent = { _, _ -> }, onSetBlocked = { _, _ -> }, onSetPageConsent = { _, _ -> }, onSetFileConsent = { _, _ -> },
+        onSetMemoryProposalAllowed = { _, _ -> }, onClearHistory = {}, onForgetMemories = {}, onForgetApp = {}, initialExpanded = "app.di.prova",
+      )
+    }
+    rule.onNodeWithTag("assist-app-list").performScrollToNode(androidx.compose.ui.test.hasTestTag("assist-app-allow-app.di.prova"))
+    settle()
+    shot(name)
+    rule.onNodeWithTag("assist-app-list").performScrollToKey("app-card-app.assente")
+    settle()
+    shot("$name-fondo")
+  }
+  @Test fun appConsentita() = apps("app-consenti", AiAssistConsentState.Allowed)
+  @Test fun appNegata() = apps("app-nega", AiAssistConsentState.Denied)
+  @Test fun azioni() = settings("azioni", SettingsPage.ACTIONS)
 
   // ---- conversazioni
   private val chats = listOf(
