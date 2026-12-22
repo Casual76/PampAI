@@ -130,9 +130,11 @@ class FluidSearchEngineTest {
     val (b, _) = chat("Cena", "cosa cucino stasera?", "Risotto allo zafferano.")
     val retry = repo.startTurn(a, Anchor.Edit(db.messages().get(answer)!!.parentId!!), "e in montagna?", AskMode.TEXT, emptyList(), tick())
     assertEquals(a, repo.search("montagna").single().conversationId)
-    assertTrue(repo.discardVersion(retry))
-    assertTrue(repo.search("montagna").isEmpty())
+    // Una domanda della persona non si scarta: resta anche nella ricerca, finche' non elimina la chat.
+    assertFalse(repo.discardVersion(retry))
+    assertEquals(a, repo.search("montagna").single().conversationId)
     repo.delete(a)
+    assertTrue(repo.search("montagna").isEmpty())
     assertTrue(repo.search("garda").isEmpty())
     assertEquals(b, repo.search("zafferano").single().conversationId)
     repo.deleteAll()

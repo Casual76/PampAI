@@ -700,20 +700,21 @@ class ConversationsRepository internal constructor(
   }
 
   /**
-   * Una versione nuova ("rigenera", "modifica e rinvia") fermata prima di dire qualcosa: se ne va
-   * (messaggi, passaggi, allegati e file) e si torna al ramo che si guardava. Una risposta che ha
-   * gia' del testo resta: e' una versione vera, anche se a meta'.
-   * @return true se eliminata o gia' assente; false se conservata con testo o prove di scrittura.
+   * La risposta nuova di «Rigenera» fermata prima di dire qualcosa: se ne va (con passaggi e letture) e si torna a quella di
+   * prima. **Mai una riga scritta dalla persona**: una domanda nuova o modificata resta nella chat con la sua risposta fermata.
+   * Una risposta che ha gia' del testo resta: e' una versione vera, anche se a meta'.
+   * @return true se eliminata o gia' assente; false se conservata, con una domanda, del testo o prove di scrittura.
    */
   suspend fun discardVersion(turn: Turn): Boolean {
     var removed: List<Long> = emptyList()
     val (discarded, files) = db.withTransaction {
       val all = messageDao.listByConversation(turn.conversationId)
       val answer = all.firstOrNull { it.id == turn.assistantId } ?: return@withTransaction true to emptyList<String>()
-      if (answer.text.isNotBlank() || answer.status == MessageStatus.DONE.name) return@withTransaction false to emptyList<String>()
-      val ids = MessageTree.subtree(all, turn.userId ?: turn.assistantId).toList()
-      // Reservation or persisted memory/personality cards (B2) are evidence even before any text was emitted.
+      if (turn.userId != null || answer.text.isNotBlank() || answer.status == MessageStatus.DONE.name) return@withTransaction false to emptyList<String>()
+      val ids = MessageTree.subtree(all, turn.assistantId).toList()
       val byId = all.associateBy { it.id }
+      if (ids.any { byId[it]?.role == MessageRole.USER.name }) return@withTransaction false to emptyList<String>()
+      // Reservation or persisted memory/personality cards (B2) are evidence even before any text was emitted.
       val hasEvidence = ids.any { id ->
         db.operations().forMessage(id).any { it.isWrite } || byId[id]?.hasPersistedNotices() == true
       }

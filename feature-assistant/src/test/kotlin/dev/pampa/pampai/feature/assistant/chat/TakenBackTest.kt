@@ -647,9 +647,7 @@ class TakenBackTest {
         f.vm.field = composer
       }
       suspend fun cancelled(s: Sim) {
-        s.turn?.let { t ->
-          if (!closeCancelledTurn(repo, t, s.item.request.anchor !is Anchor.Continue, null, 1, 2, emptyList(), emptyList())) runtime.questionSaved(s.item.token, saved = false)
-        }
+        s.turn?.let { t -> closeCancelledTurn(repo, t, null, 1, 2, emptyList(), emptyList()) }
         runtime.publish(s.item.token, AssistantState.Cancelled(s.item.request.question, null))
         runtime.detach(s.job); sims -= s
       }
@@ -710,8 +708,6 @@ class TakenBackTest {
             kept.filter { token in it.request.question }.forEach { _ -> add("bolla") }
             if (token in composer.text && epoch == f.vm.composerEpoch.value) add("campo")
             dying?.first?.vm?.field?.let { if (token in it.text && dyingEpoch == dying?.first?.vm?.composerEpoch?.value) add("campo-vecchio") }
-            // Versione scartata di una modifica fermata, in attesa della chiusura del posto.
-            running.filter { token in it.request.question && it.kept && room.none { m -> token in m } }.forEach { _ -> add("chiude") }
           }
           if (places.size != 1) return "domanda in ${places.size} posti $places ## $token dopo $op: ${log.takeLast(16)}"
         }

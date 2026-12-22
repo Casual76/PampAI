@@ -519,11 +519,11 @@ class AssistantRuntime @Inject constructor(
   }
 
   /**
-   * La domanda è in Room, anche se intanto è stata fermata: un errore si legge nella sua risposta, e non torna nel campo.
-   * Con [saved] falso non c'è più: la versione fermata prima della prima parola è stata buttata.
+   * La domanda è in Room, anche se intanto è stata fermata: un errore si legge nella sua risposta, e non torna nel campo. Da lì
+   * non se ne va più da sola, quindi non può essere anche una bolla.
    */
-  internal fun questionSaved(token: Long, saved: Boolean = true) {
-    synchronized(lock) { turns.open(token)?.kept = saved }
+  internal fun questionSaved(token: Long) {
+    synchronized(lock) { turns.open(token)?.kept = true }
   }
 
   /** Un errore fuori dal turno, prima che la domanda sia in Room. Falso se è già nella chat. */
