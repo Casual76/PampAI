@@ -397,7 +397,8 @@ private fun LinkedComposerField(
   val scheme = MaterialTheme.colorScheme
   // Come il campo di Compose che prende una stringa, ma con la parola in composizione a portata di mano.
   var edited by remember { mutableStateOf(TextFieldValue(value)) }
-  val shown = edited.copy(text = value)
+  // Svuotato da fuori, il campo non ha più una parola in composizione.
+  val shown = edited.copy(text = value).let { if (it.composition?.collapsed == true) it.copy(composition = null) else it }
   SideEffect { if (shown.selection != edited.selection || shown.composition != edited.composition) edited = shown }
   // L'ultimo testo detto a chi scrive, non quello disegnato: due tasti nello stesso fotogramma contano tutti e due.
   var told by remember(value) { mutableStateOf(value) }
