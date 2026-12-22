@@ -105,6 +105,7 @@ import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.MountedCatalog
 import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.core.assistant.tools.Surface
+import dev.pampa.pampai.core.assistant.tools.device.AppLauncher
 import dev.pampa.pampai.core.assistant.tools.web.canOfferLink
 import dev.pampa.pampai.core.assistant.tools.web.readSource
 import dev.pampa.pampai.core.assistant.tools.web.sourceOf
@@ -1525,7 +1526,7 @@ class AssistantEngine @Inject constructor(
     toolAttempt: LedgerAttempt,
     onContext: (PampaiToolContext) -> Unit,
   ): ExecutionResult? {
-    val match = QuickCommands.match(request.question, java.time.LocalTime.now()) ?: return null
+    val match = QuickCommands.match(request.question, java.time.LocalTime.now()) { AppLauncher.isCalled(context, it) } ?: return null
     val tool = match.tool?.let { name -> registry.find(name) ?: return null }
     // Dal telefono bloccato solo quello che non tocca dati personali: aprire un'app no.
     if (request.surface == Surface.SESSION && (request.locked || screen.current?.lockscreen == true) && match.kind == QuickCommands.Kind.OPEN_APP) return null

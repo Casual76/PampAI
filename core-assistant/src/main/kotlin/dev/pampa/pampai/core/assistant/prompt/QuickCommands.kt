@@ -22,6 +22,9 @@ import java.util.Locale
  * che chiede due cose, o un ragionamento, o che si puo' leggere in due modi) torna `null` e la
  * domanda prende la strada normale. Sbagliare qui vuol dire fare una cosa che l'utente non ha
  * chiesto; mancare un colpo costa solo un secondo in piu'.
+ *
+ * Dove c'e' testo libero (l'etichetta del timer, il nome dell'app) passano solo parole corte e semplici: il resto della
+ * frase potrebbe essere una seconda richiesta, che cosi' andrebbe persa.
  */
 object QuickCommands {
 
@@ -60,14 +63,19 @@ object QuickCommands {
   /** Parole che legano due richieste o chiedono un ragionamento: con queste decide il modello. */
   private val compound = Regex("\\b(poi|dopo|anche|inoltre|oppure|se|quando|perche|come mai|ma|pero|invece|mentre|finche|appena)\\b")
 
-  private val politePrefix = Regex("^(?:(?:ehi|ei|hey|ok|ciao)\\s+)?(?:aria\\s+)?(?:(?:per favore|per piacere|perfavore)\\s+)?(?:(?:puoi|potresti|riesci a|mi puoi|me lo|dai|vorrei|voglio)\\s+)?(?:mi\\s+)?")
+  private val politePrefix = Regex("^(?:(?:ehi|ei|hey|ok|ciao)\\s+)?(?:aria\\s+)?(?:(?:per favore|per piacere|per cortesia|perfavore)\\s+)?(?:(?:puoi|potresti|riesci a|mi puoi|me lo|dai|vorrei|voglio)\\s+)?(?:mi\\s+)?")
+  /** Una richiesta detta come domanda: "mi metti...?", "puoi...?". */
+  private val asksToDo = Regex("^(?:(?:ehi|ei|hey|ok|ciao)\\s+)?(?:aria\\s+)?(?:mi\\s+|me lo\\s+|puoi|potresti|riesci)")
   private val vocative = Regex("^(?:(?:ehi|ei|hey|ok|ciao)\\s+)?aria\\s*,\\s*", RegexOption.IGNORE_CASE)
-  private val politeSuffix = Regex("\\s+(?:per favore|per piacere|grazie|aria|subito|dai)$")
+  private val politeSuffix = Regex("\\s+(?:per favore|per piacere|per cortesia|perfavore|grazie(?:\\s+mille)?|aria|subito|dai)$")
 
   // La cortesia separata da una virgola e' cortesia, non una seconda richiesta: "accendi la
   // torcia, grazie" e' un comando solo. Ogni altra virgola resta un segnale per il modello.
-  private val courtesyTail = Regex("\\s*,\\s*(?:grazie(?:\\s+mille)?|per favore|per piacere|perfavore|dai|aria)$", RegexOption.IGNORE_CASE)
-  private val courtesyHead = Regex("^(?:per favore|per piacere|perfavore)\\s*,\\s*", RegexOption.IGNORE_CASE)
+  private val courtesyTail = Regex("\\s*,\\s*(?:grazie(?:\\s+mille)?|per favore|per piacere|per cortesia|perfavore|dai|aria)$", RegexOption.IGNORE_CASE)
+  private val courtesyHead = Regex("^(?:per favore|per piacere|per cortesia|perfavore)\\s*,\\s*", RegexOption.IGNORE_CASE)
+
+  // Segni dentro la frase che la dividono in due: con loro decide il modello. Restano "7.15", "1:30" e "H&M".
+  private val inner = Regex("[?!;()\"«»“”…–—\\n]|[.:+&/-](?=\\s)|(?<=\\s)[.:+&/-]")
 
   /**
    * Il verbo di una domanda cortese: "mi dici che ore sono", "sai dirmi che giorno e'". Vale solo
@@ -76,15 +84,33 @@ object QuickCommands {
    */
   private val askLead = Regex("^(?:sai dirmi|sapresti dirmi|sai dire|sapresti dire|dici|diresti|dimmi|dirmi|dire|sai|sapresti)\\s+")
 
-  // Le durate: "10 minuti", "un'ora e mezza", "1 ora e 30", "45 secondi", "1:30".
-  private const val UNIT = "(?:ore|ora|h|minuti|minuto|min|m|secondi|secondo|sec|s)"
-  private const val AMOUNT = "(?:\\d+(?:[.,]\\d+)?|un|una|un'|mezz'|mezza|mezzo)"
-  private const val DURATION = "(?:\\d{1,2}:\\d{2}(?::\\d{2})?|$AMOUNT\\s*$UNIT(?:\\s+e\\s+(?:mezz[oa]|\\d{1,2}(?:\\s*$UNIT)?|$AMOUNT\\s*$UNIT))*)"
+  // Le durate: "10 minuti", "un'ora e mezza", "1 ora e 30", "45 secondi", "1:30". Dopo la "e" solo un'unita' piu' piccola:
+  // "10 minuti e 5 minuti" sono due timer, "10 minuti e 30" non si sa.
+  private const val AMOUNT = "\\d+(?:[.,]\\d+)?\\s*"
+  private const val MINUTES = "(?:minuti|minuto|min|m)"
+  private const val SECONDS = "(?:\\s+e\\s+(?:$AMOUNT|un\\s+)(?:secondi|secondo|sec|s))?"
+  private const val DURATION = "(?:\\d{1,2}:\\d{2}(?::\\d{2})?" +
+    "|(?:$AMOUNT|un'|una?\\s+|mezz['\\s]|mezza\\s+)(?:ore|ora)(?:\\s+e\\s+\\d{1,2}|(?:\\s+e\\s+(?:mezz[oa]|(?:$AMOUNT|un\\s+)$MINUTES))?$SECONDS)" +
+    "|${AMOUNT}h(?:\\s+e\\s+$AMOUNT$MINUTES)?$SECONDS" +
+    "|(?:$AMOUNT|un\\s+)(?:minuti|minuto)(?:\\s+e\\s+mezzo|$SECONDS)" +
+    "|$AMOUNT(?:min|m)$SECONDS" +
+    "|(?:$AMOUNT|un\\s+)(?:secondi|secondo|sec|s))"
 
   private val timer = Regex(
-    "^(?:(?:impost\\w*|mett\\w*|avvi\\w*|fai partire|far partire|fammi partire|cre\\w*|parti con|sett\\w*|fammi)\\s+)?(?:un\\s+|il\\s+)?(?:timer|conto alla rovescia|countdown)\\s+(?:di\\s+|da\\s+|per\\s+)?($DURATION)(?:\\s+per\\s+(?:la\\s+|il\\s+|lo\\s+|le\\s+|i\\s+|gli\\s+|l')?([a-z][a-z' ]{1,28}))?$",
+    "^(?:(?:impost\\w*|mett\\w*|avvi\\w*|fai partire|far partire|fammi partire|cre\\w*|parti con|sett\\w*|fammi)\\s+)?(?:un\\s+|il\\s+)?(?:timer|conto alla rovescia|countdown)\\s+(?:di\\s+|da\\s+|per\\s+)?($DURATION)(?:\\s+per\\s+(.+))?$",
   )
   private val timerTail = Regex("^(?:(?:impost\\w*|mett\\w*|avvi\\w*|fai partire|cre\\w*)\\s+)?($DURATION)\\s+di\\s+timer$")
+
+  /** L'etichetta di un timer: una parola ("la pasta"), o due unite da una preposizione ("la pasta al forno"). */
+  private val label = Regex("^(?:la |il |lo |le |i |gli |un |una |l'|un')?([a-z]{2,20}(?: (?:di|del|dello|della|dei|degli|delle|al|allo|alla|ai|alle|in|nel|nella) [a-z]{2,20})?)$")
+
+  /** Verbi all'infinito, o con un pronome attaccato: "dirmi", "ricordamelo". Qualche nome ci casca: decide il modello. */
+  private val verbLike = Regex("(?:[aei]re|rre|[aei]r(?:lo|la|li|le|ne|mi|ti|ci|vi|si|gli)|mi|[mtc]el[oaie]|glie\\w+)$")
+
+  /** Parole che non sono un'etichetta: un pronome, un momento, o una cosa che si chiede ad Aria ("per la ricetta"). */
+  private val notALabel = ("chi cosa che quanto quanta quanti quante quale quali dove come ora adesso oggi domani domattina stasera stamattina stanotte " +
+    "subito nuovo ancora sempre favore cortesia piacere me te noi voi lui lei loro tutti tutto ricetta ricette storia meteo notizie musica canzone foto " +
+    "messaggio domanda risposta informazioni info").split(' ').toSet()
 
   private const val CLOCK = "(\\d{1,2}(?:[:.]\\d{2})?(?:\\s+e\\s+(?:mezza|mezzo|un quarto))?|mezzogiorno|mezzanotte)"
   private const val DAY = "(?:domani mattina|domattina|domani)"
@@ -121,7 +147,7 @@ object QuickCommands {
 
   private val dnd = Regex("^(attiv\\w*|accend\\w*|mett\\w*|disattiv\\w*|speg\\w*|togli\\w*)\\s+(?:il\\s+|la\\s+modalita\\s+)?non disturbare$")
 
-  private val openApp = Regex("^(?:apri|aprimi|aprire|apra|lancia|lanciami|lanciare|avvia|avviami|avviare)\\s+(?:l'app\\s+|l app\\s+|app\\s+|l'applicazione\\s+|la\\s+|il\\s+|lo\\s+|l')?([a-z0-9][a-z0-9 .'&+-]{1,28})$")
+  private val openApp = Regex("^(?:apri|aprimi|aprire|apra|lancia|lanciami|lanciare|avvia|avviami|avviare)\\s+(?:l'app\\s+|l app\\s+|app\\s+|l'applicazione\\s+|la\\s+|il\\s+|lo\\s+|l')?([a-z0-9][a-z0-9 .'-]{1,28})$")
 
   /** Parole che dicono "non un'app": una pagina, un link, un file, un contatto. */
   private val notAnApp = Regex("\\b(pagina|sito|link|file|documento|foto|immagine|chat|conversazione|messaggio|mail|email|notific\\w*|impostazion\\w*|impostazioni|porta|finestra|questo|questa|quello|quella|http|www|un|una|il mio|la mia|mappa di|ultima|ultimo|musica|timer|sveglia|canzone|brano|playlist|radio|torcia|volume)\\b")
@@ -141,21 +167,26 @@ object QuickCommands {
 
   private val calcPrefix = Regex("^(?:quanto fa|quanto e|calcola|calcolami|fammi il calcolo|risultato di)\\s+", RegexOption.IGNORE_CASE)
   private val calcBody = Regex("^[0-9+\\-*/x×÷^().,%\\s]+$")
+  private val twoSums = Regex("[,.]\\s|\\d\\s+(?!\\d{3}(?!\\d))\\d")
   private val strongOperator = Regex("[+*×÷^]|\\d\\s*x\\s*\\d")
 
   /**
    * La domanda e' un comando rapido? `null` = no, se ne occupa il modello. [now] serve alle
    * sveglie: "svegliami domani alle 11" detto alle 10 non si puo' fare con l'app Orologio (che
    * imposta la prossima occorrenza di quell'ora, cioe' oggi), quindi lo decide il modello.
+   * [isApp] dice se un'app installata si chiama proprio cosi': senza, un nome di piu' parole
+   * ("spotify jazz") va al modello.
    */
-  fun match(question: String, now: LocalTime = LocalTime.now()): Match? {
+  fun match(question: String, now: LocalTime = LocalTime.now(), isApp: (String) -> Boolean = { false }): Match? {
     // "Aria, ..." e' un vocativo, non una seconda richiesta: la virgola dopo il nome non conta.
     var raw = question.trim().trimEnd(*END).replace(vocative, "")
     repeat(2) { raw = raw.replace(courtesyTail, "").trimEnd(*END) }
     raw = raw.replace(courtesyHead, "")
     if (raw.isEmpty() || raw.length > MAX_CHARS || raw.contains('\n')) return null
     calc(raw)?.let { return it }
-    if (raw.contains(',') || raw.contains(';')) return null
+    if (raw.contains(',') || inner.containsMatchIn(raw)) return null
+    // Le lettere che la pulizia butterebbe via possono essere il resto della richiesta.
+    if (raw.any { it.isLetter() && Character.UnicodeScript.of(it.code) != Character.UnicodeScript.LATIN }) return null
     val text = clean(raw) ?: return null
     // Le domande chiuse prima delle parole che legano: sono frasi intere senza pezzi liberi, e in
     // "quando suona la sveglia" il "quando" e' la domanda, non un secondo pezzo.
@@ -165,7 +196,13 @@ object QuickCommands {
     timer.find(text)?.let { m ->
       val seconds = Durations.parseSeconds(m.groupValues[1])?.takeIf { it in 1..24 * 3600 } ?: return null
       val args = mutableMapOf("durata" to m.groupValues[1])
-      m.groupValues[2].trim().takeIf { it.isNotEmpty() }?.let { args["etichetta"] = it }
+      m.groupValues[2].trim().takeIf { it.isNotEmpty() }?.let { words ->
+        // "Timer di 10 minuti per la pasta?" chiede se bastano; "mi metti un timer...?" e' cortesia.
+        if (question.trim().endsWith('?') && !asksToDo.containsMatchIn(Text.normalize(question))) return null
+        val name = label.find(words)?.groupValues?.get(1) ?: return null
+        if (name.split(' ').any { it in notALabel || verbLike.containsMatchIn(it) }) return null
+        args["etichetta"] = name
+      }
       return Match(Kind.TIMER, "timer_crea", args).takeIf { seconds > 0 }
     }
     timerTail.find(text)?.let { m ->
@@ -234,10 +271,17 @@ object QuickCommands {
     openApp.find(text)?.let { m ->
       val name = m.groupValues[1].trim()
       if (notAnApp.containsMatchIn(name) || name.split(' ').size > 3) return null
+      if (' ' in name && !isApp(name)) return null
       return Match(Kind.OPEN_APP, "apri_app", mapOf("nome" to name))
     }
     return null
   }
+
+  /**
+   * Vero se la domanda e' tutta un comando rapido, senza altro testo. Per una domanda gia' eseguita: l'ora non conta piu', e
+   * un nome di piu' parole era quello di un'app, se no non si apriva.
+   */
+  fun isWhole(question: String): Boolean = match(question, LocalTime.MAX) { true } != null
 
   /** Le domande a frase chiusa: che ore sono, che giorno e', quanta batteria, quando suona la sveglia. */
   private fun closedQuestion(text: String): Match? {
@@ -280,6 +324,8 @@ object QuickCommands {
     val body = (if (prefixed != null) raw.substring(prefixed.range.last + 1) else raw).trim().trimEnd('=').trim()
     if (body.isEmpty() || !calcBody.matches(body) || body.none { it.isDigit() }) return null
     // Senza "quanto fa" serve un operatore che non si confonda con una data (12/05) o un numero (-3).
+    // "2+2, 3+3" e "2+2 5+5" sono due conti; "1 000 + 5" resta uno.
+    if (twoSums.containsMatchIn(body)) return null
     if (prefixed == null && !strongOperator.containsMatchIn(body)) return null
     if (prefixed != null && body.none { it in "+-*/x×÷^%" }) return null
     // Due passaggi: in "2x3x4" il secondo "x" condivide la cifra con il primo match.

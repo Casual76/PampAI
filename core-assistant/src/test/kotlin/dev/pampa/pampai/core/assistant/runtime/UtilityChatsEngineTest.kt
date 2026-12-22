@@ -65,6 +65,21 @@ class UtilityChatsEngineTest {
     assertTrue(h.conversations.observeConversations().first().isEmpty())
   }
 
+  /** Una richiesta mista va tutta al modello, prima di fare qualcosa: la domanda sulla ricetta non si perde e la chat resta. */
+  @Test fun mixedRequestGoesToTheModel() = runBlocking {
+    val h = HistoryHarness(context, database("utility-mista.db"), scope)
+    h.pampai = PampaiSettings(quickCommands = true)
+    val cid = h.conversations.createConversation("timer e ricetta", 1_000L)
+    val question = "Timer di 10 minuti per la pasta e dimmi la ricetta"
+    assertNotNull(h.ask(cid, question).answer)
+    h.settle()
+    assertTrue(with(h) { streamRequests.single().allText() }.contains(question))
+    assertTrue("nessun timer prima del modello", h.db.operations().writesOf(cid).isEmpty())
+    assertEquals(listOf("ok"), h.conversations.observeRuns(cid).first().map { it.outcome })
+    assertTrue(h.conversations.deleteAbandonedUtilityChats().isEmpty())
+    assertEquals(listOf(cid), h.conversations.observeConversations().first().map { it.id })
+  }
+
   @Test fun modelBatteryTurnIsKeptWithItsTitle() = runBlocking {
     val h = HistoryHarness(context, database("utility-model.db"), scope)
     h.pampai = PampaiSettings(quickCommands = true)

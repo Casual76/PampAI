@@ -166,6 +166,107 @@ class QuickCommandsTest {
     ).forEach { assertNull(it, QuickCommands.match(it)) }
   }
 
+  /** Seconda revisione del 22/12: in fondo a un comando può esserci un'altra richiesta. Tutta la frase va al modello. */
+  @Test
+  fun `una frase con due richieste non parte come comando`() {
+    listOf(
+      // L'etichetta del timer.
+      "Timer di 10 minuti per la pasta e dimmi la ricetta",
+      "timer di 10 minuti per la pasta dimmi la ricetta",
+      "timer di 10 minuti per la pasta. Dimmi la ricetta",
+      "timer di 10 minuti per la pasta: quanta acqua serve",
+      "timer di 10 minuti per la pasta! E la ricetta?",
+      "timer di 10 minuti per la pasta (dimmi se basta)",
+      "timer di 10 minuti per la pasta - ricetta veloce",
+      "timer di 10 minuti per la pasta + ricetta",
+      "timer di 10 minuti per la pasta o per il riso",
+      "timer di 10 minuti per la pasta ed il sugo",
+      "timer di 10 minuti per la pasta quanto sale",
+      "timer di 10 minuti per la pasta avvisami",
+      "timer di 10 minuti per la pasta con le vongole",
+      "timer di 10 minuti per la pasta stasera",
+      "timer di 10 minuti per la pasta di nuovo",
+      "timer di 10 minuti per la pasta?",
+      "timer di 10 minuti per la pasta 日本語で",
+      "metti un timer di 5 minuti per chiamare Luca",
+      "metti un timer di 5 minuti per ricordarmelo",
+      "metti un timer di 5 minuti per la ricetta",
+      "metti un timer di 5 minuti per cortesia dimmi il meteo",
+      "metti un timer di 5 minuti per il tè e uno di 10 per la torta",
+      "timer di 10 minuti per l'uovo chiama mamma",
+      // La durata.
+      "timer di 10 minuti e 5 minuti",
+      "timer di 10 minuti e 30",
+      "timer di 10 minuti e dimmi l'ora",
+      "timer di un'ora e mezza e metti la musica",
+      "timer di 1 ora e 30 e 5 secondi",
+      "10 minuti di timer e la ricetta",
+      // Il nome dell'app.
+      "apri whatsapp e spotify",
+      "apri whatsapp + spotify",
+      "apri spotify metti jazz",
+      "apri spotify jazz",
+      "apri youtube cerca gatti",
+      "apri whatsapp chiama mamma",
+      "apri maps. Portami a casa",
+      "apri google maps",
+      // I comandi senza testo libero.
+      "accendi la torcia e dimmi l'ora",
+      "accendi la torcia. Che ore sono",
+      "accendi la torcia (e lasciala accesa)",
+      "alza il volume e metti la musica",
+      "volume al 40% e poi pausa",
+      "svegliami alle 7 di mattina e dimmi il meteo",
+      "svegliami alle 7 di mattina: ho l'esame",
+      "metti in pausa la musica e chiudi l'app",
+      "attiva non disturbare fino alle 8",
+      "che ore sono? E che giorno è?",
+      "quanta batteria ho e quanto dura",
+      "quanto fa 12*7, 5*3",
+      "2+2 5+5",
+    ).forEach { assertNull(it, QuickCommands.match(it, LocalTime.of(22, 0))) }
+  }
+
+  @Test
+  fun `le etichette corte e le durate composte restano comandi`() {
+    fun label(question: String) = QuickCommands.match(question)?.args?.get("etichetta")
+    assertEquals("pasta", label("Timer di 10 minuti per la pasta"))
+    assertEquals("pasta al forno", label("metti un timer di 40 minuti per la pasta al forno"))
+    assertEquals("compito di matematica", label("timer di 1 ora per il compito di matematica, grazie"))
+    assertEquals("uova", label("mi metti un timer di 8 minuti per le uova?"))
+    assertEquals("uovo", label("timer di 6 minuti per l'uovo"))
+    assertEquals("pasta", label("timer di 10 minuti per la pasta grazie mille"))
+    fun seconds(question: String) = QuickCommands.match(question)?.args?.get("durata")?.let { dev.pampa.pampai.core.assistant.tools.device.Durations.parseSeconds(it) }
+    mapOf(
+      "timer di un'ora e mezza" to 5_400, "timer di un’ora e mezza per il pane" to 5_400, "timer di mezz'ora" to 1_800, "timer di mezz’ora" to 1_800,
+      "timer di 1 ora e 30" to 5_400, "timer di 1 ora e 30 per la torta" to 5_400, "timer di un'ora e 10 minuti" to 4_200,
+      "timer di 1 ora e 10 minuti e 5 secondi" to 4_205, "timer di 1 ora e 5 secondi" to 3_605, "timer di un minuto e mezzo" to 90,
+      "timer di 2 minuti e 30 secondi" to 150, "timer di 1:30" to 90, "timer di 90 sec" to 90, "timer 5 min, per cortesia" to 300,
+      "timer di 2 h e 15 minuti" to 8_100,
+    ).forEach { (question, expected) -> assertEquals(question, expected, seconds(question)) }
+  }
+
+  /** Un nome di più parole è un'app solo se un'app installata si chiama proprio così. */
+  @Test
+  fun `un nome lungo si apre solo se l'app esiste`() {
+    val installed = setOf("google maps", "prime video")
+    fun app(question: String) = QuickCommands.match(question) { it in installed }?.args?.get("nome")
+    assertEquals("google maps", app("Apri Google Maps"))
+    assertEquals("prime video", app("aprimi prime video, grazie"))
+    assertEquals("whatsapp", app("apri WhatsApp"))
+    listOf("apri google maps portami", "apri google", "apri spotify jazz").filter { it != "apri google" }.forEach { assertNull(it, app(it)) }
+    assertEquals("google", app("apri google"))
+  }
+
+  /** Per la pulizia delle chat: l'ora di adesso e le app installate non contano più. */
+  @Test
+  fun `una domanda gia' eseguita si riconosce intera`() {
+    listOf("svegliami domani alle 07:15", "apri google maps", "Timer di 10 minuti per la pasta!", "che ore sono?", "3x4")
+      .forEach { assertTrue(it, QuickCommands.isWhole(it)) }
+    listOf("Timer di 10 minuti per la pasta e dimmi la ricetta", "apri whatsapp e spotify aggiornato", "annulla", "")
+      .forEach { assertTrue(it, !QuickCommands.isWhole(it)) }
+  }
+
   @Test
   fun `i calcoli secchi si fanno da soli`() {
     assertEquals("12*7", QuickCommands.match("quanto fa 12*7?")?.args?.get("espressione"))

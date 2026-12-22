@@ -61,6 +61,13 @@ internal object Device {
 
 /** Per la UI (il chip `[[apri:...]]`): apre l'app chiamata cosi', con le stesse regole di `apri_app`. */
 object AppLauncher {
+  /** Vero se un'app installata si chiama proprio [name], non solo qualcosa di simile. */
+  internal fun isCalled(context: android.content.Context, name: String): Boolean {
+    val wanted = Text.normalize(name)
+    val pm = context.packageManager
+    return Device.KNOWN[wanted]?.let { Device.installed(pm, it) } == true || Device.launchableApps(pm).any { Text.normalize(it.first) == wanted }
+  }
+
   /** L'intent di avvio dell'app che somiglia di piu' a [name] (un nome o un pacchetto), o null. */
   fun intentFor(context: android.content.Context, name: String): Intent? {
     val pm = context.packageManager
