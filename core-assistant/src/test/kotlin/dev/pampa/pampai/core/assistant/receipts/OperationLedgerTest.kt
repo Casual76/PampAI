@@ -151,8 +151,8 @@ class OperationLedgerTest {
 
   /**
    * Dopo una risposta interrotta (seconda revisione del 22/12): la tabella delle ripetizioni, sul registro. Conta lo
-   * strumento, non gli argomenti: chiedono anche quelli diversi, che prima partivano da soli. Con «continua» non parte
-   * niente e non si chiede niente, neanche se l'esito di prima e' incerto.
+   * strumento, non gli argomenti: chiedono anche quelli diversi, che prima partivano da soli. Con «continua» la stessa
+   * azione non riparte e non si chiede, neanche se l'esito di prima e' incerto; una con altri argomenti si chiede.
    */
   @Test fun interruptedWritesAreCheckedByWish() = runBlocking {
     val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
@@ -185,7 +185,8 @@ class OperationLedgerTest {
       assertTrue("un'altra domanda non c'entra", next("mai-vista", RepeatWish.CONTINUE)); assertEquals(0, asked)
       val other = ToolCall("altro", "evento_crea", buildJsonObject { put("titolo", "Un altro") })
       assertFalse("argomenti diversi: si chiede", next("fatta", RepeatWish.UNCLEAR, call = other)); assertEquals(1, asked)
-      assertFalse("argomenti diversi e «continua»: non parte", next("fatta", RepeatWish.CONTINUE, call = other)); assertEquals(0, asked)
+      assertFalse("argomenti diversi e «continua»: si chiede", next("fatta", RepeatWish.CONTINUE, call = other)); assertEquals(1, asked)
+      assertTrue("e con un si' parte", next("fatta", RepeatWish.CONTINUE, yes = true, call = other)); assertEquals(1, asked)
       assertTrue("un altro strumento non c'entra", next("fatta", RepeatWish.UNCLEAR, call = ToolCall("volume", "volume", buildJsonObject { })))
       assertEquals(0, asked)
       val spelled = ToolCall("scritto", "evento_crea", buildJsonObject { put("titolo", " PROVA "); put("note", "") })

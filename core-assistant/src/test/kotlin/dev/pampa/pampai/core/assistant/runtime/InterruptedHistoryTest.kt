@@ -255,19 +255,22 @@ class InterruptedHistoryTest {
     assertEquals(2, other.runs.get())
   }
 
-  /** «Continua» non fa partire lo stesso strumento, neanche con altri argomenti: Aria dice che non e' partito, e poi si chiede. */
-  @Test fun continueNeverStartsTheSameToolAgain() = runBlocking {
-    val light = FakeLight()
-    val (h, cid) = storyStopped("continua-altro.db", light)
-    h.asksForLight("""{"stanza":"camera da letto"}""")
+  /** Tre promemoria, fermata dopo il primo. «Continua» non rifa' il primo, e gli altri due partono con un foglio per ognuno. */
+  @Test fun continueFinishesTheOtherActions() = runBlocking {
+    val reminder = FakeAction("promemoria_crea", ToolOutcome.COMPLETED)
+    val (h, cid) = stoppedAfter("tre-promemoria.db", reminder, Triple("promemoria_crea", ToolOutcome.COMPLETED.name, """{"titolo":"latte"}"""))
+    val sheets = java.util.concurrent.CopyOnWriteArrayList<String>()
+    val answering = scope.launch { h.confirmations.current.filterNotNull().collect { sheets += it.detail!!; h.confirmations.resolve(it.id, true) } }
+    h.asksFor(reminder, """{"titolo":" Latte "}""", """{"titolo":"pane"}""", """{"titolo":"uova"}""")
     assertNotNull(h.ask(cid, "Continua").answer)
-    assertEquals(1, light.runs.get())
-    assertTrue(h.told(), h.told().contains("non partita") && !h.told().contains("gia' fatta"))
-    // La persona la vuole davvero: un tocco.
-    h.asksForLight("""{"stanza":"camera da letto"}""")
-    val (_, detail) = h.askAndAnswer(cid, "Sì, accendi anche quella", yes = true)
-    assertTrue(detail, detail!!.contains("(CAMERA-FINTA)") && detail.contains("(camera da letto)"))
-    assertEquals(2, light.runs.get())
+    answering.cancel()
+    assertEquals(listOf("""{"titolo":"pane"}""", """{"titolo":"uova"}"""), reminder.calls.toList())
+    assertEquals(2, sheets.size)
+    listOf("pane", "uova").forEachIndexed { n, item ->
+      assertTrue(sheets[n], sheets[n].contains("un promemoria (latte), già fatto") && sheets[n].endsWith("Adesso partirebbe:\n• un promemoria ($item)"))
+    }
+    val told = h.streamRequests.last().messages.filterIsInstance<Message.ToolResult>().map { it.content }
+    assertTrue("$told", told.first().startsWith("[esito: fatto]") && told.first().contains("gia' fatta"))
   }
 
   /** Fermata mentre l'azione era a meta': non si sa com'e' finita. «Continua» non la rifa' e lo dice; poi si chiede. */
@@ -342,7 +345,7 @@ class InterruptedHistoryTest {
     val cases = listOf(
       "Mi fai un altro esempio?" to "10 minuti", "Continua, mi sono perso" to "600 secondi", "Continua per altri 10 minuti" to "10 minuti",
       "Accendilo di nuovo" to "10 minuti", "Metti un altro timer di 5 minuti" to "5 minuti", "Ancora" to "10 min",
-      "Non capisco, me lo rispieghi?" to "10 minuti", "Rifallo più semplice" to "10 minuti", "Grazie" to "0:10:00",
+      "Riprova" to "10 minuti", "Continua" to "600 secondi", "Non capisco, me lo rispieghi?" to "10 minuti", "Rifallo più semplice" to "10 minuti", "Grazie" to "0:10:00",
     )
     cases.forEachIndexed { n, (question, duration) ->
       val timer = FakeAction("timer_crea")

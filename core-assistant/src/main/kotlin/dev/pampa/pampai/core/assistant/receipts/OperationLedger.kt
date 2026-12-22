@@ -116,9 +116,9 @@ class LedgerAttempt internal constructor(
 
   /**
    * Dopo una risposta interrotta: se li' lo stesso strumento era gia' partito, con qualunque argomento («10 minuti» e «600
-   * secondi» non si confrontano), decide la persona con [confirm]. Due sole eccezioni ([RepeatWish]): chi chiede solo di
-   * continuare riceve la ricevuta e non riparte niente; chi chiede di rifare lo ottiene subito, una volta, se di azioni ce
-   * n'era una sola. Una scrittura respinta (`ERROR`) non conta: non era partita.
+   * secondi» non si confrontano), decide la persona con [confirm]. Due sole eccezioni ([RepeatWish]): a chi chiede solo di
+   * continuare la stessa azione, con gli stessi argomenti, non riparte e torna la ricevuta; chi chiede di rifare lo ottiene
+   * subito, una volta, se di azioni ce n'era una sola. Una scrittura respinta (`ERROR`) non conta: non era partita.
    */
   private suspend fun checkInterrupted(call: ToolCall, key: String, confirm: suspend (RepeatDoubt) -> Boolean) {
     val before = interrupted ?: return
@@ -130,10 +130,8 @@ class LedgerAttempt internal constructor(
         .map { if (it.outcome == ToolOutcome.UNCERTAIN) readBack(it) else it }.filter { it.outcome != ToolOutcome.ERROR }
       val last = same.lastOrNull() ?: return
       if (answers[key] == false) throw PreviousOperationRequiresDecision(last, notStarted(DECLINED))
-      if (before.wish == RepeatWish.CONTINUE) {
-        val equal = same.lastOrNull { sameArguments(it.argumentsJson, call.arguments) }
-        throw PreviousOperationRequiresDecision(equal ?: last, equal?.let(::receiptOf) ?: notStarted(ONLY_GOING_ON))
-      }
+      if (before.wish == RepeatWish.CONTINUE) same.lastOrNull { sameArguments(it.argumentsJson, call.arguments) }
+        ?.let { throw PreviousOperationRequiresDecision(it, receiptOf(it)) }
       val again = before.wish == RepeatWish.AGAIN && all.size == 1 && !redone
       if (again) redone = true
       val granted = again || confirm(RepeatDoubt(call, same))
@@ -164,8 +162,6 @@ class LedgerAttempt internal constructor(
   private companion object {
     const val DECLINED = "prima che la risposta si fermasse lo stesso strumento era gia' partito, e l'utente non ha confermato quest'altra. " +
       "Non riproporla in questa risposta."
-    const val ONLY_GOING_ON = "l'utente ha chiesto solo di continuare, e prima che la risposta si fermasse lo stesso strumento era gia' partito. " +
-      "Se era la stessa azione vale quella; se e' un'altra, di' all'utente che questa non e' partita e chiedi se la vuole."
     const val ANOTHER = "per questa domanda un'azione era gia' partita, e da sola non ne parte un'altra. Dillo all'utente: serve un suo nuovo comando esplicito."
   }
 }

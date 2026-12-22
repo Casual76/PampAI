@@ -72,7 +72,7 @@ internal class RepeatGuard(private val attempt: LedgerAttempt, private val canAs
     private val OWN_SHEET = setOf("ricorda", "apri_url")
 
     private const val CANNOT_ASK = "prima che la risposta si fermasse lo stesso strumento era gia' partito, e da qui l'utente non puo' confermare " +
-      "sullo schermo. Digli che questa non e' partita: se la vuole, basta che la chieda di nuovo."
+      "sullo schermo. Digli che questa non e' partita: se la vuole, basta che la chieda di nuovo nella chat di PampAI."
 
     // Un catalogo cambia di rado: l'involucro si rifa' solo allora.
     private val plain = Collections.synchronizedMap(WeakHashMap<ToolRegistry<PampaiToolContext>, ToolRegistry<PampaiToolContext>>())
