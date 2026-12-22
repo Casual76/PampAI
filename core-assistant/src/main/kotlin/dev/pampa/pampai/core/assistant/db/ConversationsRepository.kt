@@ -1182,24 +1182,29 @@ class ConversationsRepository internal constructor(
   /**
    * Le domande interrotte subito sopra [turn], come linee del registro: si risale il cammino finche' le risposte sono
    * interrotte o la domanda chiedeva solo di continuare ([goesOn]). Con [replacing], anche la domanda che una «Modifica»
-   * sostituisce, se la sua risposta era interrotta. Vuoto se non si era interrotto niente.
+   * sostituisce, se la sua risposta era interrotta. Se la domanda di adesso chiede solo di continuare si riprende l'ultima
+   * cosa interrotta, anche con altre domande in mezzo. Vuoto se non si era interrotto niente.
    */
   suspend fun interruptedBefore(turn: Turn, replacing: Long? = null, goesOn: (String) -> Boolean): Set<String> {
     val lineages = LinkedHashSet<String>()
     var interrupted = false
-    if (replacing != null && messageDao.listByConversation(turn.conversationId).any { it.parentId == replacing && it.status in InterruptedTurns.STATUSES }) {
+    val resuming = messageDao.get(turn.questionId)?.let { goesOn(it.text) } == true
+    // Di solito la prima risposta e' conclusa e ci si ferma li': bastano due righe. La chat intera solo se serve risalire.
+    val all = if (resuming || replacing != null) messageDao.listByConversation(turn.conversationId).associateBy { it.id } else emptyMap()
+    if (replacing != null && all.values.any { it.parentId == replacing && it.status in InterruptedTurns.STATUSES }) {
       interrupted = true
       lineages += replacing.toString()
     }
-    // Riga per riga: di solito la prima risposta e' conclusa, e ci si ferma li'.
-    var answer = turn.historyLeafId?.let { messageDao.get(it) }
+    suspend fun find(id: Long?): MessageEntity? = id?.let { all[it] ?: messageDao.get(it) }
+    var answer = find(turn.historyLeafId)
     while (answer != null && answer.role == MessageRole.ASSISTANT.name) {
-      val question = answer.parentId?.let { messageDao.get(it) } ?: break
+      val question = find(answer.parentId) ?: break
       val cut = answer.status in InterruptedTurns.STATUSES
-      if (!cut && !goesOn(question.text)) break
-      interrupted = interrupted || cut
-      lineages += question.id.toString()
-      answer = question.parentId?.let { messageDao.get(it) }
+      if (cut || goesOn(question.text)) {
+        interrupted = interrupted || cut
+        lineages += question.id.toString()
+      } else if (!resuming || interrupted) break
+      answer = find(question.parentId)
     }
     return if (interrupted) lineages else emptySet()
   }

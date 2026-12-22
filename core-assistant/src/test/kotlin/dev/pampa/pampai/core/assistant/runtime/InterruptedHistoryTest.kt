@@ -273,6 +273,38 @@ class InterruptedHistoryTest {
     assertTrue("$told", told.first().startsWith("[esito: fatto]") && told.first().contains("gia' fatta"))
   }
 
+  /** Dopo lo stop altre domande, e poi «continua»: riprende la cosa interrotta, e l'azione gia' partita non si rifa'. */
+  @Test fun questionsInBetweenDoNotLoseTheReceipt() = runBlocking {
+    val timer = FakeAction("timer_crea")
+    val (h, cid) = stoppedAfter("in-mezzo.db", timer, ten)
+    listOf("Che cos'e' il triathlon?", "E il duathlon?").forEach { assertNotNull(h.ask(cid, it).answer) }
+    h.asksFor(timer, """{"durata":"10 minuti"}""")
+    assertNotNull(h.ask(cid, "Continua").answer)
+    assertEquals(0, timer.calls.size)
+    assertTrue(h.told(), h.told().contains("gia' inviata"))
+    // Con altri argomenti decide la persona, anche al secondo «continua».
+    h.asksFor(timer, """{"durata":"5 minuti"}""")
+    h.askAndAnswer(cid, "Vai avanti", yes = true)
+    assertEquals(1, timer.calls.size)
+    // Una richiesta nuova dopo una risposta finita non si ferma.
+    assertNotNull(h.ask(cid, "Grazie, e il pentathlon?").answer)
+    h.asksFor(timer, """{"durata":"10 minuti"}""")
+    assertNotNull(h.ask(cid, "Metti un timer di 10 minuti").answer)
+    assertEquals(2, timer.calls.size)
+  }
+
+  /** Senza niente di interrotto «continua» non ferma nessuna azione. */
+  @Test fun continueWithoutAStopIsFree() = runBlocking {
+    val timer = FakeAction("timer_crea")
+    val h = HistoryHarness(context, database("senza-stop.db"), scope, holder = holderOf(timer))
+    val cid = h.newChat()
+    repeat(2) {
+      h.asksFor(timer, """{"durata":"10 minuti"}""")
+      assertNotNull(h.ask(cid, if (it == 0) "Metti un timer di 10 minuti" else "Continua").answer)
+    }
+    assertEquals(2, timer.calls.size)
+  }
+
   /** Fermata mentre l'azione era a meta': non si sa com'e' finita. «Continua» non la rifa' e lo dice; poi si chiede. */
   @Test fun unknownOutcomeIsNotRepeatedByItself() = runBlocking {
     val stuck = object : AiTool<PampaiToolContext> by FakeLight() {
