@@ -80,6 +80,7 @@ internal class AnswerActions(
   val onRegenerate: (Message) -> Unit = {},
   val onRegenerateWith: (Message, ProviderId) -> Unit = { _, _ -> },
   val onCopy: (Message) -> Unit = {},
+  /** «Tutta la chat», dopo la domanda di «Condividi» ([ShareChoiceSheet]). */
   val onShare: (Message) -> Unit = {},
   val onVersion: (Long) -> Unit = {},
   val onDetails: (FluidFailureReport) -> Unit = {},
@@ -325,6 +326,8 @@ internal fun answerAccessibilityActions(
   actions: AnswerActions,
   openRegenerate: () -> Unit,
   retry: Boolean = false,
+  /** «Condividi» apre la domanda, come il tasto. */
+  askShare: () -> Unit = {},
 ): List<CustomAccessibilityAction> = buildList {
   if (hasText) {
     add(CustomAccessibilityAction(COPY_LABEL) { actions.onCopy(message); true })
@@ -333,7 +336,7 @@ internal fun answerAccessibilityActions(
     readAction(message, actions).let { (label, run) -> add(CustomAccessibilityAction(label) { run(); true }) }
   }
   if (regenerable && !actions.locked) add(CustomAccessibilityAction(if (retry) RETRY_LABEL else REGENERATE_LABEL) { openRegenerate(); true })
-  if (actions.canShare) add(CustomAccessibilityAction(SHARE_LABEL) { actions.onShare(message); true })
+  if (actions.canShare) add(CustomAccessibilityAction(SHARE_LABEL) { askShare(); true })
   // F12.pampai.6b2-bis (§ 1.4) · «Nuova chat da qui», alle stesse condizioni della voce del menu ([canBranch]).
   if (hasText && canBranch(message, actions) && !actions.copying) add(CustomAccessibilityAction(NEW_CHAT_LABEL) { actions.onNewChatFromHere(message); true })
 }
@@ -360,11 +363,12 @@ internal fun AnswerActionRow(
   open: Boolean,
   onDetails: () -> Unit,
   actions: AnswerActions,
+  askShare: () -> Unit,
 ) {
   if (!open && message.version == null) return
   FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(0.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
     message.version?.let { version -> VersionSwitcher(version, enabled = !actions.versionsLocked, onSelect = actions.onVersion) }
-    if (open) AnswerButtons(message, run, text, failed, retry, answering, onDetails, actions)
+    if (open) AnswerButtons(message, run, text, failed, retry, answering, onDetails, actions, askShare)
   }
 }
 
@@ -379,6 +383,7 @@ private fun AnswerButtons(
   answering: ProviderId?,
   onDetails: () -> Unit,
   actions: AnswerActions,
+  askShare: () -> Unit,
 ) {
   FlowRow(Modifier.testTag(ANSWER_ACTIONS_TAG), horizontalArrangement = Arrangement.spacedBy(0.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
     val local = run?.outcome == LOCAL_OUTCOME || run?.outcome == STOPPED_OUTCOME
@@ -398,7 +403,7 @@ private fun AnswerButtons(
       retry -> RetryAction(message, answering, actions)
       !local -> RegenerateMenuButton({ regenerateMenu(message, answering, actions, research = run?.outcome == RESEARCH_OUTCOME) }, enabled = !actions.locked)
     }
-    if (actions.canShare) AnswerAction(FluidIcons.Share, SHARE_LABEL, { actions.onShare(message) }, modifier = Modifier.testTag(SHARE_TAG), enabled = !actions.sharing)
+    if (actions.canShare) AnswerAction(FluidIcons.Share, SHARE_LABEL, askShare, modifier = Modifier.testTag(SHARE_TAG), enabled = !actions.sharing)
     if (!retry && hasText) MoreActionsButton { answerMenu(message, actions) }
     if (failed) {
       Spacer(Modifier.width(4.dp))
@@ -476,8 +481,8 @@ internal const val COPY_PLAIN_LABEL = "Copia come testo semplice"
 internal const val REGENERATE_LABEL = "Rigenera: apre le varianti"
 /** «Riprova» su una risposta fallita, fermata o vuota (la pillola, il suo menu e l'azione di TalkBack). */
 internal const val RETRY_LABEL = "Riprova"
-/** F12.pampai.6b2 (§ 1.2, D-1) · «Condividi» manda la chat intera: il nome per TalkBack lo dice. */
-internal const val SHARE_LABEL = "Condividi la chat come file"
+/** «Condividi» chiede ogni volta: questa risposta o tutta la chat ([ShareChoiceSheet]). */
+internal const val SHARE_LABEL = "Condividi"
 internal const val MORE_LABEL = "Altre azioni"
 /** F12.pampai.6b2-bis (§ 1.3, § 6) · La voce del menu e l'azione di TalkBack. */
 internal const val NEW_CHAT_LABEL = "Nuova chat da qui"

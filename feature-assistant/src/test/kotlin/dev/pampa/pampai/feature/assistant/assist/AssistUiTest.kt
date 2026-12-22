@@ -18,6 +18,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistoryEntry
@@ -71,7 +72,7 @@ class AssistUiTest {
         )
       }
     }
-    rule.onNodeWithTag("assist-app-block-$pkg").performClick()
+    rule.onNodeWithTag("assist-app-deny-$pkg").performClick()
     rule.onNodeWithText(detail).assertExists()
     assertFalse(blocked)
     rule.onNodeWithText("Togli permesso").performClick()
@@ -195,6 +196,7 @@ class AssistUiTest {
   }
 
   @Test
+  @Config(qualifiers = "w400dp-h2400dp-xhdpi")
   fun assistAppsTogglesPassThroughHostAndMemory() {
     val consents = InMemoryAiAssistConsentStore()
     val host = AiAssistHost(
@@ -267,28 +269,29 @@ class AssistUiTest {
         }
       }
 
-      // 1. Puo' chiedere -> Allowed
-      rule.onNodeWithTag("assist-app-ask-$mailPkg").performClick()
+      // 1. «Consenti» -> Allowed
+      rule.onNodeWithTag("assist-app-allow-$mailPkg").performClick()
       rule.waitForIdle()
       assertEquals(AiAssistConsentState.Allowed, host.consents.appConsent(mailPkg))
 
       // 2. Puo' mandare la pagina -> Allowed
-      rule.onNodeWithTag("assist-app-page-$mailPkg").performClick()
+      rule.onNodeWithTag("assist-app-list").performScrollToNode(hasTestTag("assist-app-page-allow-$mailPkg"))
+      rule.onNodeWithTag("assist-app-page-allow-$mailPkg").performClick()
       rule.waitForIdle()
       assertEquals(AiAssistConsentState.Allowed, host.consents.pageConsent(mailPkg))
 
       // 3. Puo' mandare i file -> Allowed
-      rule.onNodeWithTag("assist-app-file-$mailPkg").performClick()
+      rule.onNodeWithTag("assist-app-file-allow-$mailPkg").performScrollTo().performClick()
       rule.waitForIdle()
       assertEquals(AiAssistConsentState.Allowed, host.consents.fileConsent(mailPkg))
 
       // 4. Puo' proporre ricordi (D9 distinto) -> spento (blocked = true)
-      rule.onNodeWithTag("assist-app-memory-$mailPkg").performClick()
+      rule.onNodeWithTag("assist-app-memory-$mailPkg").performScrollTo().performClick()
       rule.waitForIdle()
       assertTrue(mailPkg in book.blockedApps.value)
 
-      // 5. Blocca app -> Denied
-      rule.onNodeWithTag("assist-app-block-$mailPkg").performClick()
+      // 5. «Nega» -> Denied
+      rule.onNodeWithTag("assist-app-deny-$mailPkg").performScrollTo().performClick()
       rule.waitForIdle()
       assertEquals(AiAssistConsentState.Denied, host.consents.appConsent(mailPkg))
 

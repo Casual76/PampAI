@@ -160,6 +160,13 @@ class PagesSmallFixesTest {
     assertEquals(listOf(AiKeyBilling.Billing), answers.filter { billingEmphasis(it) == FluidAlertAction.Emphasis.Preferred })
   }
 
+  /** Sotto «Azioni di Aria»: che i promemoria funzionano sempre, e che un'altra app non fa niente senza un sì. */
+  @Test fun actionsTextTalksAboutOtherApps() {
+    val text = dev.pampa.pampai.feature.assistant.settings.AriaAiStrings.actionsDetail
+    assertTrue(text, "I promemoria di PampAI funzionano sempre" in text)
+    assertTrue(text, "Un'azione chiesta da un'altra app parte solo se la confermi." in text)
+  }
+
   @Test fun answerHasNoRawMarks() {
     fromApps(mutableListOf())
     listOf("**", "|---", "`").forEach { assertEquals("segno grezzo «$it»", 0, count(it)) }

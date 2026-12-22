@@ -97,7 +97,10 @@ class ChatShareTest {
     // Da sotto la risposta fallita (la sua riga c'e' sempre), due tocchi di fila: un selettore solo, una cartella sola.
     val shares = rule.onAllNodesWithTag(SHARE_TAG, useUnmergedTree = true)
     shares[0].performClick()
-    shares[0].performClick()
+    rule.waitForIdle()
+    val whole = rule.onNodeWithText(AnswerShare.CHAT)
+    whole.performClick()
+    runCatching { whole.performClick() }
     rule.waitUntil(10_000) { shadowOf(rule.activity).peekNextStartedActivity() != null }
     rule.waitForIdle()
     val chooser = shadowOf(rule.activity).nextStartedActivity
@@ -144,19 +147,25 @@ class ChatShareTest {
     }
     rule.waitForIdle()
     val shares = rule.onAllNodesWithTag(SHARE_TAG, useUnmergedTree = true)
-    shares[0].performClick()
+    fun shareChat() {
+      shares[0].performClick()
+      rule.waitForIdle()
+      rule.onNodeWithText(AnswerShare.CHAT).performClick()
+      rule.waitForIdle()
+    }
+    shareChat()
     idleUntil { !f.vm.sharing.value && shadowOf(rule.activity).peekNextStartedActivity() != null }
     assertNotNull("il primo selettore", shadowOf(rule.activity).nextStartedActivity)
 
     clock += SHARE_GUARD_MILLIS - 1
-    shares[0].performClick()
+    shareChat()
     idleUntil { !f.vm.sharing.value }
     rule.waitForIdle()
     assertNull("nessun secondo selettore", shadowOf(rule.activity).nextStartedActivity)
     assertEquals("una cartella sola", 1, chatFolders().size)
 
     clock += 1
-    shares[0].performClick()
+    shareChat()
     rule.waitUntil(10_000) { shadowOf(rule.activity).peekNextStartedActivity() != null }
     assertEquals("poi si condivide di nuovo", 2, chatFolders().size)
   }
@@ -237,6 +246,8 @@ class ChatShareTest {
     rule.onNodeWithText("Rigenerala", substring = true, useUnmergedTree = true).performClick()
     rule.waitForIdle()
     rule.onAllNodesWithTag(SHARE_TAG, useUnmergedTree = true)[0].performClick()
+    rule.waitForIdle()
+    rule.onNodeWithText(AnswerShare.CHAT).performClick()
     rule.waitUntil(10_000) { shadowOf(rule.activity).peekNextStartedActivity() != null }
     val chooser = shadowOf(rule.activity).nextStartedActivity
     @Suppress("DEPRECATION") val send = chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!

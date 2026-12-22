@@ -50,7 +50,7 @@ class PersonalityLeaveTest {
 
   private fun show() {
     runBlocking { store.ensureLoaded() }
-    vm = PersonalityViewModel(ApplicationProvider.getApplicationContext<Context>(), store)
+    vm = PersonalityViewModel(ApplicationProvider.getApplicationContext<Context>(), store, PersonalityWrites())
     rule.setContent {
       PampaiTheme(EngineSettings()) {
         SessionModalRoot(1L) {

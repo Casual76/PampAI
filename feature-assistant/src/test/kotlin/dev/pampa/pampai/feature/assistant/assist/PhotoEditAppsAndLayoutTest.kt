@@ -33,6 +33,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Density
@@ -344,14 +345,14 @@ class PhotoEditAppsAndLayoutTest {
       compose.onNodeWithText("Fino a 15 modifiche in 24 ore").assertExists()
 
       // 5. Avviso revoca durante una modifica viva: «La modifica si ferma...»; Annulla non revoca, Togli permesso sì.
-      compose.onNodeWithTag("assist-app-image-edit-chip-$keyboardPkg-deny").performClick()
+      compose.onNodeWithTag("assist-app-image-edit-deny-$keyboardPkg").performScrollTo().performClick()
       compose.waitForIdle()
       compose.onNodeWithText(NotificheFoto.AVVISO_REVOCA).assertIsDisplayed()
       compose.onNodeWithText("Annulla").performClick()
       compose.waitForIdle()
       assertEquals(AiAssistConsentState.Allowed, host.consents.needConsent(keyboardPkg, AiAssistError.NeedsImageEdit))
 
-      compose.onNodeWithTag("assist-app-image-edit-chip-$keyboardPkg-deny").performClick()
+      compose.onNodeWithTag("assist-app-image-edit-deny-$keyboardPkg").performScrollTo().performClick()
       compose.waitForIdle()
       compose.onNodeWithText("Togli permesso").performClick()
       waitMain { host.consents.needConsent(keyboardPkg, AiAssistError.NeedsImageEdit) == AiAssistConsentState.Denied }
@@ -363,7 +364,7 @@ class PhotoEditAppsAndLayoutTest {
       // 5b. Rilievo 6: ritoccare il chip «Nega» gia' attivo non deve rilanciare photoWarning ne' la revoca.
       val warningsBefore = photoWarningCalls
       val changesBefore = changeImageEditCalls
-      compose.onNodeWithTag("assist-app-image-edit-chip-$keyboardPkg-deny").performClick()
+      compose.onNodeWithTag("assist-app-image-edit-deny-$keyboardPkg").performScrollTo().performClick()
       compose.waitForIdle()
       shadowOf(Looper.getMainLooper()).idle()
       assertEquals("ritoccare il chip gia' attivo non deve chiamare photoWarning", warningsBefore, photoWarningCalls)
@@ -372,13 +373,13 @@ class PhotoEditAppsAndLayoutTest {
       // 5c. Errori di salvataggio/pulizia consenso e `setPerDay` esposti in UI su `actionError` senza crash.
       livePhotoEdit = false
       nextConsentFailure = ConsentNotSavedException(AiAssistChoiceOutcome.NotReady)
-      compose.onNodeWithTag("assist-app-image-edit-chip-$keyboardPkg-ask").performClick()
+      compose.onNodeWithTag("assist-app-image-edit-ask-$keyboardPkg").performScrollTo().performClick()
       waitMain { vm.actionError.value != null }
       compose.onNodeWithTag(ASSIST_APPS_ERROR_TAG).assertIsDisplayed()
       vm.clearActionError()
 
       nextConsentFailure = ConsentCleanupException(IllegalStateException("cleanup-failed"))
-      compose.onNodeWithTag("assist-app-image-edit-chip-$keyboardPkg-ask").performClick()
+      compose.onNodeWithTag("assist-app-image-edit-ask-$keyboardPkg").performScrollTo().performClick()
       waitMain { vm.actionError.value != null }
       compose.onNodeWithTag(ASSIST_APPS_ERROR_TAG).assertIsDisplayed()
       vm.clearActionError()

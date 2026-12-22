@@ -10,15 +10,10 @@ import dev.pampa.pampai.core.assistant.personality.PersonalityStore
 import dev.pampa.pampai.core.assistant.personality.PersonalityWriteResult
 import java.io.File
 import javax.inject.Inject
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -31,6 +26,7 @@ import kotlinx.coroutines.withContext
 class PersonalityViewModel @Inject constructor(
   @ApplicationContext private val context: Context,
   private val store: PersonalityStore,
+  private val writes: PersonalityWrites,
 ) : ViewModel() {
 
   /** Per le prove: un'ora fissa. */
@@ -38,19 +34,13 @@ class PersonalityViewModel @Inject constructor(
 
   val state: StateFlow<PersonalitySnapshot> = store.state
 
-  private val feedback = MutableSharedFlow<String>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-
   /** Le frasi di esito («Salvata», «Troppo lunga»…), una alla volta. */
-  val messages: SharedFlow<String> = feedback.asSharedFlow()
+  val messages: SharedFlow<String> get() = writes.messages
 
-  /** Quello che la persona ha chiesto si scrive fino in fondo anche se intanto esce: [viewModelScope] finisce con la pagina. */
-  private val writes = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+  /** Il testo che si sta scrivendo in cassaforte, o null. Non sta nella pagina: dopo un'app ricreata non resta acceso. */
+  val saving: StateFlow<String?> get() = writes.saving
 
-  /** Il testo che si sta scrivendo in cassaforte, o null. Vive qui e non nella pagina: dopo un'app ricreata non resta acceso. */
-  val saving: StateFlow<String?> get() = savingText
-  private val savingText = MutableStateFlow<String?>(null)
-
-  /** L'ultimo ritorno riuscito a un testo di prima; ogni volta un oggetto nuovo. */
+  /** L'ultimo ritorno riuscito a un testo di prima, col suo numero. */
   val restored: StateFlow<PersonalityRestored?> get() = lastRestored
   private val lastRestored = MutableStateFlow<PersonalityRestored?>(null)
 
@@ -59,32 +49,27 @@ class PersonalityViewModel @Inject constructor(
   }
 
   /** «Salva»: il testo scritto, nelle tre sezioni. */
-  fun save(text: String) = writes.launch {
-    savingText.value = text
-    try {
-      report(store.applyUserEdit(text, clock()), saved = PersonalityTexts.SAVED)
-    } finally {
-      // Un secondo «Salva» puo' aver gia' preso il posto: si spegne solo il proprio.
-      savingText.compareAndSet(text, null)
-    }
+  fun save(text: String) = writes.scope.launch {
+    writes.saving(text) { report(store.applyUserEdit(text, clock()), saved = PersonalityTexts.SAVED) }
   }
 
   /** «Torna all'originale», dopo la conferma. */
-  fun restoreDefault() = writes.launch {
+  fun restoreDefault() = writes.scope.launch {
     reportRestored(store.restoreDefault(clock()), saved = PersonalityTexts.RESTORED_DEFAULT)
   }
 
   /** «Torna a questa versione», dopo la conferma. */
-  fun restoreVersion(versionId: String) = writes.launch {
+  fun restoreVersion(versionId: String) = writes.scope.launch {
     reportRestored(store.restoreVersion(versionId, clock()), saved = PersonalityTexts.RESTORED_VERSION)
   }
 
   private fun reportRestored(result: PersonalityWriteResult, saved: String) {
-    when (result) {
-      is PersonalityWriteResult.Saved -> lastRestored.value = PersonalityRestored(result.soul)
-      is PersonalityWriteResult.Unchanged -> lastRestored.value = PersonalityRestored(result.soul)
-      is PersonalityWriteResult.Refused -> Unit
+    val soul = when (result) {
+      is PersonalityWriteResult.Saved -> result.soul
+      is PersonalityWriteResult.Unchanged -> result.soul
+      is PersonalityWriteResult.Refused -> null
     }
+    if (soul != null) lastRestored.value = PersonalityRestored(soul, number = (lastRestored.value?.number ?: 0) + 1)
     report(result, saved)
   }
 
@@ -103,7 +88,7 @@ class PersonalityViewModel @Inject constructor(
   }
 
   private fun report(result: PersonalityWriteResult, saved: String) {
-    feedback.tryEmit(
+    writes.say(
       when (result) {
         is PersonalityWriteResult.Saved -> saved
         is PersonalityWriteResult.Unchanged -> PersonalityTexts.UNCHANGED
@@ -118,5 +103,5 @@ class PersonalityViewModel @Inject constructor(
   }
 }
 
-/** Un ritorno riuscito a un testo di prima, col testo che c'e' adesso. Non e' una `data class`: due ritorni uguali sono due. */
-class PersonalityRestored(val text: String)
+/** Un ritorno riuscito a un testo di prima, col testo che c'e' adesso. [number] sale a ogni ritorno: due uguali sono due. */
+data class PersonalityRestored(val text: String, val number: Int)

@@ -158,7 +158,7 @@ class PersonalityUiTest {
   @Test fun viewModelSavesAndExportsMarkdown() {
     val context: Context = ApplicationProvider.getApplicationContext()
     val store = PersonalityStore(InMemoryPersonalityFiles(), Dispatchers.Unconfined)
-    val vm = PersonalityViewModel(context, store).also { it.clock = { 5_000L } }
+    val vm = PersonalityViewModel(context, store, PersonalityWrites()).also { it.clock = { 5_000L } }
     rule.setContent {
       PampaiTheme(EngineSettings()) {
         val state by vm.state.collectAsState()
@@ -198,7 +198,7 @@ class PersonalityUiTest {
     show(base.copy(history = listOf(latest, merged)))
     rule.onNodeWithText("Le 32 più vecchie sono accorpate", substring = true, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
     rule.onNodeWithText("32 versioni più vecchie accorpate in una", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
-    val vm = PersonalityViewModel(context, store)
+    val vm = PersonalityViewModel(context, store, PersonalityWrites())
     val file = runBlocking { vm.exportFile() }
     assertNotNull(file)
     assertTrue("FileProvider copre il file esportato", FluidShareFiles.isShareable(context, file!!))

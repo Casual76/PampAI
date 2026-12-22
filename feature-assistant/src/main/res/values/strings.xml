@@ -96,7 +96,6 @@
     <string name="assist_app_allowed">Consentita</string>
     <string name="assist_app_denied">Bloccata</string>
     <string name="assist_app_absent">non installata</string>
-    <string name="assist_app_blocked">Le domande di questa app vengono rifiutate. Se la sblocchi, PampAI ti chiederà conferma alla prossima domanda.</string>
     <string name="assist_app_no_memory">memoria non disponibile</string>
     <string name="assist_app_memory_blocked">ricordi bloccati</string>
     <plurals name="assist_app_entries">
