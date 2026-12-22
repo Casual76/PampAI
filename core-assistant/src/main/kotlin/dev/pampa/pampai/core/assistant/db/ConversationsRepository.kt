@@ -1174,45 +1174,51 @@ class ConversationsRepository internal constructor(
   }
 
   /**
-   * Le domande interrotte subito sopra [turn], come linee del registro: si risale il cammino finche' le risposte sono
-   * interrotte o la domanda chiedeva solo di continuare ([goesOn]). Conta come interrotta anche una risposta finita, se la stessa
+   * Le domande interrotte sopra [turn], come linee del registro. Conta come interrotta anche una risposta finita, se la stessa
    * domanda ne aveva una versione fermata dopo un'azione («Rigenera»), e la domanda che «Modifica» ha sostituito con quella di
-   * adesso. Se la domanda di adesso chiede solo di continuare si riprende l'ultima cosa interrotta, anche con altre domande in
-   * mezzo e anche se intanto era stata modificata: «continua» non chiede un'azione nuova. Mai le domande di un altro ramo.
-   * Vuoto se non si era interrotto niente.
+   * adesso.
+   *
+   * Una domanda nuova guarda quelle subito sopra, finche' le risposte sono interrotte: dopo una risposta finita e' un'altra
+   * cosa. Una che chiede solo di continuare ([goesOn]) non chiede un'azione nuova, e non dice quale cosa riprende: da lei in su
+   * si guardano **tutte** le domande interrotte del cammino, qualunque cosa ci sia in mezzo, anche se intanto erano state
+   * modificate. Mai le domande di un altro ramo. Vuoto se non si era interrotto niente.
    */
   suspend fun interruptedBefore(turn: Turn, goesOn: (String) -> Boolean): Set<String> {
     val asked = messageDao.get(turn.questionId) ?: return emptySet()
-    val resuming = goesOn(asked.text)
-    val cutLineages = interruptedLineages(turn.conversationId)
-    val lineages = LinkedHashSet(replacedBy(asked, cutLineages))
+    val cut = interruptedQuestions(turn.conversationId)
+    var resuming = goesOn(asked.text)
+    val lineages = LinkedHashSet(replacedBy(asked, cut))
     var interrupted = lineages.isNotEmpty()
     // Di solito la prima risposta e' conclusa e ci si ferma li': bastano poche righe. La chat intera solo se serve risalire.
-    val all = if (resuming) messageDao.listByConversation(turn.conversationId).associateBy { it.id } else emptyMap()
-    suspend fun find(id: Long?): MessageEntity? = id?.let { all[it] ?: messageDao.get(it) }
+    var all = emptyMap<Long, MessageEntity>()
+    suspend fun find(id: Long?): MessageEntity? {
+      if (resuming && all.isEmpty()) all = messageDao.listByConversation(turn.conversationId).associateBy { it.id }
+      return id?.let { all[it] ?: messageDao.get(it) }
+    }
     var answer = find(turn.historyLeafId)
     while (answer != null && answer.role == MessageRole.ASSISTANT.name) {
       val question = find(answer.parentId) ?: break
-      val replaced = if (resuming) replacedBy(question, cutLineages) else emptyList()
-      val cut = answer.status in InterruptedTurns.STATUSES || replaced.isNotEmpty() || question.id.toString() in cutLineages
-      if (cut || goesOn(question.text)) {
-        interrupted = interrupted || cut
+      val resumes = goesOn(question.text)
+      resuming = resuming || resumes
+      val replaced = if (resuming) replacedBy(question, cut) else emptyList()
+      val stopped = answer.status in InterruptedTurns.STATUSES || replaced.isNotEmpty() || cut.any { it.id == question.id }
+      if (stopped || resumes) {
+        interrupted = interrupted || stopped
         lineages += question.id.toString()
         lineages += replaced
-      } else if (!resuming || interrupted) break
+      } else if (!resuming) break
       answer = find(question.parentId)
     }
     return if (interrupted) lineages else emptySet()
   }
 
-  /** Le domande con un'azione partita da una risposta interrotta, come linee del registro. */
-  private suspend fun interruptedLineages(conversationId: Long): Set<String> =
-    db.operations().interruptedLineages(conversationId, InterruptedTurns.STATUSES).toHashSet()
+  /** Le domande con un'azione partita da una risposta interrotta: poche, o nessuna. */
+  private suspend fun interruptedQuestions(conversationId: Long): List<MessageEntity> =
+    db.operations().interruptedLineages(conversationId, InterruptedTurns.STATUSES).mapNotNull { id -> id.toLongOrNull()?.let { messageDao.get(it) } }
 
-  /** Quelle di [lineages] che «Modifica» ha sostituito con [question]. */
-  private suspend fun replacedBy(question: MessageEntity, lineages: Set<String>): List<String> =
-    if (lineages.isEmpty()) emptyList()
-    else messageDao.replacedQuestions(question.conversationId, question.parentId, question.id).map { it.toString() }.filter { it in lineages }
+  /** Quelle fra [cut] che «Modifica» ha sostituito con [question]: stesso punto della chat, scritte prima. */
+  private fun replacedBy(question: MessageEntity, cut: List<MessageEntity>): List<String> =
+    cut.filter { it.parentId == question.parentId && it.id < question.id }.map { it.id.toString() }
 
   /** Vero se la risposta interrotta [answerId] torna al modello ([interruptedExchange]): la storia in memoria va riletta. */
   suspend fun replaysInterrupted(answerId: Long): Boolean {
@@ -1444,8 +1450,8 @@ class ConversationsRepository internal constructor(
     val lineages = questions.associate { it.id.toString() to ids.getValue(it.id) }
     // Una domanda modificata porta con se' le azioni partite dalla versione interrotta di prima: valgono come sue. Se la stessa
     // azione l'ha gia' lei ne resta una, col segno: la chat nuova deve sapere che prima c'era stato uno stop.
-    val cutLineages = interruptedLineages(conversationId)
-    val replaced = questions.flatMap { question -> replacedBy(question, cutLineages).map { it to ids.getValue(question.id) } }.toMap()
+    val cutQuestions = interruptedQuestions(conversationId)
+    val replaced = questions.flatMap { question -> replacedBy(question, cutQuestions).map { it to ids.getValue(question.id) } }.toMap()
     val writes = db.operations().writesOf(conversationId)
     val inherited = writes.filter { it.lineageId in replaced && it.state != ToolOutcome.ERROR.name }
     val stopped = inherited.mapTo(HashSet()) { replaced.getValue(it.lineageId) to it.equivalence }
