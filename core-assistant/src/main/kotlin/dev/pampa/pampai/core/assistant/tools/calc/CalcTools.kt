@@ -19,6 +19,8 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import net.objecthunter.exp4j.ExpressionBuilder
 
 /** Un numero come lo legge un italiano: senza zeri inutili, con la virgola. */
@@ -34,8 +36,17 @@ internal fun Double.pretty(decimals: Int = 6): String {
  * migliaia ("1.000", "12.500,50"); "3.14" e "0.125" sono decimali.
  */
 internal object ItalianNumbers {
-  /** [expression] ha solo punti decimali. [thousands] = i numeri letti con le migliaia, com'erano scritti e come si leggono; [shown] = la frase di prima con quei soli numeri riscritti. */
-  data class Reading(val expression: String, val shown: String, val thousands: Map<String, String>, val doubtful: Boolean)
+  /**
+   * [expression] ha solo punti decimali. [thousands] = i numeri letti con le migliaia, com'erano scritti e come si leggono; [shown] = la frase di prima con quei soli numeri riscritti; [decimals] = i decimali che
+   * qualcuno scriverebbe anche per le migliaia ("1,500").
+   */
+  data class Reading(val expression: String, val shown: String, val thousands: Map<String, String>, val doubtful: Boolean, val decimals: Map<String, String> = emptyMap()) {
+    /** Come sono stati letti i numeri che si potevano leggere in due modi; `null` se non ce n'e'. */
+    val explained: String? get() = listOfNotNull(
+      thousands.takeIf { it.isNotEmpty() }?.let { all -> all.entries.joinToString("; ") { "${it.key} = ${it.value}" } + " (separatore delle migliaia; se era un decimale rifai con la virgola)" },
+      decimals.takeIf { it.isNotEmpty() }?.let { all -> all.entries.joinToString("; ") { "${it.key} = ${it.value}" } + " (virgola decimale; se erano migliaia rifai senza separatore)" },
+    ).joinToString("; ").ifEmpty { null }
+  }
 
   private val separated = Regex("\\d+(?:[.,]\\d+)+")
   private val italian = Regex("[1-9]\\d{0,2}(?:\\.\\d{3})+(?:,\\d+)?")
@@ -46,6 +57,7 @@ internal object ItalianNumbers {
   /** `null` se un numero non ha senso ("1.50.000"). [Reading.doubtful] se si potrebbe leggere in due modi. */
   fun read(raw: String): Reading? {
     val thousands = LinkedHashMap<String, String>()
+    val decimals = LinkedHashMap<String, String>()
     var dotDecimal = false
     var doubtful = false
     var broken = false
@@ -56,7 +68,7 @@ internal object ItalianNumbers {
         english.matches(number) -> number.replace(",", "").also { thousands[number] = it.replace('.', ','); doubtful = true }
         decimal.matches(number) -> {
           if ('.' in number) dotDecimal = true
-          if (commaThree.matches(number)) doubtful = true
+          if (commaThree.matches(number)) { doubtful = true; decimals[number] = number.trimEnd('0').trimEnd(',') }
           number.replace(',', '.')
         }
         else -> { broken = true; number }
@@ -64,14 +76,32 @@ internal object ItalianNumbers {
     }
     // "1.500 * 0.15": nella stessa espressione il punto fa due mestieri.
     val shown = separated.replace(raw) { thousands[it.value] ?: it.value }
-    return if (broken) null else Reading(expression, shown, thousands, doubtful || (dotDecimal && thousands.isNotEmpty()))
+    return if (broken) null else Reading(expression, shown, thousands, doubtful || (dotDecimal && thousands.isNotEmpty()), decimals)
+  }
+
+  private val alone = Regex("[+-]?\\d+(?:[.,]\\d+)*")
+
+  /**
+   * Un numero da solo, come argomento di uno strumento, e la nota su come e' stato letto. Un numero JSON non ha dubbi; un testo
+   * si legge come in `calcola`. `null` se non e' un numero.
+   */
+  fun single(raw: JsonPrimitive?): Pair<Double, String?>? {
+    val text = raw?.contentOrNull?.trim() ?: return null
+    if (!raw.isString) return text.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { it to null }
+    val compact = text.replace("\u2212", "-").removeSuffix("€").trim()
+    if (!alone.matches(compact)) return null
+    val read = read(compact) ?: return null
+    return read.expression.toDoubleOrNull()?.let { it to read.explained }
   }
 }
+
+/** Come il modello deve scrivere un numero da solo: la stessa regola di `calcola`. */
+internal const val NUMBER_PARAM = "il numero: migliaia senza punto (1500), decimali con la virgola (3,142)"
 
 class CalcolaTool : AiTool<PampaiToolContext> {
   override val name = "calcola"
   override val group: AiToolGroup = PampaiGroup.CALCOLO
-  override val description = "Calcola un'espressione matematica esatta: + - * / ^ %, parentesi, sqrt, sin, cos, tan, log, ln, abs, pi, e. Le percentuali si scrivono come frazioni (15% di 340 = 340*0.15)."
+  override val description = "Calcola un'espressione matematica esatta: + - * / ^ %, parentesi, sqrt, sin, cos, tan, log, ln, abs, pi, e. Le percentuali si scrivono come frazioni (15% di 340 = 340*0,15)."
   override val parameters = Schema.obj(mapOf("espressione" to Schema.str("l'espressione: migliaia senza punto (1500), decimali con la virgola (3,142)")), required = listOf("espressione"))
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
@@ -81,12 +111,13 @@ class CalcolaTool : AiTool<PampaiToolContext> {
     return try {
       val value = ExpressionBuilder(expression).build().evaluate()
       ToolText.output {
-        line("espressione", expression)
-        if (numbers.thousands.isNotEmpty()) line("numeri letti", numbers.thousands.entries.joinToString("; ") { "${it.key} = ${it.value}" } + " (separatore delle migliaia; se era un decimale rifai il conto con la virgola)")
+        // Coi decimali all'italiana: "1.500" qui si leggerebbe millecinquecento.
+        line("espressione", expression.replace('.', ','))
+        numbers.explained?.let { line("numeri letti", it) }
         line("risultato", value.pretty())
       }
     } catch (e: Exception) {
-      ToolOutput.error("espressione non valida (${e.message ?: "sintassi"}); usa il punto per i decimali e * per la moltiplicazione")
+      ToolOutput.error("espressione non valida (${e.message ?: "sintassi"}); usa la virgola per i decimali e * per la moltiplicazione")
     }
   }
 }
@@ -96,16 +127,16 @@ class ConvertiUnitaTool : AiTool<PampaiToolContext> {
   override val group: AiToolGroup = PampaiGroup.CALCOLO
   override val description = "Converte un valore fra unita' di misura: lunghezza, massa, temperatura, velocita', area, volume, dati, tempo, energia. Per le valute usa `valuta`."
   override val parameters = Schema.obj(
-    mapOf("valore" to Schema.str("il numero"), "da" to Schema.str("unita' di partenza (km, m, cm, mi, ft, in, kg, g, lb, oz, °C, °F, K, km/h, m/s, mph, nodi, m2, ha, l, ml, gal, GB, MB, h, min, s, kcal, kWh…)"), "a" to Schema.str("unita' di arrivo")),
+    mapOf("valore" to Schema.str(NUMBER_PARAM), "da" to Schema.str("unita' di partenza (km, m, cm, mi, ft, in, kg, g, lb, oz, °C, °F, K, km/h, m/s, mph, nodi, m2, ha, l, ml, gal, GB, MB, h, min, s, kcal, kWh…)"), "a" to Schema.str("unita' di arrivo")),
     required = listOf("valore", "da", "a"),
   )
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
-    val value = args.double("valore") ?: return ToolOutput.error("manca il valore")
+    val (value, note) = ItalianNumbers.single(args["valore"] as? JsonPrimitive) ?: return ToolOutput.error("valore non chiaro: scrivi le migliaia senza punto (1500) e i decimali con la virgola (1,5)")
     val from = args.str("da") ?: return ToolOutput.error("manca l'unita' di partenza")
     val to = args.str("a") ?: return ToolOutput.error("manca l'unita' di arrivo")
     return when (val result = UnitConverter.convert(value, from, to)) {
-      is UnitConverter.Result.Ok -> ToolText.output { line("da", "${value.pretty()} ${result.fromLabel}"); line("a", "${result.value.pretty()} ${result.toLabel}") }
+      is UnitConverter.Result.Ok -> ToolText.output { line("da", "${value.pretty()} ${result.fromLabel}"); note?.let { line("numeri letti", it) }; line("a", "${result.value.pretty()} ${result.toLabel}") }
       is UnitConverter.Result.UnknownUnit -> ToolOutput.error("unita' sconosciuta: ${result.unit}; conosco ${UnitConverter.knownSample()}")
       is UnitConverter.Result.Incompatible -> ToolOutput.error("${result.from} e ${result.to} misurano cose diverse")
     }
@@ -147,8 +178,8 @@ class DataCalcolaTool : AiTool<PampaiToolContext> {
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     val today = ctx.today
-    val date = Dates.parse(args.str("data"), today) ?: today
-    val other = Dates.parse(args.str("a"), today)
+    val date = args.str("data")?.let { Dates.parse(it, today) ?: return ToolOutput.error("data non capita: \"$it\"; usa 2026-09-12") } ?: today
+    val other = args.str("a")?.let { Dates.parse(it, today) ?: return ToolOutput.error("data non capita: \"$it\"; usa 2026-09-12") }
     val add = args.double("aggiungi_giorni")?.toLong()
     return ToolText.output {
       line("data", "${Dates.label(date)}, ${Dates.longDay(date.dayOfWeek)} ${date.dayOfMonth} ${date.month.getDisplayName(java.time.format.TextStyle.FULL, Locale.ITALIAN)} ${date.year}")

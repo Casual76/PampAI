@@ -116,6 +116,17 @@ class PromptBuilderTest {
     assertTrue(PromptBuilder.FOLLOW_UPS_LINE in first.system)
   }
 
+  /** Con «Azioni di Aria» spento il modello sa che i promemoria restano, e il tetto dei gettoni vale lo stesso. */
+  @Test fun actionsOffStillAllowsReminders() {
+    for (mode in AskMode.entries) for (settings in listOf(false, true)) {
+      val system = PromptBuilder.buildSystem(context(mode = mode, followUps = true).copy(actionsEnabled = false, settingsTool = settings))
+      val line = system.lines().single { it.startsWith("Azioni: ") }
+      assertTrue(line, "disabilitate" in line && "i promemoria di PampAI li crei e li togli lo stesso" in line)
+      assertTrue("troppi gettoni", HistoryCompactor.estimateTokens(system) < 1_600)
+    }
+    assertTrue("Azioni: abilitate." in PromptBuilder.buildSystem(context()).lines())
+  }
+
   @Test fun systemPromptTokensPrinted() {
     for (mode in AskMode.entries) {
       val system = PromptBuilder.buildSystem(context(mode = mode))

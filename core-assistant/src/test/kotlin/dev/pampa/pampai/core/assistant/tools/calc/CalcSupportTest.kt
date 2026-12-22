@@ -33,6 +33,51 @@ class CalcSupportTest {
     assertEquals("0,333333", (1.0 / 3).pretty())
   }
 
+  private fun converti(value: kotlinx.serialization.json.JsonPrimitive): String = runBlocking {
+    ConvertiUnitaTool().run(buildJsonObject { put("valore", value); put("da", "m"); put("a", "km") }, mockk(relaxed = true)).text
+  }
+
+  private fun valuta(value: kotlinx.serialization.json.JsonPrimitive): String = runBlocking {
+    dev.pampa.pampai.core.assistant.tools.web.ValutaTool().run(buildJsonObject { put("importo", value); put("da", "euro"); put("a", "euro") }, mockk(relaxed = true)).text
+  }
+
+  @Test
+  fun `unita' e valute leggono i numeri come calcola`() {
+    fun text(raw: String) = kotlinx.serialization.json.JsonPrimitive(raw)
+    val cases = mapOf("1.000" to "1000", "1,5" to "1,5", "12.500,50" to "12500,5", "1500" to "1500", "-3.14" to "-3,14", "1,500" to "1,5", "0.125" to "0,125")
+    for ((raw, read) in cases) {
+      assertTrue("$raw: ${converti(text(raw))}", converti(text(raw)).contains("da: $read m"))
+      if (raw != "0.125") assertTrue("$raw: ${valuta(text(raw))}", valuta(text(raw)).contains("risultato: $read EUR"))
+    }
+    assertTrue(converti(text("1.000")).contains("1.000 = 1000"))
+    assertTrue(valuta(text("1,500")).contains("1,500 = 1,5"))
+    assertTrue("un numero JSON non ha dubbi", converti(kotlinx.serialization.json.JsonPrimitive(1.609)).contains("da: 1,609 m"))
+    for (raw in listOf("1.50.000", "boh", "", "1 000", "10 o 20")) {
+      assertTrue(raw, converti(text(raw)).startsWith("errore"))
+      assertTrue(raw, valuta(text(raw)).startsWith("errore"))
+    }
+  }
+
+  @Test
+  fun `un numero che si legge in due modi e' sempre spiegato`() {
+    val comma = calcola("1,500 * 2")
+    assertTrue(comma, comma.contains("risultato: 3") && comma.contains("1,500 = 1,5"))
+    assertTrue("il punto non deve sembrare delle migliaia: $comma", comma.contains("espressione: 1,500 * 2"))
+    val mixed = calcola("1.500 * 0.15")
+    assertTrue(mixed, mixed.contains("risultato: 225") && mixed.contains("1.500 = 1500"))
+    val english = calcola("1,234.50 * 2")
+    assertTrue(english, english.contains("1,234.50 = 1234,5"))
+    for (plain in listOf("1500 * 2", "3,14 * 2", "2.5 * 2")) assertTrue(plain, !calcola(plain).contains("numeri letti"))
+  }
+
+  @Test
+  fun `le istruzioni al modello dicono tutte la stessa cosa`() {
+    val error = calcola("2 +")
+    assertTrue(error, error.contains("usa la virgola per i decimali"))
+    val words = CalcolaTool().description + CalcolaTool().parameters + error
+    assertTrue(words, !words.contains("il punto per i decimali") && !words.contains("0.15"))
+  }
+
   private fun calcola(expression: String): String = runBlocking {
     CalcolaTool().run(buildJsonObject { put("espressione", expression) }, mockk(relaxed = true)).text
   }

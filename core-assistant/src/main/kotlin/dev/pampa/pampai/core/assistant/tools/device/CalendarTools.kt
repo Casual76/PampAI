@@ -30,7 +30,6 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import java.util.Locale
-import java.util.TimeZone
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -51,11 +50,13 @@ internal object CalendarAccess {
     val projection = arrayOf(
       CalendarContract.Instances.EVENT_ID, CalendarContract.Instances.TITLE, CalendarContract.Instances.BEGIN, CalendarContract.Instances.END,
       CalendarContract.Instances.ALL_DAY, CalendarContract.Instances.EVENT_LOCATION, CalendarContract.Instances.CALENDAR_DISPLAY_NAME,
-      CalendarContract.Instances.RRULE, CalendarContract.Instances.RDATE,
+      CalendarContract.Instances.RRULE, CalendarContract.Instances.RDATE, CalendarContract.Instances.STATUS,
     )
     val out = mutableListOf<CalendarEvent>()
     (context.contentResolver.query(uri, projection, null, null, "${CalendarContract.Instances.BEGIN} ASC") ?: error("calendario non disponibile")).use { c ->
       while (c.moveToNext()) {
+        // Su un calendario del telefono una data annullata resta fra le date, segnata cosi': per la persona non c'e'.
+        if (c.getString(9) == CalendarContract.Instances.STATUS_CANCELED.toString()) continue
         val title = c.getString(1)?.takeIf { it.isNotBlank() } ?: "(senza titolo)"
         if (query != null && !Text.matches(query, title)) continue
         out += CalendarEvent(c.getLong(0), title, c.getLong(2), c.getLong(3), c.getInt(4) == 1, c.getString(5)?.takeIf { it.isNotBlank() }, c.getString(6),
@@ -84,9 +85,16 @@ internal object CalendarAccess {
   }
 
   fun label(ctx: PampaiToolContext, e: CalendarEvent): String {
-    val begin = ZonedDateTime.ofInstant(Instant.ofEpochMilli(e.begin), ctx.zone)
-    val end = ZonedDateTime.ofInstant(Instant.ofEpochMilli(e.end), ctx.zone)
-    val time = if (e.allDay) "${Dates.label(begin.toLocalDate())} tutto il giorno" else "${Dates.label(begin)}–${"%02d:%02d".format(end.hour, end.minute)}"
+    val time = if (e.allDay) {
+      // Android tiene i giorni interi in UTC, con la fine il giorno dopo: letti nel fuso del telefono sarebbero un altro giorno.
+      val first = CalendarSeries.date(e.begin, ZoneOffset.UTC)
+      val last = CalendarSeries.date((e.end - 1L).coerceAtLeast(e.begin), ZoneOffset.UTC)
+      (if (last > first) "${Dates.label(first)} → ${Dates.label(last)}" else Dates.label(first)) + " tutto il giorno"
+    } else {
+      val begin = ZonedDateTime.ofInstant(Instant.ofEpochMilli(e.begin), ctx.zone)
+      val end = ZonedDateTime.ofInstant(Instant.ofEpochMilli(e.end), ctx.zone)
+      Dates.label(begin) + "–" + (if (end.toLocalDate() > begin.toLocalDate()) Dates.label(end) else "%02d:%02d".format(end.hour, end.minute))
+    }
     return "#${e.eventId} $time · ${e.title}" + (if (e.repeats) " · si ripete" else "") + (e.location?.let { " · $it" } ?: "") + (e.calendar?.let { " · $it" } ?: "")
   }
 }
@@ -105,11 +113,15 @@ class EventiCalendarioTool : AiTool<PampaiToolContext> {
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     Device.permission(ctx, "leggere il calendario", Manifest.permission.READ_CALENDAR)?.let { return it }
+    listOf("da", "a").forEach { key -> args.str(key)?.let { if (Dates.parse(it, ctx.today) == null) return ToolOutput.error("giorno non capito in `$key`: \"$it\"; usa 2026-09-12") } }
     val range = Dates.range(args.str("da"), args.str("a"), ctx.today, defaultDays = 7)
     val from = range.start.atStartOfDay(ctx.zone).toInstant().toEpochMilli()
     val to = range.endInclusive.plusDays(1).atStartOfDay(ctx.zone).toInstant().toEpochMilli()
     val query = args.str("cerca")
-    val events = CalendarAccess.instances(ctx, from, to, query)
+    val events = CalendarAccess.instances(ctx, from, to, query).filter { e ->
+      // Un giorno intero sta in UTC: la finestra del telefono puo' prendere anche quello prima o quello dopo.
+      !e.allDay || CalendarSeries.date(e.begin, ZoneOffset.UTC) <= range.endInclusive && CalendarSeries.date((e.end - 1L).coerceAtLeast(e.begin), ZoneOffset.UTC) >= range.start
+    }
     val card = when {
       query == null && range.start == range.endInclusive -> buildCalendarDayCard(range.start, events, ctx.zone)
       events.size == 1 -> buildCalendarEventCard(events.single(), ctx.zone)
@@ -211,7 +223,7 @@ class EventoCreaTool : AiTool<PampaiToolContext> {
       put(CalendarContract.Events.DTSTART, start)
       put(CalendarContract.Events.DTEND, end)
       put(CalendarContract.Events.ALL_DAY, if (allDay) 1 else 0)
-      put(CalendarContract.Events.EVENT_TIMEZONE, if (allDay) "UTC" else TimeZone.getDefault().id)
+      put(CalendarContract.Events.EVENT_TIMEZONE, if (allDay) "UTC" else ctx.zone.id)
       args.str("luogo")?.let { put(CalendarContract.Events.EVENT_LOCATION, it) }
       args.str("note")?.let { put(CalendarContract.Events.DESCRIPTION, it) }
     }
@@ -267,7 +279,7 @@ class EventoModificaTool : AiTool<PampaiToolContext> {
   /** [values] e' cio' che si scrive, [expected] cio' che si deve rileggere. */
   private sealed interface Plan {
     data class Refused(val why: String) : Plan
-    data class Ready(val target: CalendarTarget, val values: ContentValues, val expected: ContentValues, val confirmation: ConfirmationText, val scope: String?) : Plan
+    data class Ready(val target: CalendarTarget, val values: ContentValues, val expected: ContentValues, val confirmation: ConfirmationText, val scope: String?, val copy: EventCopy? = null, val shift: SeriesShift? = null) : Plan
   }
 
   /** Il nuovo orario di un evento che comincia a [begin]. Il giorno o l'ora che la persona non dice restano quelli di adesso. */
@@ -308,18 +320,21 @@ class EventoModificaTool : AiTool<PampaiToolContext> {
       is CalendarTarget.Refused -> Plan.Refused(target.why)
       is CalendarTarget.Single -> {
         val row = target.row
-        val (new, problem) = timing(args, ctx, row.start, row.end ?: row.start, row.allDay)
+        val length = row.length ?: if (args.str("inizio") == null || args.int("durata_minuti") != null) 0L else return Plan.Refused("non so quanto dura questo evento: indica anche la durata")
+        val (new, problem) = timing(args, ctx, row.start, row.start + length, row.allDay)
         problem?.let { return Plan.Refused(it) }
         new?.let {
           values.put(CalendarContract.Events.DTSTART, it.start)
           values.put(CalendarContract.Events.DTEND, it.end)
-          if (it.allDay != row.allDay) {
-            values.put(CalendarContract.Events.ALL_DAY, 0)
-            values.put(CalendarContract.Events.EVENT_TIMEZONE, ctx.zone.id)
-          }
+          // Android rifa' la data guardando solo i campi scritti: senza questi, un giorno intero finirebbe nel fuso del telefono.
+          values.put(CalendarContract.Events.ALL_DAY, if (it.allDay) 1 else 0)
+          (if (it.allDay == row.allDay) row.timeZone else ctx.zone.id)?.let { zone -> values.put(CalendarContract.Events.EVENT_TIMEZONE, zone) }
           describeTiming(it)
         }
-        Plan.Ready(target, values, values, ConfirmationText("Modificare \"${row.title}\" di ${CalendarSeries.spoken(row.start, row.allDay, ctx)}?", changes.joinToString(", ")), null)
+        val expected = ContentValues(values)
+        // Android rifiuta un evento con la fine e la durata insieme.
+        if (new != null && row.duration != null) values.putNull(CalendarContract.Events.DURATION)
+        Plan.Ready(target, values, expected, ConfirmationText("Modificare \"${row.title}\" di ${CalendarSeries.spoken(row.start, row.allDay, ctx)}?", changes.joinToString(", ")), null)
       }
       is CalendarTarget.Occurrence -> {
         val row = target.row
@@ -345,9 +360,10 @@ class EventoModificaTool : AiTool<PampaiToolContext> {
           }
           describeTiming(it)
         }
+        val copy = if (target.way == OneDateWay.EXDATE) EventCopy.of(ctx, row.id)?.takeIf { it.faithful } ?: return Plan.Refused(EventCopy.NOT_FAITHFUL) else null
         Plan.Ready(target, values, expected,
           ConfirmationText("Modificare \"${row.title}\" solo di ${CalendarSeries.spoken(target.begin, row.allDay, ctx)}?", changes.joinToString(", ") + ". Si ripete: le altre date restano come sono."),
-          CalendarSeries.onlyDate(target.begin, row.allDay, ctx))
+          CalendarSeries.onlyDate(target.begin, row.allDay, ctx), copy)
       }
       is CalendarTarget.Series -> {
         val row = target.row
@@ -355,9 +371,15 @@ class EventoModificaTool : AiTool<PampaiToolContext> {
         val expected = ContentValues(values).apply { remove(CalendarContract.Events.RRULE) }
         Plan.Ready(target, values, expected,
           ConfirmationText("Modificare TUTTE le date di \"${row.title}\"?", "Si ripete: cambiano tutte le date, passate e future. " + changes.joinToString(", ")),
-          "tutta la serie, ogni data")
+          "tutta la serie, ogni data", shift = seriesShift(row, values, args.int("durata_minuti"), ctx))
       }
     }
+  }
+
+  private fun seriesShift(row: EventRow, values: ContentValues, minutes: Int?, ctx: PampaiToolContext): SeriesShift {
+    val home = if (row.allDay) ZoneOffset.UTC else row.timeZone?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: ctx.zone
+    val time = values.getAsLong(CalendarContract.Events.DTSTART)?.let { Instant.ofEpochMilli(it).atZone(home).toLocalTime() }
+    return SeriesShift(home, time, minutes?.let { it * 60_000L })
   }
 
   /** L'orario di tutta la serie: si cambia l'ora, non il giorno. Torna il motivo se non si puo'. */
@@ -366,6 +388,8 @@ class EventoModificaTool : AiTool<PampaiToolContext> {
     val minutes = args.int("durata_minuti")
     if (raw == null && minutes == null) return null
     if (row.allDay) return "di una serie di giorni interi posso cambiare solo titolo e luogo: per il resto serve l'app Calendario"
+    // Rifare le date di una serie che sta solo sul telefono farebbe sparire quelle cambiate a parte.
+    if (row.syncId == null && CalendarSeries.exceptionIds(ctx, row.id)?.isEmpty() != true) return CalendarSeries.DETACHED_LOCAL
     if (minutes != null) {
       if (minutes <= 0) return "durata non valida"
       values.put(CalendarContract.Events.DURATION, "P${minutes * 60L}S")
@@ -377,11 +401,17 @@ class EventoModificaTool : AiTool<PampaiToolContext> {
     val time = moment.time ?: return onlyHour
     if (moment.date != null && runCatching { CalendarSeries.occurrences(ctx, row, moment.date) }.getOrDefault(emptyList()).isEmpty()) return onlyHour
     if (CalendarSeries.hasSpecialDates(ctx, row)) return "la serie ha date gia' tolte o cambiate a parte e spostandola si confonderebbero: cambia una data per volta, o usa l'app Calendario"
-    val start = LocalDateTime.of(CalendarSeries.date(row.start, ctx.zone), time).atZone(ctx.zone).toInstant().toEpochMilli()
     val home = row.timeZone?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: ctx.zone
-    if (CalendarSeries.date(start, home) != CalendarSeries.date(row.start, home)) return onlyHour
+    // Con un altro fuso la stessa ora «di qui» non e' la stessa tutto l'anno: meglio dirlo che sbagliare un'ora.
+    if (!CalendarSeries.sameClock(home, ctx.zone, row.start, ctx.now())) return "la serie segue l'ora di un altro fuso (${home.id}): per cambiarla tutta serve l'app Calendario. Una data sola si puo' spostare"
+    val first = Instant.ofEpochMilli(row.start).atZone(home)
+    val start = LocalDateTime.of(first.toLocalDate(), time).atZone(home).toInstant().toEpochMilli()
+    // L'ora che quel giorno non esiste (cambio dell'ora), o una regola che fissa l'ora da se': la serie finirebbe a un'altra ora.
+    if (Instant.ofEpochMilli(start).atZone(home).toLocalTime() != time || row.rrule.orEmpty().contains(Regex("BYHOUR|BYMINUTE"))) {
+      return "a questa serie non posso cambiare l'ora con certezza: serve l'app Calendario"
+    }
     values.put(CalendarContract.Events.DTSTART, start)
-    row.rrule?.let { rule -> CalendarSeries.shiftUntil(rule, start - row.start).takeIf { it != rule }?.let { values.put(CalendarContract.Events.RRULE, it) } }
+    row.rrule?.let { rule -> CalendarSeries.shiftUntil(rule, first.toLocalTime(), time, home).takeIf { it != rule }?.let { values.put(CalendarContract.Events.RRULE, it) } }
     changes += "ora → ${CalendarSeries.hour(time)}"
     return null
   }
@@ -398,22 +428,52 @@ class EventoModificaTool : AiTool<PampaiToolContext> {
     // Un nome a parte: «evento_modifica» fra le azioni fidate non deve saltare la domanda su tutte le date.
     val asked = if (plan.target is CalendarTarget.Series) SERIES_CONFIRMATION else name
     ctx.confirm(asked, plan.confirmation.title, plan.confirmation.detail)?.let { return it }
-    val id = when (val target = plan.target) {
-      is CalendarTarget.Occurrence -> when (val written = CalendarSeries.writeException(ctx, target.row.id, plan.values)) {
-        is ExceptionWrite.Created -> written.id
-        ExceptionWrite.Rejected -> return ToolOutput.error(CalendarSeries.REJECTED)
-        ExceptionWrite.Unknown -> return CalendarReceipts.uncertain("Invio modifica non verificato", target.row.id)
+    return when (val target = plan.target) {
+      is CalendarTarget.Refused -> ToolOutput.error(target.why)
+      is CalendarTarget.Occurrence -> {
+        val gone = Shown(target.row.id, target.begin, target.end)
+        val start = plan.expected.getAsLong(CalendarContract.Events.DTSTART)
+        val end = plan.expected.getAsLong(CalendarContract.Events.DTEND)
+        if (target.way == OneDateWay.EXDATE) {
+          val changes = ContentValues(plan.expected).apply {
+            remove(CalendarContract.Events.ORIGINAL_ID); remove(CalendarContract.Events.ORIGINAL_INSTANCE_TIME)
+            plan.values.getAsString(CalendarContract.Events.EVENT_TIMEZONE)?.let { put(CalendarContract.Events.EVENT_TIMEZONE, it) }
+          }
+          return CalendarOneDate.changeLocal(ctx, target, plan.copy!!, changes)
+        }
+        val before = CalendarOneDate.look(ctx, target.row.id, target.begin) ?: return ToolOutput.error(CalendarSeries.REJECTED)
+        when (val written = CalendarSeries.writeException(ctx, target.row.id, plan.values)) {
+          is ExceptionWrite.Created -> CalendarOneDate.settle(ctx, before, gone, Shown(written.id, start, end),
+            receipt = { CalendarReceipts.verify(ctx.app, written.id, plan.expected, scope = plan.scope) },
+            undo = { CalendarOneDate.dropException(ctx, written.id) })
+          ExceptionWrite.Rejected -> ToolOutput.error(CalendarSeries.REJECTED)
+          ExceptionWrite.Unknown -> CalendarReceipts.uncertain("Invio modifica non verificato (${plan.scope})", target.row.id, CalendarReceipts.occurrence(target.row.id, target.begin))
+        }
       }
-      is CalendarTarget.Single, is CalendarTarget.Series -> {
-        val row = if (target is CalendarTarget.Single) target.row else (target as CalendarTarget.Series).row
-        val rows = withContext(Dispatchers.IO) { runCatching { ctx.app.contentResolver.update(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, row.id), plan.values, null, null) }.getOrNull() }
-        if (rows == null) return CalendarReceipts.uncertain("Invio modifica non verificato", row.id)
-        if (rows == 0) return ToolOutput.error("nessun evento modificato")
-        row.id
+      is CalendarTarget.Series -> CalendarOneDate.changeSeries(ctx, target.row, plan.values, plan.shift!!) { CalendarReceipts.verify(ctx.app, target.row.id, plan.expected, scope = plan.scope) }
+      is CalendarTarget.Single -> {
+        val row = target.row
+        if (row.originalId == null) return write(ctx, row.id, plan)
+        // Una data gia' staccata: Android rifa' anche le altre date della serie, quindi si ricontrollano.
+        val before = CalendarOneDate.look(ctx, row.originalId, row.start) ?: return ToolOutput.error(CalendarSeries.REJECTED)
+        val old = CalendarOneDate.current(ctx, row.id, plan.values.keySet() + CalendarOneDate.PLACE) ?: return ToolOutput.error(CalendarSeries.REJECTED)
+        val end = row.start + (row.length ?: 0L)
+        when (CalendarOneDate.update(ctx, row.id, plan.values)) {
+          null -> CalendarReceipts.uncertain("Invio modifica non verificato", row.id)
+          0 -> ToolOutput.error("nessun evento modificato")
+          else -> CalendarOneDate.settle(ctx, before, Shown(row.id, row.start, end),
+            Shown(row.id, plan.values.getAsLong(CalendarContract.Events.DTSTART) ?: row.start, plan.values.getAsLong(CalendarContract.Events.DTEND) ?: end),
+            receipt = { CalendarReceipts.verify(ctx.app, row.id, plan.expected) },
+            undo = { CalendarOneDate.update(ctx, row.id, old) == 1 })
+        }
       }
-      is CalendarTarget.Refused -> return ToolOutput.error(target.why)
     }
-    return CalendarReceipts.verify(ctx.app, id, plan.expected, scope = plan.scope)
+  }
+
+  private suspend fun write(ctx: PampaiToolContext, id: Long, plan: Plan.Ready): ToolOutput = when (CalendarOneDate.update(ctx, id, plan.values)) {
+    null -> CalendarReceipts.uncertain("Invio modifica non verificato", id)
+    0 -> ToolOutput.error("nessun evento modificato")
+    else -> CalendarReceipts.verify(ctx.app, id, plan.expected, scope = plan.scope)
   }
 
   internal companion object {
@@ -452,26 +512,44 @@ class EventoEliminaTool : AiTool<PampaiToolContext> {
     return when (target) {
       is CalendarTarget.Refused -> ToolOutput.error(target.why)
       is CalendarTarget.Occurrence -> {
+        if (target.way == OneDateWay.EXDATE) return CalendarOneDate.removeLocal(ctx, target)
+        val scope = CalendarSeries.onlyDate(target.begin, target.row.allDay, ctx)
+        val before = CalendarOneDate.look(ctx, target.row.id, target.begin) ?: return ToolOutput.error(CalendarSeries.REJECTED)
         canceled.put(CalendarContract.Events.ORIGINAL_INSTANCE_TIME, target.begin)
         when (val written = CalendarSeries.writeException(ctx, target.row.id, canceled)) {
-          is ExceptionWrite.Created -> CalendarReceipts.verify(ctx.app, written.id, deleted = true, scope = CalendarSeries.onlyDate(target.begin, target.row.allDay, ctx))
+          is ExceptionWrite.Created -> CalendarOneDate.settle(ctx, before, Shown(target.row.id, target.begin, target.end), null,
+            receipt = { CalendarReceipts.verify(ctx.app, written.id, deleted = true, scope = scope) },
+            undo = { CalendarOneDate.dropException(ctx, written.id) })
           ExceptionWrite.Rejected -> ToolOutput.error(CalendarSeries.REJECTED)
-          ExceptionWrite.Unknown -> CalendarReceipts.uncertain("Invio eliminazione non verificato", target.row.id)
+          ExceptionWrite.Unknown -> CalendarReceipts.uncertain("Invio eliminazione non verificato ($scope)", target.row.id, CalendarReceipts.occurrence(target.row.id, target.begin))
         }
       }
       is CalendarTarget.Single -> {
         // Una data staccata dalla serie si annulla: cancellandone la riga tornerebbe la data originale.
-        val detached = target.row.originalId != null
-        remove(ctx, target.row.id, canceled.takeIf { detached }, if (detached) CalendarSeries.onlyDate(target.row.start, target.row.allDay, ctx) else null)
+        val row = target.row
+        val series = row.originalId ?: return remove(ctx, row.id, null)
+        val before = CalendarOneDate.look(ctx, series, row.start) ?: return ToolOutput.error(CalendarSeries.REJECTED)
+        val old = CalendarOneDate.current(ctx, row.id, canceled.keySet() + CalendarOneDate.PLACE) ?: return ToolOutput.error(CalendarSeries.REJECTED)
+        CalendarOneDate.update(ctx, row.id, canceled) ?: return CalendarReceipts.uncertain("Invio eliminazione non verificato", row.id)
+        CalendarOneDate.settle(ctx, before, Shown(row.id, row.start, row.start + (row.length ?: 0L)), null,
+          receipt = { CalendarReceipts.verify(ctx.app, row.id, deleted = true, scope = CalendarSeries.onlyDate(row.start, row.allDay, ctx)) },
+          undo = { CalendarOneDate.update(ctx, row.id, old) == 1 })
       }
-      is CalendarTarget.Series -> remove(ctx, target.row.id, null, "tutta la serie, ogni data")
+      is CalendarTarget.Series -> {
+        val out = remove(ctx, target.row.id, "tutta la serie, ogni data")
+        when (val left = CalendarOneDate.left(ctx, target.row)) {
+          0 -> out
+          null -> CalendarReceipts.uncertain(CalendarOneDate.UNREADABLE, target.row.id)
+          else -> CalendarReceipts.uncertain("Ho tolto la serie, ma nel calendario si vedono ancora sue date ($left): se erano state cambiate a parte di solito spariscono alla prossima sincronizzazione. Controlla nell'app Calendario", target.row.id)
+        }
+      }
     }
   }
 
-  private suspend fun remove(ctx: PampaiToolContext, id: Long, cancel: ContentValues?, scope: String?): ToolOutput {
+  private suspend fun remove(ctx: PampaiToolContext, id: Long, scope: String?): ToolOutput {
     val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, id)
     withContext(Dispatchers.IO) {
-      runCatching { if (cancel != null) ctx.app.contentResolver.update(uri, cancel, null, null) else ctx.app.contentResolver.delete(uri, null, null) }.getOrNull()
+      runCatching { ctx.app.contentResolver.delete(uri, null, null) }.getOrNull()
     } ?: return CalendarReceipts.uncertain("Invio eliminazione non verificato", id)
     return CalendarReceipts.verify(ctx.app, id, deleted = true, scope = scope)
   }

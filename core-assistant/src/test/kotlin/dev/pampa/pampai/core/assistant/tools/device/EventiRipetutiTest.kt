@@ -1,15 +1,9 @@
 package dev.pampa.pampai.core.assistant.tools.device
 
 import android.app.Application
-import android.content.ContentProvider
-import android.content.ContentUris
 import android.content.ContentValues
-import android.database.Cursor
-import android.database.MatrixCursor
-import android.net.Uri
 import android.provider.CalendarContract
 import android.provider.CalendarContract.Events
-import android.provider.CalendarContract.Instances
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.tools.ToolOutcome
 import dev.antigravity.fluidengine.ai.tools.ToolOutput
@@ -45,7 +39,7 @@ class EventiRipetutiTest {
   private val app: Application = ApplicationProvider.getApplicationContext()
   private val rome: ZoneId = ZoneId.of("Europe/Rome")
   private val asked = mutableListOf<Pair<String, String>>()
-  private lateinit var calendar: SeriesCalendar
+  private lateinit var calendar: AospCalendar
 
   private fun context(
     zone: ZoneId = rome,
@@ -72,103 +66,6 @@ class EventiRipetutiTest {
     }
   }
 
-  /**
-   * Il calendario di Android nelle parti che contano: una serie e' una riga sola, una data cambiata e' una riga nuova che
-   * prende il posto dell'originale, e le regole di `CONTENT_EXCEPTION_URI` (solo certi campi, mai DTEND, solo su una serie).
-   */
-  private class SeriesCalendar : ContentProvider() {
-    val rows = linkedMapOf<Long, ContentValues>()
-    val starts = mutableMapOf<Long, List<Long>>()
-    val writes = mutableListOf<String>()
-    var refusal: String? = null
-    private var next = 900L
-
-    fun series(id: Long, starts: List<Long>, millis: Long, allDay: Boolean = false, zone: String = "Europe/Rome", rule: String = "FREQ=WEEKLY;COUNT=${starts.size}", extra: ContentValues.() -> Unit = {}) {
-      this.starts[id] = starts
-      rows[id] = ContentValues().apply {
-        put(Events.TITLE, "Lezione di prova"); put(Events.DTSTART, starts.first()); put(Events.DURATION, "P${millis / 1000}S"); put(Events.RRULE, rule)
-        put(Events.ALL_DAY, if (allDay) 1 else 0); put(Events.EVENT_TIMEZONE, zone); put(Events.STATUS, 1); put(Events.DELETED, 0); extra()
-      }
-    }
-
-    fun millisOf(row: ContentValues): Long = row.getAsLong(Events.DTEND)?.let { it - row.getAsLong(Events.DTSTART) } ?: (row.getAsString(Events.DURATION).filter { it.isDigit() }.toLong() * if (row.getAsString(Events.DURATION).endsWith("D")) 86_400_000L else 1_000L)
-
-    /** Le date visibili nel calendario: id, inizio, fine. */
-    fun visible(): List<Triple<Long, Long, Long>> = rows.filterValues { it.getAsInteger(Events.DELETED) != 1 && it.getAsInteger(Events.STATUS) != Events.STATUS_CANCELED }.flatMap { (id, row) ->
-      val replaced = rows.values.filter { it.getAsLong(Events.ORIGINAL_ID) == id && it.getAsInteger(Events.DELETED) != 1 }.map { it.getAsLong(Events.ORIGINAL_INSTANCE_TIME) }
-      (starts[id] ?: listOf(row.getAsLong(Events.DTSTART))).filter { it !in replaced }.map { Triple(id, it, it + millisOf(row)) }
-    }.sortedBy { it.second }
-
-    override fun onCreate() = true
-    override fun getType(uri: Uri): String? = null
-
-    override fun insert(uri: Uri, values: ContentValues?): Uri? {
-      writes += "insert $uri"
-      if (!uri.toString().startsWith(Events.CONTENT_EXCEPTION_URI.toString())) {
-        rows[next] = ContentValues(values).apply { put(Events.DELETED, 0) }
-        return ContentUris.withAppendedId(uri, next++)
-      }
-      when (refusal) {
-        "nullo" -> return null
-        "argomento" -> throw IllegalArgumentException("no")
-        "permesso" -> throw SecurityException("no")
-        "guasto" -> throw IllegalStateException("no")
-      }
-      val seriesId = ContentUris.parseId(uri)
-      val series = rows[seriesId] ?: return null
-      val given = values!!
-      require(Events.ORIGINAL_INSTANCE_TIME in given.keySet()) { "Exceptions must specify ORIGINAL_INSTANCE_TIME" }
-      require(ALLOWED.containsAll(given.keySet())) { "vietato in un'eccezione: ${given.keySet() - ALLOWED}" }
-      if (series.getAsString(Events.RRULE) == null || series.getAsLong(Events.ORIGINAL_ID) != null) return null
-      val row = ContentValues(series).apply { putAll(given) }
-      val start = given.getAsLong(Events.DTSTART) ?: given.getAsLong(Events.ORIGINAL_INSTANCE_TIME)
-      val length = millisOf(ContentValues(row).apply { remove(Events.DTEND) })
-      row.put(Events.DTSTART, start); row.put(Events.DTEND, start + length); row.put(Events.ORIGINAL_ID, seriesId)
-      row.put(Events.ORIGINAL_ALL_DAY, series.getAsInteger(Events.ALL_DAY)); row.remove(Events.RRULE); row.remove(Events.DURATION)
-      rows[next] = row
-      return ContentUris.withAppendedId(uri, next++)
-    }
-
-    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int {
-      writes += "update $uri"
-      val row = rows[ContentUris.parseId(uri)] ?: return 0
-      require(row.getAsString(Events.RRULE) == null || Events.DTEND !in values!!.keySet()) { "una serie non ha DTEND" }
-      row.putAll(values)
-      return 1
-    }
-
-    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int {
-      writes += "delete $uri"
-      return if (rows.remove(ContentUris.parseId(uri)) != null) 1 else 0
-    }
-
-    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor {
-      val cols = projection!!
-      val cursor = MatrixCursor(cols)
-      when {
-        uri == CalendarContract.Calendars.CONTENT_URI -> cursor.addRow(cols.map { if (it == CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL) CalendarContract.Calendars.CAL_ACCESS_OWNER else 1 })
-        uri.toString().startsWith(Instances.CONTENT_URI.toString()) -> {
-          val (from, to) = uri.pathSegments.takeLast(2).map { it.toLong() }
-          visible().filter { (_, begin, end) -> begin <= to && end >= from }.forEach { (id, begin, end) ->
-            cursor.addRow(cols.map { when (it) {
-              Instances.EVENT_ID -> id
-              Instances.BEGIN -> begin
-              Instances.END -> end
-              else -> rows[id]!!.getAsString(it)
-            } })
-          }
-        }
-        uri == Events.CONTENT_URI -> rows.filterValues { it.getAsString(Events.ORIGINAL_ID) == selectionArgs!!.single() }.keys.forEach { id -> cursor.addRow(cols.map { id }) }
-        else -> rows[ContentUris.parseId(uri)]?.let { row -> cursor.addRow(cols.map { row.getAsString(it) }) }
-      }
-      return cursor
-    }
-
-    private companion object {
-      val ALLOWED = setOf(Events.TITLE, Events.EVENT_LOCATION, Events.DTSTART, Events.DURATION, Events.STATUS, Events.ALL_DAY, Events.EVENT_TIMEZONE, Events.ORIGINAL_INSTANCE_TIME)
-    }
-  }
-
   private fun at(text: String, zone: ZoneId = rome): Long = LocalDateTime.parse(text).atZone(zone).toInstant().toEpochMilli()
   private fun utc(day: String): Long = LocalDate.parse(day).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
   private fun weekly(first: String, count: Int, zone: ZoneId = rome): List<Long> = (0L until count).map { ZonedDateTime.of(LocalDateTime.parse(first), zone).plusWeeks(it).toInstant().toEpochMilli() }
@@ -184,7 +81,7 @@ class EventiRipetutiTest {
   private val lessons = weekly("2026-12-22T17:00", 4)
 
   @Before fun setUp() {
-    calendar = SeriesCalendar()
+    calendar = AospCalendar()
     calendar.series(77L, lessons, hour)
     ShadowContentResolver.registerProviderInternal(CalendarContract.AUTHORITY, calendar)
   }
@@ -234,6 +131,7 @@ class EventiRipetutiTest {
   @Test fun wholeSeriesOnlyWhenAskedAndSaidClearly() {
     val out = delete(context(), "id" to 77, "tutta_la_serie" to true)
     assertTrue(calendar.visible().isEmpty())
+    assertEquals("una serie sincronizzata resta, segnata come eliminata", 1, calendar.rows[77L]!!.getAsInteger(Events.DELETED))
     assertTrue(asked.single().second, asked.single().second.contains("TUTTE le date") && asked.single().second.contains("Si ripete"))
     assertTrue(out.text, out.text.contains("tutta la serie"))
   }
@@ -365,13 +263,341 @@ class EventiRipetutiTest {
   }
 
   @Test fun ordinaryEventStillWorksWithoutADate() {
-    calendar.rows[10L] = ContentValues().apply { put(Events.TITLE, "Dentista finto"); put(Events.DTSTART, at("2026-12-23T15:00")); put(Events.DTEND, at("2026-12-23T16:00")); put(Events.ALL_DAY, 0); put(Events.EVENT_TIMEZONE, rome.id); put(Events.DELETED, 0) }
+    calendar.single(10L) { put(Events.TITLE, "Dentista finto"); put(Events.DTSTART, at("2026-12-23T15:00")); put(Events.DTEND, at("2026-12-23T16:00")) }
     assertUntouched(delete(context(), "id" to 10, "data" to "2026-12-24"))
     modify(context(), "id" to 10, "inizio" to "alle 17")
     assertEquals("l'ora cambia, il giorno resta", at("2026-12-23T17:00") to at("2026-12-23T18:00"), calendar.visible().single { it.first == 10L }.let { it.second to it.third })
     val out = delete(context(), "id" to 10)
     assertEquals(ToolOutcome.COMPLETED, out.result?.outcome)
     assertFalse(out.text, out.text.contains("serie") || out.text.contains("solo la data"))
+  }
+
+  // I calendari che stanno solo sul telefono, e il controllo dopo la scrittura.
+
+  private fun local(id: Long = 77L, extra: ContentValues.() -> Unit = {}) = calendar.series(id, lessons, hour, syncId = null, account = CalendarContract.ACCOUNT_TYPE_LOCAL, extra = extra)
+
+  /** Le date giuste adesso e anche dopo che Android le rifa' tutte: li' ricomparirebbero i fantasmi. */
+  private fun assertDates(expected: List<Long>) {
+    assertEquals("subito dopo", expected.sorted(), calendar.visible().map { it.second })
+    calendar.expandAgain()
+    assertEquals("dopo che Android rifa' le date", expected.sorted(), calendar.visible().map { it.second })
+  }
+
+  @Test fun phoneOnlySeriesLosesJustThatDate() {
+    for ((index, day) in listOf("2026-12-22", "2026-12-29", "2027-01-12").withIndex()) {
+      local()
+      calendar.writes.clear()
+      val out = delete(context(), "id" to 77, "data" to day)
+      assertDates(lessons - lessons[listOf(0, 1, 3)[index]])
+      assertEquals(out.text, ToolOutcome.COMPLETED, out.result?.outcome)
+      assertTrue(out.text, out.text.contains("solo la data $day"))
+      assertTrue("mai un'eccezione qui: ${calendar.writes}", calendar.writes.none { it.contains("exception") })
+    }
+  }
+
+  @Test fun phoneOnlySeriesKeepsTheDatesAlreadyRemoved() {
+    local { put(Events.EXDATE, "20261229T160000Z") }
+    delete(context(), "id" to 77, "data" to "2027-01-05")
+    assertDates(listOf(lessons[0], lessons[3]))
+    // Un testo di prima col suo fuso davanti resta com'e'.
+    local { put(Events.EXDATE, "Europe/Rome;20261229T170000") }
+    delete(context(), "id" to 77, "data" to "2027-01-05")
+    assertDates(listOf(lessons[0], lessons[3]))
+    assertTrue(calendar.rows[77L]!!.getAsString(Events.EXDATE).startsWith("Europe/Rome;20261229T170000"))
+  }
+
+  @Test fun phoneOnlyAllDaySeries() {
+    val days = listOf("2026-12-22", "2026-12-29", "2027-01-05").map(::utc)
+    for (zone in listOf(rome, ZoneId.of("America/New_York"), ZoneId.of("Pacific/Auckland"))) {
+      calendar.series(77L, days, 86_400_000L, allDay = true, zone = "UTC", syncId = null, account = CalendarContract.ACCOUNT_TYPE_LOCAL)
+      val out = delete(context(zone), "id" to 77, "data" to "2026-12-29")
+      assertEquals(zone.id + out.text, ToolOutcome.COMPLETED, out.result?.outcome)
+      assertDates(listOf(days[0], days[2]))
+    }
+  }
+
+  @Test fun phoneOnlyChangeCarriesEverythingAlong() {
+    local {
+      put(Events.DESCRIPTION, "portare il quaderno"); put(Events.AVAILABILITY, 1); put(Events.EVENT_LOCATION, "Aula finta"); put(Events.ACCESS_LEVEL, 2)
+    }
+    calendar.reminders += ContentValues().apply { put("event_id", 77L); put("minutes", 30); put("method", 1) }
+    calendar.attendees += ContentValues().apply { put("event_id", 77L); put("attendeeName", "Persona Finta"); put("attendeeEmail", "finta@example.org") }
+    val out = modify(context(), "id" to 77, "data" to "2026-12-29", "inizio" to "alle 18", "titolo" to "Lezione spostata")
+    assertEquals(out.text, ToolOutcome.COMPLETED, out.result?.outcome)
+    assertTrue(out.text, out.text.contains("solo la data 2026-12-29"))
+    assertDates(lessons - lessons[1] + at("2026-12-29T18:00"))
+    val (id, moved) = calendar.rows.entries.single { it.key >= 900L }.toPair()
+    assertEquals("Lezione spostata", moved.getAsString(Events.TITLE))
+    assertEquals(at("2026-12-29T19:00"), moved.getAsLong(Events.DTEND))
+    assertEquals("portare il quaderno", moved.getAsString(Events.DESCRIPTION))
+    assertEquals("Aula finta", moved.getAsString(Events.EVENT_LOCATION))
+    assertEquals(rome.id, moved.getAsString(Events.EVENT_TIMEZONE))
+    assertEquals(1, moved.getAsInteger(Events.AVAILABILITY))
+    assertEquals(2, moved.getAsInteger(Events.ACCESS_LEVEL))
+    assertEquals(30, calendar.reminders.single { it.getAsLong("event_id") == id }.getAsInteger("minutes"))
+    assertEquals("finta@example.org", calendar.attendees.single { it.getAsLong("event_id") == id }.getAsString("attendeeEmail"))
+    assertEquals("gli avvisi della serie restano", 1, calendar.reminders.count { it.getAsLong("event_id") == 77L })
+  }
+
+  @Test fun phoneOnlyChangeThatWouldLoseSomethingIsRefused() {
+    local()
+    calendar.extended += ContentValues().apply { put("event_id", 77L); put("name", "dato di un'altra app") }
+    val out = modify(context(), "id" to 77, "data" to "2026-12-29", "inizio" to "alle 18")
+    assertUntouched(out)
+    assertTrue(out.text, out.text.contains("app Calendario"))
+    assertTrue("prima di chiedere conferma", asked.isEmpty())
+  }
+
+  @Test fun notYetSyncedSeriesWaits() {
+    calendar.series(77L, lessons, hour, syncId = null, account = "com.google")
+    for (out in listOf(delete(context(), "id" to 77, "data" to "2026-12-22"), modify(context(), "id" to 77, "data" to "2026-12-22", "titolo" to "Altro"))) {
+      assertUntouched(out)
+      assertTrue(out.text, out.text.contains("non e' ancora sincronizzato") && out.text.contains("riprova"))
+    }
+    assertTrue(asked.isEmpty())
+  }
+
+  /** Una data cambiata a parte da un'altra app in un calendario locale: anche solo ritoccarla rovina la serie. */
+  @Test fun phoneOnlySeriesWithDetachedDatesIsLeftAlone() {
+    local()
+    calendar.single(60L) {
+      put(Events.TITLE, "Lezione di prova"); put(Events.DTSTART, at("2026-12-29T19:00")); put(Events.DTEND, at("2026-12-29T20:00"))
+      put(Events.ORIGINAL_ID, 77L); put(Events.ORIGINAL_INSTANCE_TIME, lessons[1]); put(Events.ACCOUNT_TYPE, "LOCAL")
+    }
+    assertUntouched(delete(context(), "id" to 60))
+    assertUntouched(modify(context(), "id" to 60, "titolo" to "Altro"))
+    assertUntouched(delete(context(), "id" to 77, "data" to "2026-12-22"))
+    for (change in listOf("inizio" to "alle 18", "durata_minuti" to 90)) assertUntouched(modify(context(), "id" to 77, "tutta_la_serie" to true, change))
+    // Il titolo invece non rifa' le date.
+    val seen = calendar.visible()
+    assertEquals(ToolOutcome.COMPLETED, modify(context(), "id" to 77, "tutta_la_serie" to true, "titolo" to "Altro").result?.outcome)
+    assertEquals(seen, calendar.visible())
+  }
+
+  /** Su un calendario del telefono una data annullata da un'altra app resta fra le date di Android: la persona non la vede. */
+  @Test fun canceledRowsAreNotDates() = runBlocking {
+    local()
+    calendar.single(60L) {
+      put(Events.TITLE, "Data annullata"); put(Events.DTSTART, lessons[1]); put(Events.DTEND, lessons[1] + hour); put(Events.STATUS, 2)
+      put(Events.ORIGINAL_ID, 77L); put(Events.ORIGINAL_INSTANCE_TIME, lessons[1]); put(Events.ACCOUNT_TYPE, "LOCAL")
+    }
+    val text = EventiCalendarioTool().run(args("da" to "2026-12-28", "a" to "2026-12-30"), context()).text
+    assertFalse(text, text.contains("annullata"))
+    assertTrue("in tabella c'e'", calendar.table().any { it.first == 60L })
+  }
+
+  @Test fun wholeSeriesKeepsEveryDateWithTheNewHourAndLength() {
+    for (phoneOnly in listOf(false, true)) for ((label, change) in listOf("ora" to arrayOf<Pair<String, Any>>("inizio" to "alle 18"), "durata" to arrayOf<Pair<String, Any>>("durata_minuti" to 90))) {
+      setUp()
+      if (phoneOnly) local()
+      calendar.visible()
+      val out = modify(context(), "id" to 77, "tutta_la_serie" to true, *change)
+      val moved = if (label == "ora") lessons.map { it + hour to it + 2 * hour } else lessons.map { it to it + 5_400_000L }
+      assertEquals("locale=$phoneOnly $label: ${out.text}", moved, calendar.visible().map { it.second to it.third })
+      calendar.expandAgain()
+      assertEquals("locale=$phoneOnly $label, dopo", moved, calendar.visible().map { it.second to it.third })
+      assertEquals(out.text, ToolOutcome.COMPLETED, out.result?.outcome)
+    }
+  }
+
+  @Test fun wholeSeriesLengthKeepsTheDatesTakenAwayAndTheChangedOnes() {
+    local { put(Events.EXDATE, "20261229T160000Z") }
+    modify(context(), "id" to 77, "tutta_la_serie" to true, "durata_minuti" to 90)
+    assertDates(lessons - lessons[1])
+    setUp()
+    modify(context(), "id" to 77, "data" to "2026-12-29", "inizio" to "alle 19")
+    val out = modify(context(), "id" to 77, "tutta_la_serie" to true, "durata_minuti" to 90)
+    assertEquals(out.text, ToolOutcome.COMPLETED, out.result?.outcome)
+    assertDates(lessons - lessons[1] + at("2026-12-29T19:00"))
+  }
+
+  @Test fun seriesDamageIsUndoneOrSaid() {
+    for (change in listOf("inizio" to "alle 18", "titolo" to "Altro")) {
+      setUp()
+      calendar.visible()
+      var once = true
+      calendar.damage = { if (once) { once = false; instances[77L] = instances[77L]!!.take(2) } }
+      val out = modify(context(), "id" to 77, "tutta_la_serie" to true, change)
+      assertEquals("titolo di prima", "Lezione di prova", calendar.rows[77L]!!.getAsString(Events.TITLE))
+      if (change.first == "inizio") {
+        assertTrue(out.text, out.text.startsWith("errore") && out.text.contains("rimesso tutto com'era"))
+        assertDates(lessons)
+      } else assertTrue("mai «fatto»: ${out.text}", out.result?.outcome == ToolOutcome.UNCERTAIN || out.text.startsWith("errore"))
+    }
+  }
+
+  /** Una data cambiata a parte e gia' sul server resta visibile finche' non si sincronizza: non e' «tolta tutta la serie». */
+  @Test fun deletingTheSeriesSaysWhatIsStillThere() {
+    modify(context(), "id" to 77, "data" to "2026-12-22", "inizio" to "alle 18")
+    calendar.rows.values.last().put(Events._SYNC_ID, "sync-900")
+    val out = delete(context(), "id" to 77, "tutta_la_serie" to true)
+    assertEquals(out.text, ToolOutcome.UNCERTAIN, out.result?.outcome)
+    assertTrue(out.text, out.text.contains("si vedono ancora"))
+  }
+
+  @Test fun damageIsUndoneAndNeverCalledDone() {
+    for (phoneOnly in listOf(false, true)) for (change in listOf(false, true)) {
+      setUp()
+      if (phoneOnly) local()
+      calendar.visible()
+      var once = true
+      calendar.damage = { if (once) { once = false; instances.remove(77L) } }
+      val out = if (change) modify(context(), "id" to 77, "data" to "2026-12-22", "inizio" to "alle 18") else delete(context(), "id" to 77, "data" to "2026-12-22")
+      assertTrue("locale=$phoneOnly modifica=$change: ${out.text}", out.text.startsWith("errore") && out.text.contains("rimesso tutto com'era"))
+      assertDates(lessons)
+      assertEquals("nessuna riga in piu'", setOf(77L), calendar.rows.keys)
+    }
+  }
+
+  @Test fun damageThatCannotBeUndoneIsSaid() {
+    for (phoneOnly in listOf(false, true)) {
+      setUp()
+      if (phoneOnly) local()
+      calendar.damage = { visible(); instances[77L] = listOf(lessons[3] to lessons[3] + hour) }
+      val out = delete(context(), "id" to 77, "data" to "2026-12-22")
+      assertEquals(out.text, ToolOutcome.UNCERTAIN, out.result?.outcome)
+      assertTrue(out.text, out.text.contains("Controlla nell'app Calendario"))
+    }
+  }
+
+  /** Se l'eccezione e' gia' arrivata al server, toglierla vorrebbe dire cancellare la data anche li'. */
+  @Test fun anExceptionAlreadyOnTheServerIsNotDeleted() {
+    calendar.visible()
+    calendar.damage = { visible(); instances.remove(77L); rows[900L]?.put(Events._SYNC_ID, "sync-900") }
+    val out = delete(context(), "id" to 77, "data" to "2026-12-22")
+    assertEquals(ToolOutcome.UNCERTAIN, out.result?.outcome)
+    assertTrue(calendar.writes.none { it.startsWith("delete") })
+  }
+
+  @Test fun changingADetachedDateChecksTheOthers() {
+    modify(context(), "id" to 77, "data" to "2026-12-22", "inizio" to "alle 18")
+    val id = calendar.rows.keys.last().toInt()
+    val moved = modify(context(), "id" to id, "inizio" to "alle 19")
+    assertEquals(moved.text, ToolOutcome.COMPLETED, moved.result?.outcome)
+    assertDates(lessons.drop(1) + at("2026-12-22T19:00"))
+    var once = true
+    calendar.damage = { if (once) { once = false; instances.remove(id.toLong()) } }
+    val out = modify(context(), "id" to id, "inizio" to "alle 20")
+    assertTrue(out.text, out.text.contains("rimesso tutto com'era"))
+    assertDates(lessons.drop(1) + at("2026-12-22T19:00"))
+    // Se a sparire sono le altre date, ritoccare questa non le riporta: allora si dice.
+    calendar.damage = { instances.remove(77L) }
+    val lost = delete(context(), "id" to id)
+    assertEquals(lost.text, ToolOutcome.UNCERTAIN, lost.result?.outcome)
+  }
+
+  @Test fun yearlySeriesIsCheckedToo() {
+    val birthdays = (0L..3L).map { ZonedDateTime.of(LocalDateTime.parse("2026-12-24T10:00"), rome).plusYears(it).toInstant().toEpochMilli() }
+    calendar.series(70L, birthdays, hour, rule = "FREQ=YEARLY;COUNT=4")
+    calendar.rows.remove(77L)
+    assertEquals(ToolOutcome.COMPLETED, delete(context(), "id" to 70, "data" to "2026-12-24").result?.outcome)
+    assertDates(birthdays.drop(1))
+  }
+
+  // Che cosa mostra l'elenco (R1).
+
+  @Test fun allDayEventsShowTheirRealDays() = runBlocking {
+    calendar.series(82L, listOf(utc("2026-12-29")), 86_400_000L, allDay = true, zone = "UTC", rule = "FREQ=DAILY;COUNT=1")
+    calendar.single(83L) { put(Events.TITLE, "Ferie di prova"); put(Events.DTSTART, utc("2027-01-02")); put(Events.DTEND, utc("2027-01-07")); put(Events.ALL_DAY, 1); put(Events.EVENT_TIMEZONE, "UTC") }
+    for (zone in listOf(rome, ZoneId.of("America/New_York"), ZoneId.of("Pacific/Auckland"))) {
+      val text = EventiCalendarioTool().run(args("da" to "2026-12-23", "a" to "2027-01-10"), context(zone)).text
+      assertTrue("${zone.id}: $text", text.contains("#82 2026-12-29 (mar) tutto il giorno"))
+      assertTrue("${zone.id}: $text", text.contains("#83 2027-01-02 (sab) → 2027-01-06 (mer) tutto il giorno"))
+      val before = EventiCalendarioTool().run(args("da" to "2026-12-28", "a" to "2026-12-28"), context(zone)).text
+      assertFalse("${zone.id}: il giorno prima non c'e': $before", before.contains("#82"))
+    }
+    assertTrue(EventiCalendarioTool().run(args("da" to "boh"), context()).text.startsWith("errore"))
+  }
+
+  // L'ora di tutta la serie (R2, R3).
+
+  @Test fun anotherTimeZoneIsNotGuessedForTheWholeSeries() {
+    for (home in listOf("UTC", "America/New_York")) {
+      calendar.series(85L, weekly("2026-10-06T17:00", 20), hour, zone = home)
+      val out = modify(context(), "id" to 85, "tutta_la_serie" to true, "inizio" to "alle 18")
+      assertUntouched(out)
+      assertTrue(out.text, out.text.contains("altro fuso"))
+    }
+    // Berlino segna sempre la stessa ora di Roma.
+    calendar.series(85L, weekly("2026-10-06T17:00", 20), hour, zone = "Europe/Berlin")
+    assertEquals(ToolOutcome.COMPLETED, modify(context(), "id" to 85, "tutta_la_serie" to true, "inizio" to "alle 18").result?.outcome)
+    assertEquals(weekly("2026-10-06T18:00", 20), calendar.visible().filter { it.first == 85L }.map { it.second })
+  }
+
+  @Test fun seriesEndMovesWithTheClockAcrossDaylightSaving() {
+    fun daily(first: String, count: Long) = (0L until count).map { ZonedDateTime.of(LocalDateTime.parse(first), rome).plusDays(it).toInstant().toEpochMilli() }
+    calendar.series(86L, daily("2027-03-28T01:00", 22), hour, rule = "FREQ=DAILY;UNTIL=20270417T230000Z")
+    val out = modify(context(), "id" to 86, "tutta_la_serie" to true, "inizio" to "alle 4")
+    assertEquals(out.text, "FREQ=DAILY;UNTIL=20270418T020000Z", calendar.rows[86L]!!.getAsString(Events.RRULE))
+    assertEquals("nessuna data persa o aggiunta", daily("2027-03-28T04:00", 22), calendar.visible().filter { it.first == 86L }.map { it.second })
+    calendar.series(87L, daily("2027-10-31T01:00", 10), hour, rule = "FREQ=DAILY;UNTIL=20271109T000000Z")
+    modify(context(), "id" to 87, "tutta_la_serie" to true, "inizio" to "alle 4")
+    assertEquals(daily("2027-10-31T04:00", 10), calendar.visible().filter { it.first == 87L }.map { it.second })
+    // Le 2:30 del 28 marzo non esistono: tutta la serie finirebbe alle 3:30.
+    calendar.series(88L, daily("2027-03-28T01:00", 5), hour, rule = "FREQ=DAILY;COUNT=5")
+    calendar.writes.clear()
+    assertUntouched(modify(context(), "id" to 88, "tutta_la_serie" to true, "inizio" to "alle 2:30"))
+  }
+
+  // Le ricevute riaperte (R4, R10) e gli eventi con la durata (R11).
+
+  private fun reopened(tool: String, arguments: String, out: ToolOutput): ToolOutput = runBlocking {
+    val db = androidx.room.Room.inMemoryDatabaseBuilder(app, dev.pampa.pampai.core.assistant.db.PampaiDatabase::class.java).allowMainThreadQueries().build()
+    try {
+      val actions = dev.pampa.pampai.core.assistant.receipts.ReceiptActions(app, db, mockk(relaxed = true), mockk(relaxed = true), dev.pampa.pampai.core.assistant.tools.RegistryHolder(), mockk(relaxed = true))
+      actions.reconcile(dev.pampa.pampai.core.assistant.db.OperationEntity("op", 1, "linea", 2, "tentativo", "eq", tool, arguments, true, out.result!!.outcome.name, 1L, 1L, out.text,
+        dev.pampa.pampai.core.assistant.receipts.ReceiptCodec.encode(out.result!!).toString()))!!
+    } finally { db.close() }
+  }
+
+  @Test fun uncertainSingleDateIsCheckedAgainAsASingleDate() {
+    calendar.refusal = "guasto"
+    val out = delete(context(), "id" to 77, "data" to "2026-12-22")
+    assertEquals(ToolOutcome.UNCERTAIN, out.result?.outcome)
+    val asking = """{"id":77,"data":"2026-12-22"}"""
+    val still = reopened("evento_elimina", asking, out)
+    assertEquals(ToolOutcome.UNCERTAIN, still.result?.outcome)
+    assertFalse(still.text, still.text.contains("tutta la serie"))
+    assertTrue(still.text, still.text.contains("solo la data 2026-12-22"))
+    // Una ricevuta di prima, che aveva solo l'id della serie: nemmeno quella parla della serie intera.
+    val old = reopened("evento_elimina", asking, CalendarReceipts.uncertain("Invio eliminazione non verificato", 77L))
+    assertEquals(ToolOutcome.UNCERTAIN, old.result?.outcome)
+    assertFalse(old.text, old.text.contains("tutta la serie"))
+    // Se la data poi e' stata tolta davvero, riaprendo si vede.
+    calendar.refusal = null
+    delete(context(), "id" to 77, "data" to "2026-12-22")
+    val now = reopened("evento_elimina", asking, out)
+    assertEquals(now.text, ToolOutcome.COMPLETED, now.result?.outcome)
+  }
+
+  @Test fun phoneOnlyReceiptIsConfirmedAgainLater() {
+    local()
+    val out = delete(context(), "id" to 77, "data" to "2026-12-22")
+    val again = reopened("evento_elimina", """{"id":77,"data":"2026-12-22"}""", out)
+    assertEquals(again.text, ToolOutcome.COMPLETED, again.result?.outcome)
+    assertTrue(again.text, again.text.contains("solo la data 2026-12-22"))
+    val changed = modify(context(), "id" to 77, "data" to "2026-12-29", "inizio" to "alle 18")
+    val later = reopened("evento_modifica", """{"id":77,"data":"2026-12-29"}""", changed)
+    assertEquals(later.text, ToolOutcome.COMPLETED, later.result?.outcome)
+    assertTrue(later.text, later.text.contains("solo la data 2026-12-29"))
+  }
+
+  @Test fun seriesMadeOnlyOfListedDatesIsASeriesInTheReceipt() = runBlocking {
+    calendar.single(86L) { put(Events.TITLE, "Prova"); put(Events.DTSTART, lessons[0]); put(Events.DURATION, "PT1H"); put(Events.RDATE, "20261222T160000Z,20261224T160000Z") }
+    val out = CalendarReceipts.verify(app, 86L, ContentValues().apply { put(Events.TITLE, "Prova") })
+    assertTrue(out.text, out.text.contains("tutta la serie"))
+    assertNull(out.result?.card)
+  }
+
+  @Test fun anEventStoredWithADurationKeepsIt() {
+    for ((text, length) in listOf("P3600S" to hour, "PT1H30M" to 5_400_000L, "P1DT2H" to 93_600_000L)) {
+      calendar.single(12L) { put(Events.TITLE, "Prova"); put(Events.DTSTART, at("2026-12-23T15:00")); put(Events.DURATION, text) }
+      val out = modify(context(), "id" to 12, "inizio" to "alle 17")
+      assertEquals("$text: ${out.text}", ToolOutcome.COMPLETED, out.result?.outcome)
+      val row = calendar.rows[12L]!!
+      assertEquals(at("2026-12-23T17:00") + length, row.getAsLong(Events.DTEND))
+      assertNull(row.getAsString(Events.DURATION))
+    }
   }
 
   // Le ferie di piu' giorni.

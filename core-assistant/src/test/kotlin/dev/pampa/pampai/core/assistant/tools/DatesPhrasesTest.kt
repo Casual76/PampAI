@@ -79,6 +79,52 @@ class DatesPhrasesTest {
     "alle 18 di venerdì" to "2026-12-25T18:00",
     "alle 18:30 del 23 dicembre" to "2026-12-23T18:30",
     "venerdì prossimo alle 9" to "2026-12-25T09:00",
+    // Dalla revisione indipendente: quelle che andavano gia' bene e quelle che sbagliavano in silenzio.
+    "il 3 alle 7" to "2027-01-03T07:00",
+    "alle 12 e 30 di notte" to "2026-12-22T00:30",
+    "domani alle 8 meno 10" to "2026-12-22T07:50",
+    "lunedì prossimo" to "2026-12-28T09:00",
+    "venerdì prossimo" to "2026-12-25T09:00",
+    "domani alle 12 am" to "2026-12-22T00:00",
+    "domani alle 12:30 am" to "2026-12-22T00:30",
+    "mercoledì 23.12" to "2026-12-23T09:00",
+    "lunedì 21.12" to "2026-12-21T09:00",
+    "venerdì 25.12" to "2026-12-25T09:00",
+    "8.05 del 12.09" to "2027-09-12T08:05",
+    // Le frasi nuove, scelte per provare a romperlo.
+    "domani alle 12 pm" to "2026-12-22T12:00",
+    "domani alle 11 am" to "2026-12-22T11:00",
+    "domani mattina alle 9 am" to "2026-12-22T09:00",
+    "domani alle 6 e mezza pm" to "2026-12-22T18:30",
+    "domani alle 9 p.m." to "2026-12-22T21:00",
+    "domani alle 8.05" to "2026-12-22T08:05",
+    "mercoledì alle 8.05" to "2026-12-23T08:05",
+    "mercoledì 8.05" to "2026-12-23T08:05",
+    "venerdì 7.10" to "2026-12-25T07:10",
+    "domani 22.12" to "2026-12-22T09:00",
+    "domani 10.12" to "2026-12-22T10:12",
+    "mercoledì 23.12 alle 8.05" to "2026-12-23T08:05",
+    "alle 8.05 di mercoledì 23.12" to "2026-12-23T08:05",
+    "il 10.12 alle 9" to "2027-12-10T09:00",
+    "mercoledì 30.12" to "2026-12-30T09:00",
+    "12.09 18.30" to "2027-09-12T18:30",
+    "l'8 alle 18" to "2027-01-08T18:00",
+    "l'11 gennaio alle 9" to "2027-01-11T09:00",
+    "l'1 alle 8" to "2027-01-01T08:00",
+    "alle 8 dell'1" to "2027-01-01T08:00",
+    "entro le 18" to "2026-12-21T18:00",
+    "per le 10 di domani" to "2026-12-22T10:00",
+    "domani all'una e mezza di notte" to "2026-12-22T01:30",
+    "verso l'1 di notte" to "2026-12-22T01:00",
+    "domani all'una del pomeriggio" to "2026-12-22T13:00",
+    "domani alle 01:00" to "2026-12-22T01:00",
+    "domani alle 18:30:59" to "2026-12-22T18:30",
+    "dopo domani alle 7" to "2026-12-23T07:00",
+    "domani alle 7 del pomeriggio" to "2026-12-22T19:00",
+    "domani alle ore 9 e 5" to "2026-12-22T09:05",
+    "29/2 alle 9" to "2028-02-29T09:00",
+    "il 31 alle 9" to "2026-12-31T09:00",
+    "giovedì 24 dicembre alle dieci meno un quarto" to "2026-12-24T09:45",
   )
 
   /** Meglio un errore, che fa richiedere, di un giorno o un'ora inventati. */
@@ -88,6 +134,13 @@ class DatesPhrasesTest {
     "dopo le 18", "domani dalle 18 alle 19", "domani alle 18 e alle 19", "lunedì e mercoledì alle 8", "domani e dopodomani alle 8",
     "fra due ore", "fra 2 giorni alle 18", "lunedì 23 dicembre alle 18", "domani 25 dicembre alle 18", "il 31 febbraio alle 8",
     "venerdì 25/13 alle 8", "2026-12-23T08:30:00Z", "domani alle 18:30 e mezza",
+    // Dalla revisione indipendente.
+    "dopodomani mattina", "tra un quarto d'ora", "stasera", "verso l'1", "entro l'1", "per l'1", "circa l'1", "in 10", "per 10", "entro 10",
+    "domani alle 11 del pomeriggio", "domani alle 18:30:99", "domani all'una", "domani alle 1",
+    // Le frasi nuove, scelte per provare a romperlo.
+    "venerdì 7.05", "venerdì 15.01", "12.10", "8.05 12.09", "domani all'una e mezza", "domani per 10", "verso 10", "domani alle 13 am", "domani alle 13 di mattina",
+    "domani alle 8 del pomeriggio", "mezzogiorno di sera", "in 10 minuti", "tra 10", "entro 2 ore", "domani tra le 8 e le 9", "domani alle 8 o alle 9", "domani non alle 8",
+    "ogni lunedì alle 8", "il 32 alle 8", "31.11 alle 8", "domani alle 7 e 75", "martedì 23.12 alle 8", "la settimana prossima", "a fine mese", "30 febbraio", "domani alle 8 alle 9",
   )
 
   @Test fun phrasesAreUnderstood() {
@@ -122,6 +175,10 @@ class DatesPhrasesTest {
     )
     assertEquals(cases, cases.mapValues { Dates.parseTime(it.key) })
     assertEquals(null, Dates.parseTime("7 o 8"))
+    assertEquals("dalla revisione: prima si capiva", LocalTime.of(18, 30), Dates.parseTime("6 e mezza pm"))
+    assertEquals(LocalTime.MIDNIGHT, Dates.parseTime("12:00 am"))
+    assertEquals(LocalTime.of(8, 5), Dates.parseTime("8.05"))
+    assertEquals(LocalTime.of(23, 12), Dates.parseTime("23.12"))
   }
 
   @Test fun datesAloneForSearches() {
@@ -129,5 +186,11 @@ class DatesPhrasesTest {
     assertEquals(LocalDate.of(2027, 1, 8), Dates.parse("venerdì 8 gennaio", today))
     assertEquals(LocalDate.of(2027, 9, 12), Dates.parse("12.09.2027", today))
     assertEquals(LocalDate.of(2026, 12, 23), Dates.parse("2026-12-23 (mer)", today))
+    assertEquals(LocalDate.of(2026, 12, 23), Dates.parse("dopo domani", today))
+    assertEquals(LocalDate.of(2026, 12, 23), Dates.parse("23.12", today))
+    assertEquals(LocalDate.of(2026, 12, 23), Dates.parse("mercoledì 23.12", today))
+    assertEquals(LocalDate.of(2026, 12, 23), Dates.parse("il 23", today))
+    assertEquals(LocalDate.of(2027, 1, 8), Dates.parse("venerdì 8", today))
+    assertEquals("il 9 non e' un venerdi'", null, Dates.parse("venerdì 9", today))
   }
 }

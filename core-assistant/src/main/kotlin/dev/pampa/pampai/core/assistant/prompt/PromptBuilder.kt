@@ -225,7 +225,7 @@ object PromptBuilder {
     if (p.followUps && p.mode == AskMode.TEXT && p.surface == Surface.APP) appendLine(FOLLOW_UPS_LINE)
     appendLine()
     appendLine("Dove sei: ${if (p.surface == Surface.SESSION) "sopra un'altra app, richiamata dal tasto di accensione (l'utente vede una card di vetro)" else "nella chat di PampAI"}.")
-    appendLine("Azioni: ${if (p.actionsEnabled) "abilitate" else if (p.settingsTool) "disabilitate dall'utente (puoi solo leggere; se ti chiede di riattivarle, usa `imposta`)" else "disabilitate dall'utente (puoi solo leggere: se ti chiede di fare, digli di riattivarle nelle impostazioni)"}.")
+    appendLine("Azioni: ${if (p.actionsEnabled) "abilitate" else if (p.settingsTool) "disabilitate dall'utente (puoi solo leggere, ma i promemoria di PampAI li crei e li togli lo stesso; se ti chiede di riattivarle, usa `imposta`)" else "disabilitate dall'utente (puoi solo leggere, ma i promemoria di PampAI li crei e li togli lo stesso: per il resto digli di riattivarle nelle impostazioni)"}.")
     appendLine("Aree di PampAI: ${p.connectedApps}")
     if (p.reachableApps.isNotEmpty()) {
       appendLine("Altre app collegate (le raggiungi con `cerca_strumenti`):")

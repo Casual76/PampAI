@@ -45,7 +45,7 @@ object Dates {
     when (text) {
       "oggi" -> return today
       "domani" -> return today.plusDays(1)
-      "dopodomani" -> return today.plusDays(2)
+      "dopodomani", "dopo domani" -> return today.plusDays(2)
       "ieri" -> return today.minusDays(1)
       "l altro ieri", "l'altro ieri", "altro ieri" -> return today.minusDays(2)
     }
@@ -53,6 +53,14 @@ object Dates {
     runCatching { return LocalDate.parse(text, italian) }
     runCatching { return LocalDate.parse(text, italianShort) }
     explicitDate(text, today)?.let { return it.first }
+    // Qui si cerca solo un giorno: "23.12" e "il 23" non possono essere ore.
+    val plain = text.replace("'", " ").replace(Regex(" +"), " ").trim()
+    dottedDate.findAll(plain).firstNotNullOfOrNull { m -> upcoming(m.groupValues[2].toInt(), m.groupValues[1].toInt(), today) }?.let { return it }
+    monthDayIn(plain, today)?.let { return it.date }
+    // "venerdi' 8": vale solo se il giorno 8 e' davvero un venerdi'.
+    weekdayNumber.find(plain)?.let { m ->
+      return upcomingMonthDay(m.groupValues[1].toInt(), today)?.takeIf { it.dayOfWeek == weekdayWord.find(m.value)?.let { w -> weekday(w.groupValues[2]) } }
+    }
     // "lunedi'" con l'apostrofo al posto dell'accento e' la grafia piu' comune del modello.
     val words = text.split(" ").map { it.trim('\'', '.') }
     val day = words.firstNotNullOfOrNull { weekdays[it] } ?: return null
@@ -80,16 +88,20 @@ object Dates {
   private val spokenDate = Regex("(?<![\\d.:])(\\d{1,2}|primo)\\s+(?:di\\s+)?($MONTHS)(?![a-z])(?:\\s+(?:del\\s+)?(\\d{4})(?![\\d:.]))?")
   private val slashDate = Regex("(?<![\\d./:-])(\\d{1,2})/(\\d{1,2})(?![\\d./:-])")
   private val dottedDate = Regex("(?<![\\d./:-])(\\d{1,2})\\.(\\d{1,2})(?![\\d./:-])")
-  private val monthDay = Regex("\\b(?:il|giorno|del|dell|dal|al|l)\\s+(\\d{1,2})(?![\\d./:-])(?!\\s+(?:e|meno)\\b)")
+  /** «il 23», «dell'8». Con l'apostrofo solo 1, 8 e 11: «l'1» da solo e' un'ora, «l'8» no (l'ora e' «le 8»). */
+  private val monthDay = Regex("\\b(?:(?:il|giorno|del|dal|al)\\s+(\\d{1,2})|dell\\s+(1|8|11)|l\\s+(8|11)|l\\s+(1)(?=.*\\b(?:alle|ore)\\b))(?![\\d./:-])(?!\\s+(?:e|meno)\\b)")
   private val weekdayNumber = Regex("\\b(?:$DAYS)\\s+(\\d{1,2})(?=\\s+(?:alle|all|ore|a mezz|\\d{1,2}[:.]\\d{2})|\\s*$)")
   private val weekdayWord = Regex("\\b(?:(prossim[oa]|scors[oa]|passat[oa]|quest[oa])\\s+)?($DAYS)\\b(?:\\s+(prossim[oa]|scors[oa]|passat[oa])\\b)?")
   private val relativeWord = Regex("\\b(oggi|domani|dopodomani|dopo domani|ieri|l altro ieri|altro ieri|domattina|stamattina|stamani|stamane|stasera|stanotte)\\b")
-  private val dayPart = Regex("\\b(?:(?:di|del|della|dell|nel|in|la|il)\\s+)?(mattina|mattino|mattinata|pomeriggio|sera|serata|notte)\\b|(?<=\\d)\\s*(am|pm)\\b")
+  private val dayPart = Regex("\\b(?:(?:di|del|della|dell|nel|in|la|il)\\s+)?(mattina|mattino|mattinata|pomeriggio|sera|serata|notte)\\b|(?:(?<=\\d)|\\b)(am|pm)\\b")
 
   private const val BEFORE = "(?:(?:alle|alla|all|ore|ora|h|a|le|l|la|il|di|del|dell|della|giorno|verso|circa|per|entro|al|nel|in)\\s+)*"
   private const val AFTER = "(?:\\s+(?:in punto|precise|precisa|esatte|circa|di|del|dell|della|il|giorno|l))*"
   private val fillersOnly = Regex("^(?:(?:a|le|l|la|il|di|del|dell|della|giorno|verso|circa|per|entro|al|nel|in)(?:\\s+|$))*$")
-  private val clock = Regex("^$BEFORE(?:(\\d{1,2})(?:[:.h](\\d{2})(?::\\d{2}(?:\\.\\d+)?)?)?|(mezzogiorno|mezzanotte))(?:\\s+(e|meno)\\s+(\\d{1,2})(?:\\s+minuti)?)?$AFTER$")
+  private val clock = Regex("^$BEFORE(?:(\\d{1,2})(?:[:.h](\\d{2})(?::[0-5]\\d(?:\\.\\d+)?)?)?|(mezzogiorno|mezzanotte))(?:\\s+(e|meno)\\s+(\\d{1,2})(?:\\s+minuti)?)?$AFTER$")
+
+  /** Le parole che annunciano un'ora: senza, «per 10» o «in 10» non si sa che cosa siano. */
+  private val clockMarkers = setOf("alle", "alla", "all", "ore", "ora", "h", "le", "l")
 
   /** I numeri a parole fino a 59, per «alle sei e venti». */
   private val numberWords: Map<String, Int> = buildMap {
@@ -129,21 +141,55 @@ object Dates {
     return null
   }
 
-  /** Le date che si capiscono solo dal resto della frase: «il 23», «venerdi' 25 alle 18», «12.09 alle 18». */
-  private fun contextDate(text: String, today: LocalDate): Pair<LocalDate, IntRange>? {
-    for (m in dottedDate.findAll(text)) {
-      val before = text.substring(0, m.range.first).trimEnd()
-      if (Regex("(?:^|\\s)(?:alle|all|ore|le|h)$").containsMatchIn(before)) continue
-      val others = text.removeRange(m.range)
-      val named = Regex("(?:^|\\s)(?:il|giorno|del|dal|al)$").containsMatchIn(before)
-      if (!named && !Regex("\\d|mezzogiorno|mezzanotte|\\balle\\b").containsMatchIn(others)) continue
-      upcoming(m.groupValues[2].toInt(), m.groupValues[1].toInt(), today)?.let { return it to m.range }
+  /** Una data trovata e dove sta; [date] e' `null` se il numero puo' essere un giorno o un'ora e niente lo decide. */
+  private class Found(val date: LocalDate?, val range: IntRange)
+
+  private fun monthDayIn(text: String, today: LocalDate): Found? = monthDay.find(text)?.let { m ->
+    upcomingMonthDay(m.groupValues.drop(1).first { it.isNotEmpty() }.toInt(), today)?.let { Found(it, m.range) }
+  }
+
+  /** «23.12» e' una data o un'ora? Lo dicono le parole accanto, poi il calendario; se resta il dubbio, non si indovina. */
+  private fun dottedIn(text: String, today: LocalDate, part: Boolean): Found? {
+    class Dotted(val match: MatchResult) {
+      val day = match.groupValues[1].toInt()
+      val other = match.groupValues[2].toInt()
+      val date = upcoming(other, day, today)
+      val clock = day <= 23 && other <= 59 && match.groupValues[2].length == 2
+      private val before = text.substring(0, match.range.first).trimEnd()
+      val saysClock = Regex("(?:^|\\s)(?:alle|alla|all|ore|le|h)$").containsMatchIn(before)
+      val saysDate = Regex("(?:^|\\s)(?:il|giorno|del|dell|dal|al)$").containsMatchIn(before)
     }
-    monthDay.find(text)?.let { m -> upcomingMonthDay(m.groupValues[1].toInt(), today)?.let { return it to m.range } }
+    val all = dottedDate.findAll(text).map { Dotted(it) }.toList()
+    all.firstOrNull { it.saysDate && it.date != null }?.let { return Found(it.date, it.match.range) }
+    val open = all.filter { !it.saysClock && !it.saysDate && it.date != null }
+    val candidate = open.firstOrNull() ?: return null
+    if (!candidate.clock) return Found(candidate.date, candidate.match.range)
+    // L'ora e' gia' scritta altrove: allora questa e' la data. Due numeri uguali di forma («8.05 12.09») restano un dubbio.
+    if (open.size > 1) return Found(null, candidate.match.range)
+    val rest = text.removeRange(candidate.match.range)
+    if (Regex("\\d[:.]\\d{2}|mezzogiorno|mezzanotte|\\b(?:alle|all|ore)\\b").containsMatchIn(rest)) return Found(candidate.date, candidate.match.range)
+    if (part) return null
+    val relative = relativeWord.find(rest)?.value
+    if (relative != null) {
+      val said = parse(relative.replace("l altro", "l'altro"), today)
+      return if (said == candidate.date) Found(candidate.date, candidate.match.range) else null
+    }
+    val said = weekdayWord.find(rest)?.let { weekday(it.groupValues[2]) } ?: return Found(null, candidate.match.range)
+    return when {
+      candidate.date!!.dayOfWeek != said -> null
+      candidate.date == today.with(TemporalAdjusters.nextOrSame(said)) -> Found(candidate.date, candidate.match.range)
+      else -> Found(null, candidate.match.range)
+    }
+  }
+
+  /** Le date che si capiscono solo dal resto della frase: «il 23», «venerdi' 25 alle 18», «mercoledi' 23.12». */
+  private fun contextDate(text: String, today: LocalDate): Found? {
+    dottedIn(text, today, dayPart.containsMatchIn(text))?.let { return it }
+    monthDayIn(text, today)?.let { return it }
     weekdayNumber.find(text)?.let { m ->
       val number = m.groups[1]!!
       if (m.range.last < text.trimEnd().length - 1 || number.value.toInt() > 23) {
-        upcomingMonthDay(number.value.toInt(), today)?.let { return it to number.range }
+        upcomingMonthDay(number.value.toInt(), today)?.let { return Found(it, number.range) }
       }
     }
     return null
@@ -164,7 +210,7 @@ object Dates {
   private fun read(raw: String?, today: LocalDate, checkDate: Boolean): Moment? {
     // «18,30» e' un'ora: la virgola si perderebbe con la punteggiatura.
     val typed = (raw ?: return null).replace(Regex("(?<![\\d./:-])(\\d{1,2}),(\\d{2})(?![\\d:])"), "$1:$2")
-    var text = Text.normalize(typed).replace("'", " ").replace(Regex("(?<!\\d)[.:-]+|[.:-]+(?=\\s|$)"), " ").replace(Regex(" +"), " ").trim()
+    var text = Text.normalize(typed).replace("'", " ").replace(Regex("(?<![a-z])([ap])\\.m\\b"), "$1m").replace(Regex("(?<!\\d)[.:-]+|[.:-]+(?=\\s|$)"), " ").replace(Regex(" +"), " ").trim()
     if (text.isEmpty()) return null
 
     if (checkDate) {
@@ -175,8 +221,11 @@ object Dates {
         if (m.range.last == text.length - 1 && number <= 23 && upcomingMonthDay(number, today)?.dayOfWeek == day) return null
       }
     }
-    val written = explicitDate(text, today) ?: contextDate(text, today)
-    written?.let { text = text.replaceRange(it.second, " ") }
+    val written = explicitDate(text, today)?.let { Found(it.first, it.second) } ?: (if (checkDate) contextDate(text, today) else null)
+    if (written != null) {
+      if (written.date == null) return null
+      text = text.replaceRange(written.range, " ")
+    }
 
     var part: String? = null
     var tonight = false
@@ -205,7 +254,7 @@ object Dates {
     text = text.replace(weekdayWord, " ")
 
     val date = when {
-      written != null -> written.first
+      written != null -> written.date
       relative != null -> relative
       named != null -> parse(named.first.let(::longDay) + " " + named.second, today)
       else -> null
@@ -217,12 +266,17 @@ object Dates {
 
     for (m in dayPart.findAll(text)) {
       val found = when (val word = m.groupValues[1].ifEmpty { m.groupValues[2] }) {
-        "mattino", "mattinata", "am" -> "mattina"
+        "mattino", "mattinata" -> "mattina"
         "serata" -> "sera"
         else -> word
       }
-      if (part != null && part != found) return null
-      part = found
+      part = when {
+        part == null || part == found -> found
+        part == "mattina" && found == "am" || part == "am" && found == "mattina" -> "am"
+        found == "pm" && (part == "pomeriggio" || part == "sera") -> part
+        part == "pm" && (found == "pomeriggio" || found == "sera") -> found
+        else -> return null
+      }
     }
     text = text.replace(dayPart, " ").replace(Regex(" +"), " ").trim()
 
@@ -230,20 +284,27 @@ object Dates {
       // «venerdi' sera» senza un'ora: non si inventa quale.
       return if (part != null || date == null) null else Moment(date, null)
     }
-    val time = clockTime(text, part) ?: return null
+    val time = clockTime(text, part, sure = checkDate) ?: return null
     val midnightAhead = text.contains("mezzanotte") && date != null && (part == "sera" || relative == today)
     return Moment(if (midnightAhead) date!!.plusDays(1) else date, time, tonight)
   }
 
   private fun weekday(word: String): DayOfWeek = weekdays.entries.first { it.key.startsWith(word.take(3)) }.value
 
-  private fun clockTime(text: String, part: String?): LocalTime? {
+  private fun clockTime(text: String, part: String?, sure: Boolean): LocalTime? {
     val words = text.replace(Regex("\\be mezz[ao]\\b"), "e 30").replace(Regex("\\be tre quarti\\b"), "e 45").replace(Regex("\\b(e|meno) (?:un )?quarto\\b"), "$1 15")
       .split(" ").joinToString(" ") { numberWords[it]?.toString() ?: it }
     val m = clock.find(words) ?: return null
     val name = m.groupValues[3]
+    val bare = m.groupValues[2].isEmpty() && m.groupValues[4].isEmpty() && part == null
+    if (name.isEmpty() && bare) {
+      val before = words.substring(0, m.groups[1]!!.range.first).trim().split(" ").filter { it.isNotEmpty() }
+      if (before.isNotEmpty() && before.none { it in clockMarkers }) return null
+    }
+    // «domani all'una»: di notte o di giorno? Nessuna delle due si da' per buona. «1:00» invece e' un'ora scritta per intero.
+    if (sure && part == null && m.groupValues[1] == "1" && m.groupValues[2].isEmpty()) return null
     val hour = when (name) {
-      "mezzogiorno" -> 12
+      "mezzogiorno" -> if (part == null || part == "mattina") 12 else return null
       "mezzanotte" -> if (part == null || part == "sera" || part == "notte") 0 else return null
       else -> hourOf(m.groupValues[1].toInt(), part) ?: return null
     }
@@ -262,7 +323,8 @@ object Dates {
   private fun hourOf(hour: Int, part: String?): Int? = when (part) {
     null -> hour.takeIf { it in 0..23 }
     "mattina" -> hour.takeIf { it in 0..12 }
-    "pomeriggio" -> when (hour) { in 1..11 -> hour + 12; in 12..19 -> hour; else -> null }
+    "am" -> when (hour) { 12 -> 0; in 0..11 -> hour; else -> null }
+    "pomeriggio" -> when (hour) { in 1..7 -> hour + 12; in 12..19 -> hour; else -> null }
     "sera" -> when (hour) { in 4..11 -> hour + 12; in 16..23 -> hour; else -> null }
     "notte" -> when (hour) { 12 -> 0; in 0..5 -> hour; in 9..11 -> hour + 12; in 21..23 -> hour; else -> null }
     "pm" -> when (hour) { in 1..11 -> hour + 12; in 12..23 -> hour; else -> null }

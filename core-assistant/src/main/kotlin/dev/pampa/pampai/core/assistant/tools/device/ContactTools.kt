@@ -94,11 +94,12 @@ internal object InternationalNumber {
     val plain = typed.filter { it.isDigit() || it == '+' }
     val abroad = when {
       plain.startsWith("+") -> "+" + typed.substringAfter('+')
-      plain.startsWith("00") -> "+" + typed.substring(typed.indexOf("00") + 2)
+      plain.startsWith("00") -> "+" + typed.replaceFirst(Regex("^\\D*0\\D*0"), "")
       else -> null
     }
-    // Gia' internazionale: resta quello che e' (al massimo si toglie uno zero interno, "+44 (0)20").
-    if (abroad != null) return (e164(abroad, "ZZ") ?: abroad).filter { it.isDigit() }.takeIf { it.length >= 7 }
+    // Gia' internazionale: resta quello che e' (al massimo si toglie uno zero interno, "+44 (0)20"). Se il prefisso non esiste o
+    // il numero e' scritto male ("+0039"), meglio nessun destinatario di uno sbagliato.
+    if (abroad != null) return e164(abroad, "ZZ")?.filter { it.isDigit() }
     return country(ctx)?.let { e164(typed, it) }?.filter { it.isDigit() }
   }
 

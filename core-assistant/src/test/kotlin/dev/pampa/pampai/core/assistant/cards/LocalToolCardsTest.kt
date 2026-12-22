@@ -407,9 +407,11 @@ class LocalToolCardsTest {
     assertEquals(listOf("Festa di oggi"), todayDay.events.map { it.title })
     assertNull(todayDay.events.single().time)
 
-    // 3. Intervallo multi-giorno con > 1 evento -> card == null
+    // 3. Intervallo multi-giorno con > 1 evento -> card == null (la festa di ieri non conta: non e' ne' oggi ne' domani)
+    calendarProvider.rows += FakeCalendarProvider.Row(23L, "Festa di domani", tomorrowUtcStart, dayAfterUtcStart, allDay = 1)
     val multiOut = EventiCalendarioTool().run(buildJsonObject { put("da", "oggi"); put("a", "domani") }, toolContext())
     assertNull(multiOut.result?.card)
+    assertTrue(multiOut.text, "Festa di ieri" !in multiOut.text && "Festa di oggi" in multiOut.text && "Festa di domani" in multiOut.text)
 
     // 4. Evento allDay multi-giorno UTC (2 giorni) -> endDate = giorno successivo senza time
     calendarProvider.rows.clear()
