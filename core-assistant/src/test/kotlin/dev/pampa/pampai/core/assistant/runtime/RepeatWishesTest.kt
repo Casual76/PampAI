@@ -28,7 +28,7 @@ class RepeatWishesTest {
 
   @Test fun pureRedo() = check(
     RepeatWish.AGAIN,
-    "rifallo", "Rifallo, grazie", "Fallo di nuovo!", "fallo un'altra volta", "Fallo un’altra volta", "Riprova", "Ok, riprova", "Ripeti l'azione",
+    "rifallo", "Rifallo, grazie", "Fallo di nuovo!", "fallo un'altra volta", "Fallo un’altra volta", "Ripeti l'azione", "Ok, rifai l'azione",
   )
 
   @Test fun everythingElseAsks() = check(
@@ -42,7 +42,7 @@ class RepeatWishesTest {
     "Continua, ma non riaccenderla", "Continua e metti un altro timer", "Continua. Rifallo", "Continua la musica", "Riprendi", "Avanti", "Vai",
     "Vai avanti veloce", "Finisci", "Prosegui con il timer", "Continua a farlo", "Continua fino alle 8", "Non continuare", "Continua?",
     // Rifacimenti con un oggetto, una condizione o un dubbio.
-    "Rifalla", "Rifallo più corto", "Rifallo domani", "Non rifallo", "Rifallo?", "Riprova tra 5 minuti", "Riprova la storia", "Riprova e continua",
+    "Rifalla", "Rifallo più corto", "Rifallo domani", "Non rifallo", "Rifallo?", "Riprova", "Ok, riprova", "Riprova tra 5 minuti", "Riprova la storia", "Riprova e continua",
     "Fallo di nuovo ma in inglese", "Ripeti", "Ripeti la storia", "Ripetimi l'azione del film", "Di nuovo",
     "", "?", "Fatto?", "Accendi la luce", "Raccontami di nuovo la storia", "E poi?", "Dimmi di più",
   )
