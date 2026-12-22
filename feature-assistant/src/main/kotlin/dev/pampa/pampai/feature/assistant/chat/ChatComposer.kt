@@ -252,6 +252,8 @@ internal data class ComposerModel(
   val temporary: Boolean = false,
   val webSearch: Boolean = false,
   val actionsHintSeen: Boolean = true,
+  /** Il testo di un'altra app che aspetta sopra il campo. */
+  val shared: SharedText? = null,
 )
 
 /**
@@ -294,6 +296,7 @@ internal class ComposerActions(
   val onWebSearch: (Boolean) -> Unit = {},
   val onActionsHintShown: () -> Unit = {},
   val onNotice: (String) -> Unit = {},
+  val onRemoveShared: () -> Unit = {},
 )
 
 /** Le sorgenti delle altre app per il «+» (MyCloud Gallery quando espone il contratto, stessa firma). */
@@ -688,6 +691,7 @@ internal fun Composer(
   // appena compare, e resta finche' non si apre il «+», non lo si toglie o non parte una domanda.
   // Aspetta il suo turno: non si impila sopra «Aggiungi una chiave» o «Aria e' spenta», e in orizzontale sul telefono non c'e'
   // posto (toccava i suggerimenti). Finche' non si vede non si segna come visto.
+  val shared = model.shared
   val hintFits = state.hasKeys && !state.blockedByConsent && LocalConfiguration.current.screenHeightDp >= HINT_MIN_HEIGHT_DP
   var hintArmed by rememberSaveable { mutableStateOf(false) }
   var hintVisible by rememberSaveable { mutableStateOf(false) }
@@ -730,7 +734,7 @@ internal fun Composer(
   fun submit() {
     val submittedText = composer.text
     val query = submittedText.trim()
-    if (query.isEmpty() && state.attachments.isEmpty()) return
+    if (query.isEmpty() && state.attachments.isEmpty() && shared == null) return
     if (preparingSend || model.preparingVoice) return
     preparingSend = true
     val liveAtSend = state.live
@@ -757,8 +761,15 @@ internal fun Composer(
   val pasteImage = rememberFluidPasteOffer(FluidPasteKind.Image)
   val pasteLink = rememberFluidPasteOffer(FluidPasteKind.Link)
   val hasPills = editing != null || state.attachments.isNotEmpty() || plus.deliveries.isNotEmpty() || chosenPlugin != null ||
-    settingsPill != null || model.webSearch || hintVisible || pasteImage.available || pasteLink.available
-  val hasInput = text.isNotBlank() || state.attachments.isNotEmpty()
+    settingsPill != null || model.webSearch || hintVisible || pasteImage.available || pasteLink.available || shared != null
+  val hasInput = text.isNotBlank() || state.attachments.isNotEmpty() || shared != null
+  // Con poco posto (la tastiera, il telefono in orizzontale) la scheda finirebbe sotto la barra in alto: si accorcia. Il
+  // fondo del campo non dipende dalla scheda, quindi la misura non rincorre se stessa.
+  val sharedSize by remember(density, veilBottom) {
+    derivedStateOf {
+      composerRect?.let { with(density) { SharedTextSize.of(it.bottom.toDp().value - veilBottom.value, fontScale) } } ?: SharedTextSize.Full
+    }
+  }
 
   AssistantComposer(
     modifier = Modifier.testTag("aria-composer").onGloballyPositioned { composerRect = it.boundsInRoot() },
@@ -788,6 +799,7 @@ internal fun Composer(
     onMute = actions.onStopSpeaking,
     pills = if (!hasPills) null else ({
       settingsPill?.let { FluidComposerPill(if (state.hasKeys) Icons.Rounded.PowerSettingsNew else Icons.Rounded.Key, it, accent = true, removable = false, trailingLink = Icons.Rounded.ChevronRight, onClick = actions.onOpenSettings) }
+      shared?.let { SharedTextCard(it, sharedSize, onRemove = actions.onRemoveShared) }
       if (editing != null) FluidComposerPill(Icons.Rounded.Edit, "Modifico il messaggio", accent = true, onClick = { composer.cancelEditing(state.messages) })
       // C7 · «Cerca sul web»: accentata, la X la toglie; parte con la domanda (anche in coda) e poi si spegne.
       if (model.webSearch) FluidComposerPill(Icons.Rounded.TravelExplore, ComposerActionKind.WebSearch.pillLabel, accent = true,

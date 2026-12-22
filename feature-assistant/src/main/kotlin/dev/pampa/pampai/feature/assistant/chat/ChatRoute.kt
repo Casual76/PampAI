@@ -145,7 +145,7 @@ fun ChatRoute(
   viewModel: ChatViewModel = hiltViewModel(),
 ) {
   val state by viewModel.state.collectAsStateWithLifecycle()
-  val draft by viewModel.draft.collectAsStateWithLifecycle()
+  val shared by viewModel.shared.collectAsStateWithLifecycle()
   val handoffDraft by viewModel.handoffDraft.collectAsStateWithLifecycle()
   val speaking by viewModel.speaking.collectAsStateWithLifecycle()
   val plugins by viewModel.plugins.collectAsStateWithLifecycle()
@@ -192,14 +192,6 @@ fun ChatRoute(
     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.onChatVisible() }
   }
   androidx.compose.runtime.SideEffect { viewModel.field = composer }
-  // Un testo da fuori ("Condividi con Aria") si aggiunge al campo. Si prende una volta sola, e solo se è ancora lui: intanto può
-  // esserne arrivato un altro, o la chat può essere cambiata e questo campo sta per sparire.
-  LaunchedEffect(draft, composer) {
-    val incoming = draft ?: return@LaunchedEffect
-    if (composerEpoch == viewModel.composerEpoch.value && viewModel.draft.compareAndSet(incoming, null)) {
-      composer.fill(incoming, viewModel.currentDraftSource())
-    }
-  }
   // R11: se la bozza e' stata ripristinata da ComposerState.Saver dopo morte del processo, riallinea il ViewModel.
   LaunchedEffect(composer.source) {
     if (composer.source == ComposerState.SOURCE_SHARE && composer.text.isNotBlank()) viewModel.markNextShare()
@@ -506,6 +498,7 @@ fun ChatRoute(
         if (!accepted) rise.disarm()
         accepted
       },
+      onRemoveShared = viewModel::removeShared,
       onStop = viewModel::cancel,
       onVoice = { viewModel.startVoice(hasComposerText = composer.text.isNotBlank()) },
       onMicDenied = viewModel::microphoneDenied,
@@ -551,6 +544,7 @@ fun ChatRoute(
     temporary = state.temporary,
     webSearch = webSearch,
     actionsHintSeen = actionsHintSeen,
+    shared = shared,
   )
   // Col pannello aperto la pagina finisce sopra di lui, che ne consuma gli inset in fondo (la barra di sistema compresa):
   // il composer e la pillola ↓ (`navigationBarsPadding`, `imePadding`) gia' lo sanno, il margine della lista no

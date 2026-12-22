@@ -2,5 +2,6 @@
 <resources>
   <string name="app_name">PampAI</string>
   <string name="share_with_aria">Condividi con Aria</string>
+  <string name="ask_aria">Chiedi ad Aria</string>
   <string name="tile_label">Aria</string>
 </resources>

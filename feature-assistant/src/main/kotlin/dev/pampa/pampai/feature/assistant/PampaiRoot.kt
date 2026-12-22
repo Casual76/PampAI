@@ -525,7 +525,7 @@ private fun Home(
     openLast = chat::openLast,
     newConversation = chat::newConversation,
     attach = chat::attach,
-    setDraft = { chat.draft.value = it },
+    quoteShared = chat::quoteShared,
     onShareIncoming = chat::markNextShare,
     isListening = { chat.state.value.live is AssistantState.Listening },
     startVoice = chat::startVoice,
@@ -745,7 +745,7 @@ internal fun EntryRequestEffect(
   openLast: () -> Unit = {},
   newConversation: () -> Unit = {},
   attach: (Uri) -> Unit = {},
-  setDraft: (String) -> Unit = {},
+  quoteShared: (String) -> Unit = {},
   onShareIncoming: () -> Unit = {},
   isListening: () -> Boolean = { false },
   startVoice: () -> Unit = {},
@@ -769,8 +769,9 @@ internal fun EntryRequestEffect(
       request.newChat || request.sharedText != null || request.sharedUris.isNotEmpty() -> newConversation()
     }
     request.sharedUris.forEach(attach)
-    request.sharedText?.let(setDraft)
-    if (request.sharedText != null || request.sharedUris.isNotEmpty()) onShareIncoming()
+    // Un testo porta con sé la sua provenienza, i file no: per loro la ricorda la bozza.
+    request.sharedText?.let(quoteShared)
+    if (request.sharedUris.isNotEmpty()) onShareIncoming()
     if (request.voice) {
       when {
         isListening() -> stopVoice()

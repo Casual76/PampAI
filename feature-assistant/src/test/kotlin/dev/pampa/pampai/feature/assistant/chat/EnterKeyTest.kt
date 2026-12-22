@@ -100,6 +100,23 @@ class EnterKeyTest {
     assertEquals("", written())
   }
 
+  /** Quello che aspetta sopra il campo può arrivare dopo: Invio guarda com'è adesso, non com'era all'inizio. */
+  @Test fun enterSeesTheTextThatArrivedLater() {
+    var model by mutableStateOf(ComposerModel())
+    rule.setContent {
+      view = LocalView.current
+      ComposerTestHost(composerChat(1L), ComposerState(""), model = model,
+        actions = androidx.compose.runtime.remember { ComposerActions(onSend = { sent += it; true }) })
+    }
+    field.performClick()
+    press { realKey(KeyEvent.KEYCODE_ENTER, it) }
+    assertTrue(sent.isEmpty())
+    model = ComposerModel(shared = SharedText("Una frase di un'altra app"))
+    rule.waitForIdle()
+    press { realKey(KeyEvent.KEYCODE_ENTER, it) }
+    assertEquals(listOf(""), sent)
+  }
+
   @Test fun fileChatFollowsTheSameRule() {
     var state by mutableStateOf(AssistFileChatUi(chatId = "prova", app = "dev.pampa.prova", appLabel = "Pampa Prova", fileName = "prova.pdf"))
     rule.setContent {

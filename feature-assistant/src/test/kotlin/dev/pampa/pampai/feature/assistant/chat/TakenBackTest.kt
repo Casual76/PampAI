@@ -614,7 +614,6 @@ class TakenBackTest {
       fun compose() {
         if (epoch != f.vm.composerEpoch.value) { composer = ComposerState(); epoch = f.vm.composerEpoch.value }
         f.vm.field = composer
-        f.vm.draft.value?.let { if (f.vm.draft.compareAndSet(it, null)) composer.fill(it, f.vm.currentDraftSource()) }
       }
       suspend fun cancelled(s: Sim) {
         s.turn?.let { t ->
@@ -728,9 +727,9 @@ class TakenBackTest {
             val keys = repo.observeConversations().first().map { it.id } + runtime.liveTrack.value.newChats.map { it.key }
             keys.randomOrNull(r)?.let { f.vm.open(it); log += "apri $it" }
           }
-          16 -> { f.vm.newConversation(); f.vm.draft.value = "condiviso"; compose(); log += "condividi"
-            if (composer.text != "condiviso") { result = "testo condiviso perso ## ${composer.text} $log"; break@loop }
-            composer.sent() }
+          16 -> { f.vm.newConversation(); f.vm.quoteShared("condiviso"); compose(); log += "condividi"
+            if (f.vm.shared.value?.text != "condiviso") { result = "testo condiviso perso ## $log"; break@loop }
+            f.vm.removeShared() }
           17 -> {
             compose()
             val id = runtime.activeConversationId.value

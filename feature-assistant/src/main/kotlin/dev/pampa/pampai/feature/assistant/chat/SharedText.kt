@@ -1,0 +1,145 @@
+package dev.pampa.pampai.feature.assistant.chat
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FormatQuote
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import dev.antigravity.fluidengine.aiui.chat.FluidComposerPill
+import dev.antigravity.fluidengine.aiui.chat.FluidSmallAction
+import dev.antigravity.fluidengine.ui.fluid.icons.Close
+import dev.antigravity.fluidengine.ui.fluid.icons.FluidIcons
+import dev.antigravity.fluidengine.ui.theme.FluidCard
+
+/**
+ * Un testo arrivato da un'altra app («Condividi con Aria», «Chiedi ad Aria»). L'ha scritto qualcun altro: sta sopra il
+ * campo come una citazione, separato da quello che scrive la persona, e parte con la domanda dopo solo con un tocco.
+ *
+ * Vive in memoria: non finisce mai nello stato salvato dell'app. [cut]: era più lungo di [MAX_CHARS] e se ne tiene l'inizio.
+ */
+@Immutable
+internal data class SharedText(val text: String, val cut: Boolean = false) {
+
+  /** La domanda [question] su questo testo: prima le parole della persona, poi il testo come citazione, riga per riga. */
+  fun under(question: String): String {
+    val lines = text.split(LineBreak) + if (cut) listOf("", "[…]") else emptyList()
+    val quote = lines.joinToString("\n") { if (it.isBlank()) ">" else "> $it" }
+    return if (question.isBlank()) quote else "${question.trim()}\n\n$quote"
+  }
+
+  companion object {
+    /** Circa otto pagine: di più non entra nella domanda di molti servizi gratuiti. */
+    const val MAX_CHARS = 20_000
+
+    private val LineBreak = Regex("\\R")
+
+    /** Il testo com'è arrivato, senza spazi attorno e non più lungo di [MAX_CHARS]; null se non c'è niente da leggere. */
+    fun of(raw: String): SharedText? {
+      val text = raw.trim()
+      if (text.isEmpty()) return null
+      if (text.length <= MAX_CHARS) return SharedText(text)
+      // Non a metà di una parola, se uno spazio è vicino; e mai a metà di un'emoji.
+      val space = text.lastIndexOfAny(charArrayOf(' ', '\n', '\t'), MAX_CHARS)
+      val end = when {
+        space >= MAX_CHARS - 200 -> space
+        text[MAX_CHARS - 1].isHighSurrogate() -> MAX_CHARS - 1
+        else -> MAX_CHARS
+      }
+      return SharedText(text.substring(0, end).trimEnd(), cut = true)
+    }
+  }
+}
+
+/** Quanto può occupare la scheda: intera, con una riga sola di anteprima, o ridotta a una pillola. */
+internal enum class SharedTextSize {
+  Full,
+  Short,
+  Pill,
+  ;
+
+  companion object {
+    /** La misura che sta in [room] dp, dalla barra in alto al fondo del campo, col testo ingrandito di [fontScale]. */
+    fun of(room: Float, fontScale: Float): SharedTextSize {
+      val taller = 1f + (fontScale.coerceIn(1f, 2f) - 1f) * 0.7f
+      return when {
+        room >= 240f * taller -> Full
+        room >= 195f * taller -> Short
+        else -> Pill
+      }
+    }
+  }
+}
+
+/** Il testo in attesa sopra il campo: la citazione con la sua X. */
+@Composable
+internal fun SharedTextCard(
+  shared: SharedText,
+  fit: SharedTextSize,
+  onRemove: () -> Unit,
+) {
+  val preview = remember(shared) { shared.text.take(PREVIEW_CHARS).replace(Regex("\\s+"), " ") }
+  val largeText = LocalDensity.current.fontScale >= 1.3f
+  if (fit == SharedTextSize.Pill) {
+    // Corta: la pillola non lascia posto alla sua X, se il testo la riempie.
+    val start = "«${preview.take(if (largeText) 10 else 24).trimEnd()}…»"
+    FluidComposerPill(Icons.Rounded.FormatQuote, if (shared.cut) "$SHARED_START: $start" else start, onClick = onRemove,
+      removeDescription = REMOVE_SHARED, modifier = Modifier.testTag(SHARED_TEXT_TAG))
+    return
+  }
+  val full = fit == SharedTextSize.Full
+  FluidCard(modifier = Modifier.fillMaxWidth().testTag(SHARED_TEXT_TAG), glass = false) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+      // La barra di lato è quella delle citazioni nelle risposte.
+      val bar = MaterialTheme.colorScheme.onSurfaceVariant
+      Column(
+        Modifier.weight(1f)
+          .semantics(mergeDescendants = true) {}
+          .drawBehind {
+            val width = 3.dp.toPx()
+            val x = if (layoutDirection == LayoutDirection.Ltr) 0f else size.width - width
+            drawRoundRect(bar, Offset(x, 0f), Size(width, size.height), CornerRadius(width / 2f))
+          }
+          .padding(start = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+      ) {
+        Text(if (shared.cut && !full) "$SHARED_FROM. $SHARED_START" else SHARED_FROM, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(preview, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface,
+          maxLines = if (!full) 1 else if (largeText) 2 else 3, overflow = TextOverflow.Ellipsis)
+        if (shared.cut && full) Text(SHARED_CUT, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+      // Il bersaglio di 48 dp sporge nel margine della scheda.
+      FluidSmallAction(FluidIcons.Close, REMOVE_SHARED, onRemove, Modifier.offset(x = 12.dp, y = (-12).dp))
+    }
+  }
+}
+
+/** Da dove viene il testo, il suo tasto per toglierlo, e l'avviso di un testo accorciato. */
+internal const val SHARED_FROM = "Testo da un'altra app"
+internal const val REMOVE_SHARED = "Togli il testo"
+internal const val SHARED_START = "Solo l'inizio"
+internal const val SHARED_CUT = "Era troppo lungo: ho tenuto solo l'inizio, circa 8 pagine."
+
+internal const val SHARED_TEXT_TAG = "aria-shared-text"
+
+/** Quanto testo basta per tre righe di anteprima. */
+private const val PREVIEW_CHARS = 400

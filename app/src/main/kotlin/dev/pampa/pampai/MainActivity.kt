@@ -347,6 +347,8 @@ class MainActivity : ComponentActivity() {
           dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_TICKET,
           Intent.EXTRA_TEXT,
           Intent.EXTRA_STREAM,
+          Intent.EXTRA_PROCESS_TEXT,
+          Intent.EXTRA_PROCESS_TEXT_READONLY,
         )
           .filterNot { handoff != null && it == AssistantNotifications.EXTRA_CONVERSATION }
           .forEach(intent::removeExtra)
@@ -369,12 +371,17 @@ class MainActivity : ComponentActivity() {
       }
     }
 
-    /** "Condividi con Aria": il testo e i file dell'intent, se e' una condivisione. */
+    /**
+     * "Condividi con Aria": il testo e i file dell'intent, se e' una condivisione. "Chiedi ad Aria" su un testo selezionato e'
+     * la stessa cosa, col solo testo. All'app che lo manda non torna niente: PampAI si apre nel suo task, e Android le dice
+     * subito che non c'e' una risposta.
+     */
     private fun sharedOf(intent: Intent): Pair<String?, List<Uri>>? {
+      if (intent.action == Intent.ACTION_PROCESS_TEXT) return textOf(intent, Intent.EXTRA_PROCESS_TEXT)?.let { it to emptyList() }
       val single = intent.action == Intent.ACTION_SEND
       val multiple = intent.action == Intent.ACTION_SEND_MULTIPLE
       if (!single && !multiple) return null
-      val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
+      val text = textOf(intent, Intent.EXTRA_TEXT)
       val uris: List<Uri> = when {
         single -> listOfNotNull(streamOf(intent))
         else -> streamsOf(intent)
@@ -382,6 +389,9 @@ class MainActivity : ComponentActivity() {
       if (text == null && uris.isEmpty()) return null
       return text to uris.take(5)
     }
+
+    /** Anche un testo con gli stili (grassetti, link), che non e' una `String`. */
+    private fun textOf(intent: Intent, extra: String): String? = intent.getCharSequenceExtra(extra)?.toString()?.takeIf { it.isNotBlank() }
 
     @Suppress("DEPRECATION")
     private fun streamOf(intent: Intent): Uri? =
