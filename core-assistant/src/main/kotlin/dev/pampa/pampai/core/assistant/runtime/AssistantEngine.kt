@@ -890,6 +890,7 @@ class AssistantEngine @Inject constructor(
       webSearchViaProvider = remote.isEnabled(PampaiFlags.WebSearch) && pampaiSettings.current().webSearchViaProvider,
       variant = variant,
       userQuestion = run.words,
+      quotedText = if (run.quotes) run.question else "",
       locked = run.locked,
       fromExternalApp = request.fromExternalApp,
       untrustedInput = isShareUnconfirmed,
@@ -934,7 +935,7 @@ class AssistantEngine @Inject constructor(
       readSource = firstOfOthers(listOfNotNull(sourceOf(tools) { ProfileFieldLabels.appLabel(context, it) }) + earlier.interruptedSources),
       shared = earlier.shared,
       attached = history.parts.isEmpty() && exchanges.any { it.attachments.isNotEmpty() },
-      texts = earlier.ownQuestions +
+      texts = exchanges.map { it.question } +
         exchanges.flatMap { it.messages }.filterIsInstance<Message.ToolResult>().filter { it.name in ADDRESS_TOOLS }.map { it.content },
       addresses = earlier.addresses,
     )

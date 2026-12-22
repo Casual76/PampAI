@@ -394,8 +394,6 @@ class EarlierReadings(
   val interruptedSources: List<String> = emptyList(),
   /** Vero se una di quelle domande era un testo condiviso e non confermato. */
   val shared: Boolean = false,
-  /** Le domande scritte tutte dalla persona. */
-  val ownQuestions: List<String> = emptyList(),
 )
 
 @Serializable
@@ -1239,14 +1237,12 @@ class ConversationsRepository internal constructor(
   suspend fun earlierReadings(conversationId: Long, questionId: Long?): EarlierReadings {
     val path = pathExchanges(conversationId, questionId)
     val runs = path.flatMap { it.runs }.filter { it.outcome != dev.pampa.pampai.core.assistant.runtime.LOCAL_OUTCOME }.map { it.toModel() }
-    val (others, own) = path.partition { isSharedQuestion(conversationId, it.questionId) }
     return EarlierReadings(
       tools = runs.flatMap { it.tools },
       addresses = runs.flatMap { run -> run.sources.web.map { it.url } },
       interruptedOthers = path.lastOrNull { it.othersSource != null }?.othersSource,
       interruptedSources = path.mapNotNull { it.readSource }.reversed(),
-      shared = others.isNotEmpty(),
-      ownQuestions = own.map { it.exchange.question },
+      shared = path.any { isSharedQuestion(conversationId, it.questionId) },
     )
   }
 
