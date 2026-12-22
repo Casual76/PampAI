@@ -14,7 +14,10 @@ import dev.pampa.pampai.core.assistant.db.FailureDetail
 import dev.pampa.pampai.core.assistant.db.InterruptedTurn
 import dev.pampa.pampai.core.assistant.receipts.OperationLedger
 import dev.pampa.pampai.core.assistant.receipts.ReceiptActions
+import dev.pampa.pampai.core.assistant.receipts.InterruptedBefore
 import dev.pampa.pampai.core.assistant.receipts.LedgerAttempt
+import dev.pampa.pampai.core.assistant.receipts.RepeatDoubt
+import dev.pampa.pampai.core.assistant.receipts.RepeatWish
 import dev.antigravity.fluidengine.ai.provider.ToolCall
 import dev.antigravity.fluidengine.ai.tools.ToolExecution
 import dev.antigravity.fluidengine.ai.tools.ToolOutput
@@ -660,7 +663,6 @@ class AssistantEngine @Inject constructor(
     if (!request.shareConfirmed && ((request.source == "share" && anchor !is Anchor.Regenerate) || editedShared)) {
       withContext(Dispatchers.IO) { shareProvenance.markShared(conversationId, started.questionId) }
     }
-    val toolAttempt = operationLedger.attempt(started.conversationId, started.questionId.toString(), started.assistantId, isWrite = { SourceBridgePolicy.actionFor(it, registry.find(it)?.isAction == true) }, reconcile = receiptActions::reconcile)
     // C8: una modifica o una rigenerazione cambia il ramo attivo: i dopo-turno rimasti sul ramo vecchio si fermano.
     if (anchor is Anchor.Edit || anchor is Anchor.Regenerate) invalidateAfterTurn(conversationId)
     // Rigenera e modifica: la domanda e i suoi allegati sono quelli su disco (per "modifica" gli
@@ -668,6 +670,11 @@ class AssistantEngine @Inject constructor(
     if (anchor is Anchor.Regenerate) conversations.message(started.questionId)?.text?.let { run.question = it }
     val attached = if (anchor !is Anchor.Continue) conversations.pendingAttachmentsOf(started.questionId) else request.attachments
     run.request = request.copy(question = run.question, attachments = attached)
+    // Dopo una risposta interrotta il registro guarda anche le azioni gia' partite li'. Un testo condiviso non e' un ordine.
+    val interrupted = conversations.interruptedBefore(started, (anchor as? Anchor.Edit)?.replacing) { RepeatWishes.of(it) == RepeatWish.CONTINUE }
+      .takeIf { it.isNotEmpty() }
+      ?.let { InterruptedBefore(it, if (request.source == "share" && !request.shareConfirmed) RepeatWish.UNCLEAR else RepeatWishes.of(run.question)) }
+    val toolAttempt = operationLedger.attempt(started.conversationId, started.questionId.toString(), started.assistantId, isWrite = { SourceBridgePolicy.actionFor(it, registry.find(it)?.isAction == true) }, interrupted = interrupted, reconcile = receiptActions::reconcile)
     return BegunTurn(conversationId, sessionGeneration, started, editedShared, toolAttempt)
   }
 
@@ -1059,7 +1066,7 @@ class AssistantEngine @Inject constructor(
       // quando l'utente l'ha scelto lui per questa domanda ("rigenera con...").
       pinProvider = pinProvider,
       prepareToolExecution = { call ->
-        if (SourceBridgePolicy.actionFor(call.name, registry.find(call.name)?.isAction == true)) toolAttempt.prepare(call)
+        if (SourceBridgePolicy.actionFor(call.name, registry.find(call.name)?.isAction == true)) toolAttempt.prepare(call) { doubt -> confirmRepeat(doubt, tools.toolContext, registry) }
         else ToolExecution(java.util.UUID.randomUUID().toString())
       },
       onToolOutput = { call, execution, output ->
@@ -1074,6 +1081,17 @@ class AssistantEngine @Inject constructor(
       turnContext = turnContextText,
       followUps = followUps,
     ).also { observeAskInput?.invoke(it) }
+  }
+
+  /**
+   * Una ripetizione dubbia dopo una risposta interrotta: decide la persona, anche per un'azione fidata. Se e' solo un'azione
+   * simile e lo strumento chiede gia' lui, basta la sua domanda.
+   */
+  private suspend fun confirmRepeat(doubt: RepeatDoubt, ctx: PampaiToolContext, registry: ToolRegistry<PampaiToolContext>): Boolean {
+    val name = doubt.call.name
+    if (!doubt.same && registry.find(name)?.needsConfirmation == true && name !in pampaiSettings.current().trustedActions) return true
+    val (title, detail) = RepeatWishes.confirmation(doubt)
+    return ctx.confirmSafety(PampaiConfirmationGate.REPEAT, title, detail) == null
   }
 
   /** Il salvataggio della risposta in Room, tutto nella transazione della privacy del turno. */
@@ -1511,7 +1529,7 @@ class AssistantEngine @Inject constructor(
     val call = tool?.let { ToolCall("quick:${turn.questionId}", it.name, args) }
     var execution: ToolExecution? = null
     val output = if (tool == null || call == null) null else try {
-      execution = toolAttempt.prepare(call)
+      execution = toolAttempt.prepare(call, explicit = true)
       tool.run(args, ctx, execution).also { toolAttempt.onOutput(call, execution, it) }
     } catch (e: CancellationException) {
       if (execution != null && SourceBridgePolicy.actionFor(tool.name, tool.isAction)) withContext(NonCancellable) {

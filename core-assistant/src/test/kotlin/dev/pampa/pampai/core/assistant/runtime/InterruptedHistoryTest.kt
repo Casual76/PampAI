@@ -48,6 +48,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
@@ -155,6 +156,161 @@ class InterruptedHistoryTest {
   private fun HistoryHarness.sent(): String = streamRequests.last().allText()
 
   private val privateItem = RetrievedProfile(ProfileItem("p-fermo", "cv.grades", "8", "OBSERVATION", "job-1", 1_000L), emptyList(), emptyList())
+
+  // ── un'azione gia' fatta e il turno dopo (revisione del 22/12) ─────────────────────────────────────────────────────
+
+  private val room = """{"stanza":"CAMERA-FINTA"}"""
+
+  /** «Accendi la luce e raccontami una storia», fermata a meta' racconto: la luce e' accesa ([light] conta le accensioni). */
+  private suspend fun storyStopped(name: String, light: FakeLight, args: String = room, holder: RegistryHolder = holderOf(light)): Pair<HistoryHarness, Long> {
+    val h = HistoryHarness(context, database(name), scope, holder = holder)
+    val cid = h.newChat()
+    stopped(h, cid, "Accendi la luce in CAMERA-FINTA e raccontami una storia") { req ->
+      if (req.messages.last() is Message.ToolResult) { emit(HistoryHarness.text("C'era una volta un META-RACCONTO")); true }
+      else { HistoryHarness.toolCall("luce_finta", args).forEach { emit(it) }; false }
+    }
+    assertEquals(1, light.runs.get())
+    return h to cid
+  }
+
+  /** Il servizio richiede la luce una volta con [args], poi risponde. */
+  private fun HistoryHarness.asksForLight(args: String = room) {
+    var first = true
+    streamHandler = {
+      if (first) { first = false; HistoryHarness.toolCall("luce_finta", args, "seconda-${UUID.randomUUID()}") }
+      else listOf(HistoryHarness.text("Riprendo la storia."), HistoryHarness.finish())
+    }
+  }
+
+  /** Una domanda che si ferma a chiedere: risponde [yes], e torna il foglio mostrato. */
+  private suspend fun HistoryHarness.askAndAnswer(cid: Long, question: String, yes: Boolean): Pair<String, String?> = coroutineScope {
+    val job = launch(Dispatchers.IO) { ask(cid, question) }
+    val shown = withTimeout(20_000) { confirmations.current.filterNotNull().first() }
+    confirmations.resolve(shown.id, yes)
+    job.join()
+    settle()
+    shown.title to shown.detail
+  }
+
+  @Test fun continueDoesNotRepeatAFinishedAction() = runBlocking {
+    val light = FakeLight()
+    val (h, cid) = storyStopped("continua.db", light)
+    // Anche scritta un po' diversa e' la stessa azione.
+    for (args in listOf(room, """{"stanza":" camera-finta "}""")) {
+      h.asksForLight(args)
+      assertNotNull(h.ask(cid, "Continua la storia").answer)
+      assertEquals("esecuzioni della luce dopo Continua", 1, light.runs.get())
+      val told = h.streamRequests.last().messages.filterIsInstance<Message.ToolResult>().last().content
+      assertTrue(told, told.contains("gia' fatta") && told.contains(ToolOutcome.COMPLETED.name))
+    }
+    assertNull("nessuna domanda alla persona", h.confirmations.current.value)
+    // Una sola ricevuta, quella di prima.
+    assertEquals(1, h.db.operations().writesOf(cid).size)
+  }
+
+  /** Fermata di nuovo, e dopo un riavvio: si risale fino alla domanda che aveva acceso la luce. */
+  @Test fun continueAfterTwoStopsAndARestart() = runBlocking {
+    val light = FakeLight()
+    val (h, cid) = storyStopped("continua-due.db", light)
+    stopped(h, cid, "Vai avanti") { emit(HistoryHarness.text("E poi il lupo inventato disse una frase lunga")); true }
+    val restarted = HistoryHarness(context, h.db, scope, holder = holderOf(light))
+    restarted.asksForLight()
+    assertNotNull(restarted.ask(cid, "Continua").answer)
+    assertEquals(1, light.runs.get())
+  }
+
+  @Test fun explicitRepeatWorksWithoutAsking() = runBlocking {
+    val light = FakeLight()
+    val (h, cid) = storyStopped("di-nuovo.db", light)
+    h.asksForLight()
+    assertNotNull(h.ask(cid, "Accendila di nuovo").answer)
+    assertEquals(2, light.runs.get())
+    h.asksForLight("""{"stanza":"CUCINA-FINTA"}""")
+    assertNotNull(h.ask(cid, "Accendi la luce in cucina").answer)
+    assertEquals("un'altra stanza e' un'altra azione", 3, light.runs.get())
+  }
+
+  /** Nel dubbio decide la persona. Un no non si richiede nello stesso turno. */
+  @Test fun unclearRepeatAsks() = runBlocking {
+    val light = FakeLight()
+    val (h, cid) = storyStopped("dubbio.db", light)
+    var calls = 0
+    h.streamHandler = {
+      if (++calls <= 2) HistoryHarness.toolCall("luce_finta", room, "dubbia-$calls")
+      else listOf(HistoryHarness.text("Va bene."), HistoryHarness.finish())
+    }
+    val (title, detail) = h.askAndAnswer(cid, "Raccontami di nuovo la storia", yes = false)
+    assertEquals(1, light.runs.get())
+    assertEquals(3, calls)
+    assertEquals("Ripetere questa azione?", title)
+    assertTrue(detail, detail!!.contains("luce finta (CAMERA-FINTA)") && detail.contains("L'avevo già fatta prima che la risposta si fermasse"))
+
+    val other = FakeLight()
+    val (h2, cid2) = storyStopped("dubbio-si.db", other)
+    h2.asksForLight()
+    h2.askAndAnswer(cid2, "Accendi la luce in CAMERA-FINTA e raccontami una storia breve", yes = true)
+    assertEquals(2, other.runs.get())
+  }
+
+  /** «Continua» con argomenti diversi puo' essere il passo dopo o la stessa cosa detta in un altro modo: si chiede. */
+  @Test fun continueWithOtherArgumentsAsks() = runBlocking {
+    val light = FakeLight()
+    val (h, cid) = storyStopped("continua-altro.db", light)
+    h.asksForLight("""{"stanza":"camera da letto"}""")
+    val (title, detail) = h.askAndAnswer(cid, "Continua", yes = false)
+    assertEquals(1, light.runs.get())
+    assertEquals("Fare anche questa azione?", title)
+    assertTrue(detail, detail!!.contains("simile"))
+  }
+
+  /** Fermata mentre l'azione era a meta': non si sa com'e' finita, e «continua» non basta a rifarla. */
+  @Test fun continueAfterAnUnknownOutcomeAsks() = runBlocking {
+    val stuck = object : AiTool<PampaiToolContext> by FakeLight() {
+      val runs = AtomicInteger()
+      val entered = CompletableDeferred<Unit>()
+      override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
+        if (runs.incrementAndGet() == 1) { entered.complete(Unit); awaitCancellation() }
+        return ToolOutput("fatto", result = ToolResultDetails(ToolOutcome.COMPLETED))
+      }
+      override suspend fun run(args: JsonObject, ctx: PampaiToolContext, execution: dev.antigravity.fluidengine.ai.tools.ToolExecution): ToolOutput = run(args, ctx)
+    }
+    val h = HistoryHarness(context, database("a-meta.db"), scope, holder = holderOf(stuck))
+    val cid = h.newChat()
+    h.asksForLight()
+    val job = launch(Dispatchers.IO) { h.ask(cid, "Accendi la luce in CAMERA-FINTA") }
+    withTimeout(20_000) { stuck.entered.await() }
+    job.cancelAndJoin()
+    h.settle()
+    h.asksForLight()
+    val (_, detail) = h.askAndAnswer(cid, "Continua", yes = true)
+    assertTrue(detail, detail!!.contains("non so com'è finita"))
+    assertEquals(2, stuck.runs.get())
+  }
+
+  /** «Modifica e rinvia» di una domanda interrotta: la luce era gia' accesa, e la domanda nuova la nomina ancora. */
+  @Test fun editedQuestionAsksBeforeRepeating() = runBlocking {
+    val light = FakeLight()
+    val (h, cid) = storyStopped("modifica.db", light)
+    val question = h.conversations.observeMessages(cid).first().first().id
+    h.asksForLight()
+    val job = launch(Dispatchers.IO) { h.ask(cid, "Accendi la luce in CAMERA-FINTA e raccontami una fiaba") { it.copy(anchor = Anchor.Edit(question)) } }
+    val shown = withTimeout(20_000) { h.confirmations.current.filterNotNull().first() }
+    h.confirmations.resolve(shown.id, false)
+    job.join()
+    assertEquals(1, light.runs.get())
+  }
+
+  /** Dopo una risposta finita bene non cambia niente: la stessa richiesta riparte da sola, come prima. */
+  @Test fun finishedAnswersAreNotGuarded() = runBlocking {
+    val light = FakeLight()
+    val h = HistoryHarness(context, database("finita.db"), scope, holder = holderOf(light))
+    val cid = h.newChat()
+    repeat(2) {
+      h.asksForLight()
+      assertNotNull(h.ask(cid, "Accendi la luce in CAMERA-FINTA").answer)
+    }
+    assertEquals(2, light.runs.get())
+  }
 
   @Test fun actionDoneBeforeStopIsToldAndNotRepeated() = runBlocking {
     val light = FakeLight()

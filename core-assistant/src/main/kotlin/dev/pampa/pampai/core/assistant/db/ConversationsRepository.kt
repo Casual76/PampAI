@@ -1162,6 +1162,32 @@ class ConversationsRepository internal constructor(
     )
   }
 
+  /**
+   * Le domande interrotte subito sopra [turn], come linee del registro: si risale il cammino finche' le risposte sono
+   * interrotte o la domanda chiedeva solo di continuare ([goesOn]). Con [replacing], anche la domanda che una «Modifica»
+   * sostituisce, se la sua risposta era interrotta. Vuoto se non si era interrotto niente.
+   */
+  suspend fun interruptedBefore(turn: Turn, replacing: Long? = null, goesOn: (String) -> Boolean): Set<String> {
+    val all = messageDao.listByConversation(turn.conversationId)
+    val byId = all.associateBy { it.id }
+    val lineages = LinkedHashSet<String>()
+    var interrupted = false
+    if (replacing != null && all.any { it.parentId == replacing && it.status in InterruptedTurns.STATUSES }) {
+      interrupted = true
+      lineages += replacing.toString()
+    }
+    var answer = turn.historyLeafId?.let { byId[it] }
+    while (answer != null && answer.role == MessageRole.ASSISTANT.name) {
+      val question = answer.parentId?.let { byId[it] } ?: break
+      val cut = answer.status in InterruptedTurns.STATUSES
+      if (!cut && !goesOn(question.text)) break
+      interrupted = interrupted || cut
+      lineages += question.id.toString()
+      answer = question.parentId?.let { byId[it] }
+    }
+    return if (interrupted) lineages else emptySet()
+  }
+
   /** Vero se la risposta interrotta [answerId] torna al modello ([interruptedExchange]): la storia in memoria va riletta. */
   suspend fun replaysInterrupted(answerId: Long): Boolean {
     val answer = messageDao.get(answerId) ?: return false
