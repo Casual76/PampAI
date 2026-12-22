@@ -79,7 +79,8 @@ class AzioniRevisioneFunzionamentoTest {
           CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL -> CalendarContract.Calendars.CAL_ACCESS_OWNER
           else -> 1
         } })
-        uri.toString().startsWith(CalendarContract.Instances.CONTENT_URI.toString()) -> weeks.forEach { begin ->
+        uri == CalendarContract.Events.CONTENT_URI -> Unit
+        uri.toString().startsWith(CalendarContract.Instances.CONTENT_URI.toString()) -> weeks.filter { begin -> inserted.none { it.getAsLong(CalendarContract.Events.ORIGINAL_INSTANCE_TIME) == begin } }.forEach { begin ->
           cursor.addRow(cols.map { when (it) {
             CalendarContract.Instances.EVENT_ID -> series
             CalendarContract.Instances.TITLE -> "Lezione di prova"
@@ -94,6 +95,7 @@ class AzioniRevisioneFunzionamentoTest {
           CalendarContract.Events.DTSTART -> weeks.first().toString()
           CalendarContract.Events.RRULE -> "FREQ=WEEKLY;COUNT=4"
           CalendarContract.Events.DURATION -> "PT1H"
+          CalendarContract.Events._SYNC_ID -> "serie-di-prova"
           CalendarContract.Events.DELETED -> 0
           else -> null
         } })

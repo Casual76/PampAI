@@ -3,12 +3,14 @@ package dev.pampa.pampai.core.assistant.tools.device
 import android.content.ContentUris
 import android.content.ContentValues
 import android.database.sqlite.SQLiteException
+import android.provider.CalendarContract
 import android.provider.CalendarContract.Events
 import dev.antigravity.fluidengine.ai.tools.Args.bool
 import dev.antigravity.fluidengine.ai.tools.Args.int
 import dev.antigravity.fluidengine.ai.tools.Args.str
 import dev.pampa.pampai.core.assistant.tools.Dates
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -16,7 +18,6 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
-import java.time.temporal.ChronoUnit
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -39,8 +40,25 @@ internal data class EventRow(
   val exdate: String?,
   val exrule: String?,
   val originalId: Long?,
+  val duration: String? = null,
+  /** L'identita' sul server: senza, Android non sa legare una data cambiata alla sua serie. */
+  val syncId: String? = null,
+  val originalSyncId: String? = null,
+  val accountType: String? = null,
 ) {
   val repeats: Boolean get() = rrule != null || rdate != null
+
+  /** Quanto dura, da DTEND o da DURATION (Android ammette l'uno o l'altra); `null` se non si capisce. */
+  val length: Long? get() = end?.let { it - start } ?: duration?.let { CalendarSeries.durationMillis(it) }
+}
+
+/** Come si scrive su una data sola. */
+internal enum class OneDateWay {
+  /** Un'eccezione di Android (`CONTENT_EXCEPTION_URI`): solo per una serie che sta gia' sul server. */
+  EXCEPTION,
+
+  /** La data si toglie dalla regola della serie (`EXDATE`): per i calendari che stanno solo sul telefono. */
+  EXDATE,
 }
 
 /** Che cosa tocca davvero una modifica o un'eliminazione. */
@@ -52,7 +70,7 @@ internal sealed interface CalendarTarget {
   data class Single(val row: EventRow) : CalendarTarget
 
   /** Una sola data ([begin]-[end]) di un evento che si ripete. */
-  data class Occurrence(val row: EventRow, val begin: Long, val end: Long) : CalendarTarget
+  data class Occurrence(val row: EventRow, val begin: Long, val end: Long, val way: OneDateWay) : CalendarTarget
 
   /** Tutte le date: solo se la persona l'ha chiesto in modo esplicito. */
   data class Series(val row: EventRow) : CalendarTarget
@@ -71,7 +89,7 @@ internal object CalendarSeries {
   suspend fun row(ctx: PampaiToolContext, id: Long): EventRow? = withContext(Dispatchers.IO) {
     val columns = arrayOf(
       Events.TITLE, Events.DTSTART, Events.DTEND, Events.ALL_DAY, Events.EVENT_TIMEZONE, Events.STATUS, Events.RRULE, Events.RDATE,
-      Events.EXDATE, Events.EXRULE, Events.ORIGINAL_ID, Events.DELETED,
+      Events.EXDATE, Events.EXRULE, Events.ORIGINAL_ID, Events.DELETED, Events.DURATION, Events._SYNC_ID, Events.ORIGINAL_SYNC_ID, Events.ACCOUNT_TYPE,
     )
     runCatching {
       ctx.app.contentResolver.query(ContentUris.withAppendedId(Events.CONTENT_URI, id), columns, null, null, null)?.use { c ->
@@ -84,6 +102,7 @@ internal object CalendarSeries {
           end = text(Events.DTEND)?.toLongOrNull(), allDay = text(Events.ALL_DAY) == "1", timeZone = text(Events.EVENT_TIMEZONE),
           status = text(Events.STATUS)?.toIntOrNull(), rrule = text(Events.RRULE), rdate = text(Events.RDATE), exdate = text(Events.EXDATE),
           exrule = text(Events.EXRULE), originalId = text(Events.ORIGINAL_ID)?.toLongOrNull(),
+          duration = text(Events.DURATION), syncId = text(Events._SYNC_ID), originalSyncId = text(Events.ORIGINAL_SYNC_ID), accountType = text(Events.ACCOUNT_TYPE),
         )
       }
     }.getOrNull()
@@ -102,9 +121,11 @@ internal object CalendarSeries {
       if (day != null) {
         val zone = zoneOf(row.allDay, ctx)
         val first = date(row.start, zone)
-        val last = date(((row.end ?: row.start) - 1).coerceAtLeast(row.start), zone)
+        val last = date((row.start + (row.length ?: 0L) - 1).coerceAtLeast(row.start), zone)
         if (day.date!! !in first..last) return CalendarTarget.Refused("l'evento #$id e' di ${Dates.label(first)}, non di ${Dates.label(day.date)}: chiedi all'utente quale")
       }
+      // Anche ritoccare una data gia' staccata rifa' le date della serie: senza l'identita' sul server Android le perde.
+      if (row.originalId != null && row.originalSyncId == null) return CalendarTarget.Refused(DETACHED_LOCAL)
       return CalendarTarget.Single(row)
     }
     if (whole) return CalendarTarget.Series(row)
@@ -115,7 +136,12 @@ internal object CalendarSeries {
     }
     val found = onDay.filter { day.time == null || Instant.ofEpochMilli(it.begin).atZone(ctx.zone).toLocalTime() == day.time }
     return when (found.size) {
-      1 -> CalendarTarget.Occurrence(row, found.single().begin, found.single().end)
+      1 -> when {
+        row.syncId != null -> CalendarTarget.Occurrence(row, found.single().begin, found.single().end, OneDateWay.EXCEPTION)
+        row.accountType != CalendarContract.ACCOUNT_TYPE_LOCAL -> CalendarTarget.Refused(NOT_SYNCED)
+        exceptionIds(ctx, row.id)?.isEmpty() != true -> CalendarTarget.Refused(DETACHED_LOCAL)
+        else -> CalendarTarget.Occurrence(row, found.single().begin, found.single().end, OneDateWay.EXDATE)
+      }
       0 -> CalendarTarget.Refused("\"${row.title}\" non c'e' ${Dates.label(day.date!!)}${day.time?.let { " alle $it" } ?: ""}: non ho toccato niente. Guarda le date con eventi_calendario o chiedi all'utente quale")
       else -> CalendarTarget.Refused("${Dates.label(day.date!!)} \"${row.title}\" c'e' piu' volte (${found.joinToString { hour(it.begin, ctx) }}): chiedi quale e aggiungi l'ora a `data`")
     }
@@ -131,12 +157,15 @@ internal object CalendarSeries {
   /** Vero se la serie ha date tolte, aggiunte o cambiate a parte: sono legate all'ora di inizio e spostandola si perderebbero. */
   suspend fun hasSpecialDates(ctx: PampaiToolContext, row: EventRow): Boolean {
     if (row.rdate != null || row.exdate != null || row.exrule != null) return true
-    return withContext(Dispatchers.IO) {
-      runCatching {
-        ctx.app.contentResolver.query(Events.CONTENT_URI, arrayOf(Events._ID), "${Events.ORIGINAL_ID} = ? AND ${Events.DELETED} = 0", arrayOf(row.id.toString()), null)
-          ?.use { it.moveToFirst() } ?: true
-      }.getOrDefault(true)
-    }
+    return exceptionIds(ctx, row.id)?.isEmpty() != true
+  }
+
+  /** Le righe delle date cambiate o tolte a parte; `null` se il calendario non risponde. */
+  suspend fun exceptionIds(ctx: PampaiToolContext, seriesId: Long): Set<Long>? = withContext(Dispatchers.IO) {
+    runCatching {
+      ctx.app.contentResolver.query(Events.CONTENT_URI, arrayOf(Events._ID), "${Events.ORIGINAL_ID} = ? AND ${Events.DELETED} = 0", arrayOf(seriesId.toString()), null)
+        ?.use { c -> buildSet { while (c.moveToNext()) add(c.getLong(0)) } }
+    }.getOrNull()
   }
 
   /** Chiede ad Android di cambiare una data sola. Un rifiuto non ripiega mai sulla serie. */
@@ -159,10 +188,59 @@ internal object CalendarSeries {
     }
   }
 
-  /** La fine della serie (`UNTIL`) si sposta quanto l'inizio: se no l'ultima data puo' sparire. */
-  fun shiftUntil(rrule: String, deltaMillis: Long): String = Regex("UNTIL=(\\d{8}T\\d{6})").replace(rrule) { m ->
-    val until = LocalDateTime.parse(m.groupValues[1], UNTIL_FORMAT).plus(deltaMillis, ChronoUnit.MILLIS)
-    "UNTIL=${until.format(UNTIL_FORMAT)}"
+  /**
+   * La fine della serie (`UNTIL`) si sposta quanto l'inizio, se no l'ultima data puo' sparire. Lo spostamento e' quello
+   * dell'orologio nel fuso della serie [home]: in millisecondi sbaglierebbe se la prima data cade nel cambio dell'ora.
+   */
+  fun shiftUntil(rrule: String, from: LocalTime, to: LocalTime, home: ZoneId): String = Regex("UNTIL=(\\d{8}T\\d{6})(Z?)").replace(rrule) { m ->
+    val written = LocalDateTime.parse(m.groupValues[1], COMPACT)
+    val moved = Duration.between(from, to)
+    val until = if (m.groupValues[2].isEmpty()) written.plus(moved)
+    else written.atZone(ZoneOffset.UTC).withZoneSameInstant(home).toLocalDateTime().plus(moved).atZone(home).withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime()
+    "UNTIL=${until.format(COMPACT)}${m.groupValues[2]}"
+  }
+
+  /** Vero se nei due fusi l'orologio segna sempre la stessa ora, per i prossimi anni e da quando comincia la serie. */
+  fun sameClock(a: ZoneId, b: ZoneId, from: Long, now: Long): Boolean {
+    if (a == b) return true
+    val end = maxOf(from, now) + 3 * 366 * DAY
+    return generateSequence(minOf(from, now)) { it + DAY }.takeWhile { it <= end }.all { a.rules.getOffset(Instant.ofEpochMilli(it)) == b.rules.getOffset(Instant.ofEpochMilli(it)) }
+  }
+
+  /**
+   * Quello che si scrive sulla riga di una serie quando si toccano orario, durata o date tolte: **sempre la regola intera**, coi
+   * valori riletti da [row] e sopra [changes]. Android rifa' le date guardando solo i campi scritti: con il solo `DTSTART` la
+   * serie diventa una data sola lunga zero, con la sola `DURATION` o il solo `EXDATE` non cambia niente (provato su Android 17).
+   */
+  fun wholeRule(row: EventRow, changes: ContentValues): ContentValues? {
+    val length = row.duration ?: row.length?.let { "P${it / 1_000L}S" } ?: return null
+    return ContentValues().apply {
+      put(Events.DTSTART, row.start)
+      put(Events.DURATION, length)
+      if (row.end != null) putNull(Events.DTEND)
+      put(Events.ALL_DAY, if (row.allDay) 1 else 0)
+      row.timeZone?.let { put(Events.EVENT_TIMEZONE, it) }
+      mapOf(Events.RRULE to row.rrule, Events.RDATE to row.rdate, Events.EXDATE to row.exdate, Events.EXRULE to row.exrule).forEach { (key, value) -> value?.let { put(key, it) } }
+      putAll(changes)
+    }
+  }
+
+  /**
+   * Le date tolte dalla serie (`EXDATE`) piu' quella che comincia a [begin]; quelle che c'erano restano come sono. **Il solo
+   * posto** che conosce la forma: l'istante UTC con la `Z` (anche per i giorni interi, che cominciano a mezzanotte UTC), date
+   * separate da virgola. La `Z` vince su un fuso scritto davanti («Europe/Rome;...»).
+   */
+  fun withExdate(old: String?, begin: Long): String {
+    val token = Instant.ofEpochMilli(begin).atZone(ZoneOffset.UTC).format(COMPACT) + "Z"
+    return if (old.isNullOrBlank()) token else "$old,$token"
+  }
+
+  /** `P3600S`, `PT1H`, `P1DT2H`, `P2W`: le durate di Android, in millisecondi. */
+  fun durationMillis(raw: String): Long? {
+    val m = Regex("P(?:(\\d+)W)?(?:(\\d+)D)?T?(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+)S)?").matchEntire(raw.trim().removePrefix("+")) ?: return null
+    val parts = m.groupValues.drop(1).map { it.toLongOrNull() }
+    if (parts.all { it == null }) return null
+    return parts.zip(listOf(7 * DAY, DAY, 3_600_000L, 60_000L, 1_000L)).sumOf { (n, unit) -> (n ?: 0L) * unit }
   }
 
   fun zoneOf(allDay: Boolean, ctx: PampaiToolContext): ZoneId = if (allDay) ZoneOffset.UTC else ctx.zone
@@ -181,5 +259,8 @@ internal object CalendarSeries {
   fun onlyDate(millis: Long, allDay: Boolean, ctx: PampaiToolContext): String =
     "solo la data ${Dates.label(date(millis, zoneOf(allDay, ctx)))}, le altre restano"
 
-  private val UNTIL_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss")
+  const val DAY = 86_400_000L
+  const val NOT_SYNCED = "questo evento non e' ancora sincronizzato e adesso non si puo' cambiare una data sola: non ho toccato niente, riprova fra poco"
+  const val DETACHED_LOCAL = "questa serie sta solo sul telefono e ha gia' date cambiate a parte: da qui si rovinerebbero le altre. Non ho toccato niente: si cambia dall'app Calendario"
+  private val COMPACT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss")
 }

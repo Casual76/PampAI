@@ -41,11 +41,21 @@ class ReceiptActions @Inject constructor(@ApplicationContext private val context
     val args = runCatching { Json.parseToJsonElement(row.argumentsJson).jsonObject }.getOrNull()
     val id = event?.id?.toLongOrNull() ?: args?.get("id")?.jsonPrimitive?.longOrNull
     if (row.toolName.startsWith("evento_") && id != null) {
-      if (row.toolName == "evento_elimina") return CalendarReceipts.verify(context, id, deleted = true)
+      val scope = receipt.result.data?.get("scope")?.jsonPrimitive?.contentOrNull
+      if (row.toolName == "evento_elimina") {
+        // Era una data sola e in mano abbiamo la serie: si ricontrolla quella data. La serie che c'e' ancora non e' un errore.
+        val occurrence = receipt.result.data?.get("occurrence") as? JsonObject
+        occurrence?.get("begin")?.jsonPrimitive?.longOrNull?.let { return CalendarReceipts.verifyOccurrence(context, id, it, scope) }
+        val asked = args?.get("data")?.jsonPrimitive?.contentOrNull
+        if (asked != null && id == args["id"]?.jsonPrimitive?.longOrNull && CalendarReceipts.repeats(context, id) != false) {
+          return CalendarReceipts.uncertain("Eliminazione della sola data \"$asked\" non verificata: controlla nel calendario. Le altre date non c'entrano", id)
+        }
+        return CalendarReceipts.verify(context, id, deleted = true, scope = scope)
+      }
       val expected = receipt.result.data?.get("expected") as? JsonObject ?: return CalendarReceipts.uncertain("Campi attesi non salvati; serve verifica manuale", id)
       val values = ContentValues().apply { expected.forEach { (k,v) -> put(k, v.jsonPrimitive.content) } }
       if (values.size() == 0) return CalendarReceipts.uncertain("Impossibile provare la scrittura originale", id)
-      val readback = CalendarReceipts.verify(context, id, values)
+      val readback = CalendarReceipts.verify(context, id, values, scope = scope)
       return if (row.state == "PARTIAL" && readback.result?.outcome == ToolOutcome.COMPLETED) readback.copy(result = readback.result?.copy(outcome = ToolOutcome.PARTIAL)) else readback
     }
     return null
@@ -66,7 +76,7 @@ class ReceiptActions @Inject constructor(@ApplicationContext private val context
       val readback = reconcile(row) ?: if (!row.isWrite) CalendarReceipts.verify(context, entity.id.toLongOrNull() ?: return "ID non valido") else return "Stato non verificabile"
       val fresh = if (row.state == "PARTIAL" && readback.result?.outcome == ToolOutcome.COMPLETED) readback.copy(result = readback.result?.copy(outcome = ToolOutcome.PARTIAL)) else readback
       db.operations().finish(row.operationId, fresh.result!!.outcome.name, fresh.text, ReceiptCodec.encode(fresh.result!!).toString(), System.currentTimeMillis())
-      if (fresh.result!!.data?.get("deleted")?.jsonPrimitive?.booleanOrNull == true) return "Evento eliminato: stato riletto"
+      if (fresh.result!!.data?.get("deleted")?.jsonPrimitive?.booleanOrNull == true) return fresh.result!!.data?.get("scope")?.jsonPrimitive?.contentOrNull?.let { "Calendario riletto: tolta $it" } ?: "Evento eliminato: stato riletto"
       val eventUri = Uri.parse("content://com.android.calendar/events/${entity.id.toLongOrNull() ?: return "ID non valido"}")
       return launch(Intent(Intent.ACTION_VIEW, eventUri))
     }
