@@ -162,6 +162,25 @@ class EmptyPageTest {
     }
   }
 
+  /** L'avviso di una chat cancellata nel frattempo: una frase, e una pagina nuova. Una chat che c'è si apre come sempre. */
+  @Test fun deletedChatIsTold() {
+    val f = ChatVmFixture(context, conversationId = null) { repo ->
+      every { repo.observeConversations() } returns saved
+      io.mockk.coEvery { repo.conversation(99L) } returns null
+    }.also { f -> every { f.runtime.selectConversation(any()) } answers { f.showConversation(firstArg()) } }
+    val told = mutableListOf<String>()
+    val listening = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch { f.vm.notices.collect { told += it } }
+    f.vm.open(5L)
+    rule.waitForIdle()
+    assertEquals(5L, f.active.value)
+    assertTrue(told.isEmpty())
+    f.vm.open(99L)
+    rule.waitUntil(5_000) { told.isNotEmpty() }
+    assertEquals(listOf("Questa chat non c'è più: è stata eliminata."), told)
+    assertNull(f.active.value)
+    listening.cancel()
+  }
+
   @Test fun returningToChatClearsItsNotification() {
     val f = fixture(conversationId = 5L)
     f.vm.onChatVisible()

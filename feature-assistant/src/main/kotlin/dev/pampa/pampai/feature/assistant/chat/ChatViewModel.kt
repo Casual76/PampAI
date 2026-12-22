@@ -1949,12 +1949,20 @@ class ChatViewModel @Inject constructor(
     if (conversationId < 0) return
     val epoch = composerEpoch.value
     viewModelScope.launch {
-      val chosen = conversations.conversation(conversationId)?.plugin
-      if (runtime.activeConversationId.value == conversationId && composerEpoch.value == epoch && plugin.value == null) {
-        plugin.value = chosen
+      val stored = conversations.conversation(conversationId)
+      if (runtime.activeConversationId.value != conversationId) return@launch
+      // La notifica (o il collegamento) di una chat cancellata nel frattempo: si dice, e si riparte da una pagina nuova.
+      if (stored == null && !hasTurns()) {
+        runtime.selectConversation(null)
+        notices.emit(CHAT_GONE)
+      } else if (composerEpoch.value == epoch && plugin.value == null) {
+        plugin.value = stored?.plugin
       }
     }
   }
+
+  /** Vero se nella pagina di adesso c'e' una domanda: in corso, in coda o non partita. */
+  private fun hasTurns(): Boolean = runtime.liveTrack.value.let { it.token != null || it.queued.isNotEmpty() || it.unsent.isNotEmpty() }
 
   /**
    * Giro 3 (N-E, N-T1) · Il segno del ramo (o la riga in cima alla conversazione): apre la chat di partenza della copia aperta,
@@ -2310,6 +2318,7 @@ class ChatViewModel @Inject constructor(
     private const val KEY_DRAFT_SOURCE = "draft_source"
     private const val KEY_TAKEN = "taken_back"
     private const val KEY_COMPOSER_EPOCH = "composer_epoch"
+    private const val CHAT_GONE = "Questa chat non c'è più: è stata eliminata."
 
     /**
      * F12.pampai.6b1 (decisione di Alessio del 10/12) · I tick di un'attesa per un limite dell'engine: **uno quando l'attesa
