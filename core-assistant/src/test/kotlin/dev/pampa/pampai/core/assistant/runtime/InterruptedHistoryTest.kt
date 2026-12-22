@@ -312,6 +312,31 @@ class InterruptedHistoryTest {
     assertEquals(2, light.runs.get())
   }
 
+  /** La nota va anche a un altro servizio: dice che tipo di azione, non con quali argomenti. */
+  @Test fun noteToAnotherProviderHasNoArguments() = runBlocking {
+    val light = FakeLight()
+    val db = database("altro-servizio.db")
+    val h = HistoryHarness(context, db, scope, holder = holderOf(light))
+    val cid = h.newChat()
+    val partial = "Testo parziale di una storia inventata, abbastanza lungo da essere salvato"
+    stopped(h, cid, "Accendi la luce e raccontami una storia") { req ->
+      if (req.messages.last() is Message.ToolResult) { emit(HistoryHarness.text(partial)); true }
+      else { HistoryHarness.toolCall("luce_finta", """{"stanza":"STANZA-TEST-EXTRA"}""").forEach { emit(it) }; false }
+    }
+    assertEquals(1, light.runs.get())
+    assertEquals("il parziale e' salvato davvero", partial, h.conversations.observeMessages(cid).first().last().text)
+    val other = dev.antigravity.fluidengine.ai.provider.ProviderId.defaultOrder.first { it != h.providerId }
+    val next = HistoryHarness(context, db, scope, holder = holderOf(light), providerId = other)
+    assertNotNull(next.ask(cid, "Continua la storia").answer)
+    next.settle()
+    // Tutto quello che e' uscito verso quel servizio, non solo l'ultima richiesta.
+    val sent = with(next) { (streamRequests + completeRequests).joinToString("\n") { it.allText() } }
+    assertTrue(sent, sent.contains(partial) && sent.contains("luce_finta (fatta)"))
+    assertFalse("argomento solo dello strumento passato da ${h.providerId} a $other", sent.contains("STANZA-TEST-EXTRA"))
+    // Sul telefono invece resta.
+    assertTrue(db.operations().writesOf(cid).single().argumentsJson.contains("STANZA-TEST-EXTRA"))
+  }
+
   @Test fun actionDoneBeforeStopIsToldAndNotRepeated() = runBlocking {
     val light = FakeLight()
     val h = HistoryHarness(context, database("fermata-azione.db"), scope, holder = holderOf(light))
@@ -339,7 +364,7 @@ class InterruptedHistoryTest {
     }
     assertEquals("", h.conversations.observeMessages(cid).first().last().text)
     assertNotNull(h.ask(cid, "Fatto?").answer)
-    assertTrue(h.sent(), h.sent().contains("luce_finta") && h.sent().contains("CUCINA-FINTA"))
+    assertTrue(h.sent(), h.sent().contains("luce_finta (fatta)"))
   }
 
   @Test fun stoppedWithoutTextStaysOut() = runBlocking {
@@ -503,11 +528,30 @@ class InterruptedHistoryTest {
     write(db, turn, "sospesa_finta", "DISPATCHED")
     write(db, turn, "segreta_finta", ToolOutcome.COMPLETED.name, """{"password":"parola-di-prova-inventata"}""")
     repeat(7) { write(db, turn, "azione_finta_$it", ToolOutcome.COMPLETED.name, """{"testo":"${"x".repeat(500)}"}""") }
+    repeat(2) { write(db, turn, "segreta_finta", ToolOutcome.COMPLETED.name, """{"n":$it}""") }
     repo.stop(turn, "Pezzo")
     val answer = repo.exchanges(cid, null).single().answer
-    assertFalse(answer, answer.contains("respinta_finta") || answer.contains("parola-di-prova"))
-    assertTrue(answer, answer.contains("sospesa_finta (esito non verificato)") && answer.contains("e altre 3"))
-    assertTrue("una nota corta: ${answer.length}", answer.length < 1_600)
+    assertFalse(answer, answer.contains("respinta_finta") || answer.contains("parola-di-prova") || answer.contains("xxx") || answer.contains("{"))
+    assertTrue(answer, answer.contains("sospesa_finta (esito non verificato)") && answer.contains("segreta_finta (fatta), 3 volte") && answer.contains("e altre 3"))
+    assertTrue("una nota corta: ${answer.length}", answer.length < 500)
+  }
+
+  /** Ricordi, impostazioni e personalita' gia' cambiati: si dice che cosa e' cambiato, non come. */
+  @Test fun savedNoticesAreToldWithoutTheirText() = runBlocking {
+    val db = database("avvisi-nota.db")
+    val repo = repository(db)
+    val cid = repo.createConversation("finta", 1)
+    val turn = repo.turn(cid, "Ricorda una cosa finta", 2)
+    fun card(kind: String, text: String) = dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice(id = UUID.randomUUID().toString(), kind = kind, text = text, atMillis = 1)
+    assertTrue(repo.appendMemoryNotices(turn.assistantId, listOf(
+      card("SAVED", "RICORDO-INVENTATO"),
+      card(dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice.KIND_SETTING_CHANGED, "IMPOSTAZIONE-INVENTATA"),
+      card(dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice.KIND_PERSONALITY_UPDATED, "CARATTERE-INVENTATO"),
+    )))
+    repo.stop(turn, "Pezzo")
+    val answer = repo.exchanges(cid, null).single().answer
+    assertFalse(answer, answer.contains("INVENTAT"))
+    listOf("ricordo salvato", "impostazione cambiata", "personalita' cambiata").forEach { assertTrue(answer, answer.contains(it)) }
   }
 
   /** B2 · Da telefono bloccato si sa che un'azione e' partita, non quale. */
