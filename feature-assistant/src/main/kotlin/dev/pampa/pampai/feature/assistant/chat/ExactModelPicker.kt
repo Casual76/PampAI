@@ -6,6 +6,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.lazy.LazyColumn
@@ -23,6 +24,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
+import dev.antigravity.fluidengine.aiui.chat.FluidPillAction
 import dev.antigravity.fluidengine.ui.fluid.*
 import dev.antigravity.fluidengine.ai.keys.ThinkingLevel
 import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
@@ -89,6 +91,8 @@ internal fun ExactModelControl(
   activeAttempt: kotlinx.coroutines.flow.StateFlow<dev.pampa.pampai.core.assistant.runtime.ModelPolicy?> = selection.activeAttempt,
   launcher: (@Composable (open: () -> Unit) -> Unit)? = null,
   onManageModels: (() -> Unit)? = null,
+  /** Senza modelli il foglio dice di controllare le chiavi: con questo c'e' anche il tasto per aprirle. */
+  onOpenKeys: (() -> Unit)? = null,
   /**
    * Le impostazioni dell'IA, per «Solo modelli gratuiti» nel menu rapido e nel catalogo completo (verifica 1, impostazioni,
    * rilievo 3). Obbligatorie dal giro 2 (punto 2): Impostazioni → Modelli e l'overlay le dimenticavano, e il loro catalogo
@@ -284,7 +288,10 @@ internal fun ExactModelControl(
                 hiddenByFreeOnly && query.isBlank() -> "Nessun modello gratuito disponibile. Puoi spegnere «Solo modelli gratuiti» in Modelli."
                 visual && query.isBlank() -> "Nessun modello disponibile per le immagini."
                 else -> "Nessun modello trovato"
-              })
+              }, MaterialTheme.colorScheme.onSurface)
+              if (state.options.isEmpty() && onOpenKeys != null) {
+                FluidPillAction(Icons.Rounded.Key, OPEN_KEYS_LABEL, onClick = { close(); onOpenKeys() })
+              }
             }
             groups.forEach { (title, models) ->
               item(key = "group-$title") {
@@ -318,8 +325,8 @@ internal fun ExactModelControl(
 }
 
 @Composable
-private fun PickerNote(text: String) {
-  Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun PickerNote(text: String, color: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
+  Text(text, style = MaterialTheme.typography.bodyMedium, color = color)
 }
 
 @Composable

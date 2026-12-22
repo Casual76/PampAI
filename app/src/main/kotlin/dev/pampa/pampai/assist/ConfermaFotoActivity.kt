@@ -1,7 +1,5 @@
 package dev.pampa.pampai.assist
 
-import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -21,15 +19,15 @@ import kotlinx.coroutines.launch
  * [ConfermaFotoInternaActivity] interna).
  *
  * - **Aprire non autorizza mai la spesa**: solo il tocco esplicito sui tasti chiama [ConfermeFoto.rispondi].
- * - `filterTouchesWhenObscured = true` sul pulsante di conferma e sulla radice della finestra di dialogo.
- * - `setCanceledOnTouchOutside(false)`: un tocco fuori per errore non annulla; Indietro e «Annulla» sì (`false`).
+ * - `filterTouchesWhenObscured = true` sull'Activity e sulla radice della finestra di dialogo ([FinestraActivity]).
+ * - «Annulla», Indietro e un tocco fuori sono un «no» (`false`); vale solo la prima risposta ([Finestra]).
  * - Rotazione: conserva la sessione (`onRetainNonConfigurationInstance`) senza rispondere `false` e senza richiamare
  *   `claimConfirmation`.
  * - Home / cambio app (`onStop` con `!isChangingConfigurations`): **non** risponde `false`; ripropone la notifica
  *   tramite [AvvisiFoto] (se le notifiche sono attive).
  * - Osserva [ConfermeFoto.attive]: a scadenza, revoca o chiusura altrove la finestra si chiude da sola.
  */
-abstract class ConfermaFotoBaseActivity : Activity() {
+abstract class ConfermaFotoBaseActivity : FinestraActivity() {
 
   protected class SessioneTrattenuta(
     val gettone: String?,
@@ -46,20 +44,19 @@ abstract class ConfermaFotoBaseActivity : Activity() {
   private var avvisi: AvvisiFoto? = null
   protected var domanda: DomandaFoto? = null
   protected var attesaLavoro: Pair<String, String>? = null
-  private var dialog: AlertDialog? = null
   private var scope: CoroutineScope? = null
   private var watcher: CoroutineScope? = null
   private var resumed = false
 
-  @Suppress("DEPRECATION")
-  override fun onRetainNonConfigurationInstance(): Any? {
+  @Suppress("OVERRIDE_DEPRECATION")
+  override fun onRetainCustomNonConfigurationInstance(): Any? {
     domanda?.let { return SessioneTrattenuta(gettone = it.gettone, app = it.app, opId = it.opId, idIstanza = idIstanza) }
     attesaLavoro?.let { (app, opId) -> return SessioneTrattenuta(gettone = null, app = app, opId = opId, idIstanza = idIstanza) }
     return null
   }
 
   @Suppress("DEPRECATION")
-  protected fun trattenuta(): SessioneTrattenuta? = lastNonConfigurationInstance as? SessioneTrattenuta
+  protected fun trattenuta(): SessioneTrattenuta? = lastCustomNonConfigurationInstance as? SessioneTrattenuta
 
   protected fun ripulisciIntent() {
     setIntent(Intent(intent?.action))
@@ -111,8 +108,8 @@ abstract class ConfermaFotoBaseActivity : Activity() {
           val presentatoreAttivo = avvisi
           if (presentatoreAttivo != null && !presentatoreAttivo.finestraVisibile(trovata.gettone, istanzaId, ::chiudiDaAvvisi)) {
             chiudi()
-          } else if (dialog == null) {
-            mostraDialogo(trovata)
+          } else if (finestra == null) {
+            mostraDomanda(trovata)
           }
         } else {
           // Finestra gia' in pausa (es. un'altra finestra trasparente e' sopra): mai impilare un secondo dialogo.
@@ -142,8 +139,8 @@ abstract class ConfermaFotoBaseActivity : Activity() {
       val presentatore = avvisi
       if (presentatore != null && !presentatore.finestraVisibile(attiva.gettone, istanzaId, ::chiudiDaAvvisi)) {
         chiudi()
-      } else if (dialog == null) {
-        mostraDialogo(attiva)
+      } else if (finestra == null) {
+        mostraDomanda(attiva)
       }
     }
   }
@@ -178,10 +175,6 @@ abstract class ConfermaFotoBaseActivity : Activity() {
       avvisi?.istanzaDistrutta(istanzaId)
       attesaLavoro?.let { (app, opId) -> conferme?.liberaFinestra(app, opId) }
     }
-    dialog?.setOnCancelListener(null)
-    dialog?.setOnDismissListener(null)
-    dialog?.dismiss()
-    dialog = null
     super.onDestroy()
   }
 
@@ -189,21 +182,18 @@ abstract class ConfermaFotoBaseActivity : Activity() {
     runOnUiThread { chiudi() }
   }
 
-  private fun mostraDialogo(domanda: DomandaFoto) {
-    val shown = AlertDialog.Builder(this)
-      .setTitle(domanda.nomeApp)
-      .setMessage(NotificheFoto.messaggioConferma(domanda))
-      .setCancelable(true)
-      .setPositiveButton(NotificheFoto.testoConferma(domanda)) { _, _ -> rispondi(true) }
-      .setNegativeButton(NotificheFoto.TASTO_ANNULLA) { _, _ -> rispondi(false) }
-      .setOnCancelListener { rispondi(false) }
-      .create()
-    shown.setCanceledOnTouchOutside(false)
-    shown.show()
-    shown.window?.decorView?.filterTouchesWhenObscured = true
-    shown.getButton(AlertDialog.BUTTON_POSITIVE)?.filterTouchesWhenObscured = true
-    shown.getButton(AlertDialog.BUTTON_NEGATIVE)?.filterTouchesWhenObscured = true
-    dialog = shown
+  private fun mostraDomanda(domanda: DomandaFoto) {
+    mostra(
+      Finestra(
+        titolo = domanda.nomeApp,
+        messaggio = NotificheFoto.messaggioConferma(domanda),
+        tasti = listOf(
+          Finestra.Tasto(NotificheFoto.TASTO_ANNULLA) { rispondi(false) },
+          Finestra.Tasto(NotificheFoto.testoConferma(domanda)) { rispondi(true) },
+        ),
+        chiudi = { rispondi(false) },
+      ),
+    )
   }
 
   private fun osserva(gestore: ConfermeFoto, attesa: DomandaFoto) {
@@ -234,9 +224,7 @@ abstract class ConfermaFotoBaseActivity : Activity() {
     scope = null
     watcher?.cancel()
     watcher = null
-    dialog?.setOnCancelListener(null)
-    dialog?.dismiss()
-    dialog = null
+    togli()
     if (!isFinishing) finish()
   }
 

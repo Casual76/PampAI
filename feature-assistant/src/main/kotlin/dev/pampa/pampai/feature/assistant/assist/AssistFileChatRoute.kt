@@ -3,21 +3,83 @@ package dev.pampa.pampai.feature.assistant.assist
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.fluidengine.ai.tools.AiStatusPhrases
 import dev.antigravity.fluidengine.ai.tools.AiStatusStep
+import dev.antigravity.fluidengine.aiui.chat.FluidAssistFileDisclosure
+import dev.antigravity.fluidengine.aiui.chat.FluidAssistFileModelSwitch
+import dev.antigravity.fluidengine.aiui.chat.FluidAssistFileStrings
+import dev.antigravity.fluidengine.aiui.chat.FluidAssistPagesPill
+import dev.antigravity.fluidengine.aiui.chat.FluidAssistToolsNotice
 import dev.antigravity.fluidengine.aiui.chat.FluidAssistantBubble
 import dev.antigravity.fluidengine.aiui.chat.FluidAssistantStatusRow
+import dev.antigravity.fluidengine.aiui.chat.FluidComposerAction
 import dev.antigravity.fluidengine.aiui.chat.FluidMessageAction
 import dev.antigravity.fluidengine.aiui.chat.FluidUserBubble
+import dev.antigravity.fluidengine.aiui.chat.fluidChatTurn
+import dev.antigravity.fluidengine.aiui.chat.rememberFluidChatScroll
+import dev.antigravity.fluidengine.ui.fluid.FluidAlert
+import dev.antigravity.fluidengine.ui.fluid.FluidAlertAction
+import dev.antigravity.fluidengine.ui.fluid.FluidScreen
+import dev.antigravity.fluidengine.ui.fluid.FluidScreenDefaults
+import dev.antigravity.fluidengine.ui.fluid.FluidTopVeilWithIme
+import dev.antigravity.fluidengine.ui.fluid.GlassBackdropState
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidCanvasBackdrop
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
+import dev.antigravity.fluidengine.ui.fluid.fluidLanguage
+import dev.antigravity.fluidengine.ui.fluid.fluidNotificationAvoidance
+import dev.antigravity.fluidengine.ui.fluid.fluidReadingWidth
 import dev.antigravity.fluidengine.ui.fluid.glassBackdropSource
+import dev.antigravity.fluidengine.ui.fluid.icons.Delete
+import dev.antigravity.fluidengine.ui.fluid.icons.FluidIcons
+import dev.antigravity.fluidengine.ui.fluid.icons.Warning
 import dev.antigravity.fluidengine.ui.fluid.rememberGlassBackdrop
 import dev.antigravity.fluidengine.ui.haptics.FluidHapticEvent
 import dev.antigravity.fluidengine.ui.haptics.rememberFluidHaptics
+import dev.antigravity.fluidengine.ui.theme.FluidInlineMessage
+import dev.antigravity.fluidengine.ui.theme.FluidStatusBadge
+import dev.antigravity.fluidengine.ui.theme.FluidTone
 import dev.pampa.pampai.core.assistant.language.PampaiLanguage
 import dev.pampa.pampai.feature.assistant.chat.AriaArrival
 import dev.pampa.pampai.feature.assistant.chat.AriaAssistantStrings
@@ -25,54 +87,21 @@ import dev.pampa.pampai.feature.assistant.chat.AriaChatStrings
 import dev.pampa.pampai.feature.assistant.chat.AriaMarkdown
 import dev.pampa.pampai.feature.assistant.chat.AriaMarkdownOptions
 import dev.pampa.pampai.feature.assistant.chat.AriaQuestion
+import dev.pampa.pampai.feature.assistant.chat.AssistantComposer
+import dev.pampa.pampai.feature.assistant.chat.ChatFollow
+import dev.pampa.pampai.feature.assistant.chat.ChatJumpButton
+import dev.pampa.pampai.feature.assistant.chat.ChatTopVeilMinRoom
+import dev.pampa.pampai.feature.assistant.chat.ChatTurnTopClearance
+import dev.pampa.pampai.feature.assistant.chat.ComposerState
+import dev.pampa.pampai.feature.assistant.chat.FIELD_VERTICAL_PADDING
+import dev.pampa.pampai.feature.assistant.chat.KEYBOARD_ITEM_KEY
+import dev.pampa.pampai.feature.assistant.chat.ariaBottomClearance
 import dev.pampa.pampai.feature.assistant.chat.chatWash
 import dev.pampa.pampai.feature.assistant.chat.copy
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.antigravity.fluidengine.aiui.chat.FluidAssistFileDisclosure
-import dev.antigravity.fluidengine.aiui.chat.FluidAssistFileModelSwitch
-import dev.antigravity.fluidengine.aiui.chat.FluidAssistFileStrings
-import dev.antigravity.fluidengine.aiui.chat.FluidAssistPagesPill
-import dev.antigravity.fluidengine.aiui.chat.FluidAssistToolsNotice
-import dev.antigravity.fluidengine.ui.fluid.FluidAlert
-import dev.antigravity.fluidengine.ui.fluid.FluidAlertAction
-import dev.antigravity.fluidengine.ui.fluid.FluidAmbient
-import dev.antigravity.fluidengine.ui.fluid.FluidButton
-import dev.antigravity.fluidengine.ui.fluid.FluidButtonSize
-import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
-import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
-import dev.antigravity.fluidengine.ui.fluid.FluidScreen
-import dev.antigravity.fluidengine.ui.fluid.FluidTextField
-import dev.antigravity.fluidengine.ui.fluid.fluidLanguage
-import dev.antigravity.fluidengine.ui.theme.FluidCard
-import dev.antigravity.fluidengine.ui.theme.FluidInlineMessage
-import dev.antigravity.fluidengine.ui.theme.FluidStatusBadge
-import dev.antigravity.fluidengine.ui.theme.FluidTone
+import dev.pampa.pampai.feature.assistant.chat.fieldLinesBelowVeil
+import dev.pampa.pampai.feature.assistant.chat.rememberComposerState
+import dev.pampa.pampai.feature.assistant.theme.PampaiReadingWidth
+import kotlinx.coroutines.launch
 
 /**
  * F12.pampai.4b · La chat dei file di un'altra app in PampAI («Continua in PampAI», `OPEN_ASSIST_CHAT`).
@@ -100,6 +129,8 @@ fun AssistFileChatRoute(
     state = state,
     onBack = leave,
     onSend = viewModel::send,
+    onStop = viewModel::stop,
+    onQuestionTaken = viewModel::questionTaken,
     onToolsChange = viewModel::setTools,
     onDelete = viewModel::delete,
     onChangePages = viewModel::explainPages,
@@ -116,10 +147,13 @@ fun AssistFileChatRoute(
  * - gli strumenti ([FluidAssistToolsNotice]): spenti di serie, accendibili solo in una chat fidata; in una chat non
  *   fidata bloccati, con l'avviso e il segno «Non fidata»;
  * - [FluidAssistFileModelSwitch] quando il modello di adesso non legge la chat, col suo nome («chiedi da <app>»);
- * - i turni: «Da <app>» per le domande arrivate dall'app, «In PampAI» per quelle scritte qui;
- * - il compositore in basso, spento con «In coda…» quando una domanda e' in corso nella stessa chat; la bozza resta
- *   finche' una domanda non parte davvero ([AssistFileChatUi.sent]);
- * - «Elimina chat», con la conferma.
+ * - i turni: «Da <app>» per le domande arrivate dall'app, «In PampAI» per quelle scritte qui; per ultimo quello in corso,
+ *   con la domanda appena mandata e la risposta che arriva ([liveTurn]);
+ * - lo scorrimento della chat: si apre in fondo, segue la risposta finche' non si risale ([ChatFollow]) e ha la pillola per
+ *   tornare giu' ([ChatJumpButton]);
+ * - il campo della chat ([AssistantComposer]): mentre Aria risponde c'e' «Ferma» e si scrive la prossima domanda; una
+ *   domanda che non parte torna nel campo ([AssistFileChatUi.returned]);
+ * - nella barra in alto «Elimina chat», con la conferma, e il segno di una chat non fidata.
  *
  * Testo semplice: niente link da aprire ne' contenuti remoti (promessa 6).
  */
@@ -133,23 +167,23 @@ internal fun AssistFileChatScreen(
   onChangePages: () -> Unit = {},
   onDismissError: () -> Unit = {},
   onDismissNotice: () -> Unit = {},
+  onStop: () -> Unit = {},
+  onQuestionTaken: () -> Unit = {},
 ) {
-  var draft by rememberSaveable(state.chatId) { mutableStateOf("") }
-  // L11/R8: distingue stesso ViewModel (rotazione a invio finito -> svuota bozza) da nuovo ViewModel (morte processo ->
-  // mantiene la bozza ripristinata senza azzerarla).
-  var seenVm by rememberSaveable(state.chatId) { mutableStateOf(state.vmId) }
-  var seenSent by rememberSaveable(state.chatId) { mutableStateOf(state.sent) }
-  LaunchedEffect(state.vmId, state.sent) {
-    if (state.vmId != seenVm) {
-      seenVm = state.vmId
-      seenSent = state.sent
-    } else if (state.sent != seenSent) {
-      seenSent = state.sent
-      draft = ""
-    }
+  val composer = rememberComposerState(state.chatId)
+  LaunchedEffect(state.returned) {
+    val question = state.returned ?: return@LaunchedEffect
+    composer.text = if (composer.text.isBlank()) question else question + "\n\n" + composer.text
+    onQuestionTaken()
   }
   var confirmDelete by remember { mutableStateOf(false) }
-  val canSend = !state.busy && draft.isNotBlank()
+
+  // La stessa lista della chat. Il seguito parte quando la chat e' letta: prima «il fondo» sarebbe quello di una pagina vuota.
+  val scroll = rememberFluidChatScroll("file-${state.chatId}")
+  val scope = rememberCoroutineScope()
+  if (state.loaded) ChatFollow(scroll)
+  LaunchedEffect(state.busy, state.returned) { if (!state.busy && state.returned != null) scroll.cancelReveal() }
+  val turns = remember(state.turns, state.busy, state.asking, state.streaming) { state.turns + listOfNotNull(state.liveTurn()) }
 
   // F12.pampai.6b1 (§ 8) · L'aptica: niente tick per carattere (e' una chat nata in un'altra app). Qui non c'e' un
   // `AssistantState`: gli eventi nascono dal passaggio di `busy` da vero a falso visto con la pagina aperta, mai al
@@ -168,6 +202,8 @@ internal fun AssistFileChatScreen(
   // F12.pampai.6b1 (§ 8, G7) · Lo stesso fondale della chat (fondo + velatura, senza aurora), passato alla schermata come
   // canvas ereditato: i fondi delle due pagine erano diversi.
   val canvas = rememberGlassBackdrop()
+  val density = LocalDensity.current
+  val composerHeight = remember { mutableIntStateOf(0) }
   Box(Modifier.fillMaxSize()) {
   Box(
     Modifier
@@ -180,79 +216,59 @@ internal fun AssistFileChatScreen(
   CompositionLocalProvider(LocalFluidCanvasBackdrop provides canvas) {
   FluidScreen(
     title = state.fileName,
-    subtitle = when {
-      state.isImported -> "Chat importata · ${state.appLabel}"
-      state.isText -> "Chat · ${state.appLabel}"
-      else -> "Chat dei file · ${state.appLabel}"
-    },
     onBack = onBack,
-    modifier = Modifier.testTag(ASSIST_CHAT_LIST_TAG),
+    listState = scroll.list,
+    contentMaxWidth = PampaiReadingWidth,
     itemSpacing = 12.dp,
-    extraBottomPadding = 120.dp,
-    overlay = {
-      Column(
+    extraBottomPadding = with(density) { composerHeight.intValue.toDp() } + ChatTurnTopClearance,
+    topVeilWithIme = FluidTopVeilWithIme.controlRowWhenTight(ChatTopVeilMinRoom),
+    modifier = Modifier.drawWithContent { if (scroll.positioned) drawContent() }.testTag(ASSIST_CHAT_LIST_TAG),
+    toolbar = {
+      // La chat si apre in fondo, lontano dagli avvisi in cima: che non e' fidata lo dice anche la barra, e il tocco ci porta.
+      if (state.untrusted) button("non-fidata", FluidIcons.Warning, UNTRUSTED_CHAT, onClick = { scope.launch { scroll.list.animateScrollToItem(0) } })
+      button("elimina-chat", FluidIcons.Delete, DELETE_CHAT, onClick = { confirmDelete = true })
+    },
+    overlay = { stack ->
+      ChatJumpButton(
+        visible = scroll.positioned && !scroll.following.value && turns.isNotEmpty(),
+        backdrop = stack,
+        onClick = scroll::jumpToEndAndFollow,
         modifier = Modifier
           .align(Alignment.BottomCenter)
-          .fillMaxWidth()
           .navigationBarsPadding()
           .imePadding()
-          .padding(horizontal = 16.dp, vertical = 12.dp)
-          .widthIn(max = 720.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+          .padding(bottom = with(density) { composerHeight.intValue.toDp() } + 8.dp),
+      )
+      Box(
+        Modifier
+          .align(Alignment.BottomCenter)
+          .navigationBarsPadding()
+          .imePadding()
+          .onSizeChanged { composerHeight.intValue = it.height }
+          .ariaBottomClearance()
+          .padding(horizontal = 12.dp, vertical = 8.dp)
+          .fluidReadingWidth(PampaiReadingWidth)
+          .fluidNotificationAvoidance(),
       ) {
-        if (state.busy) {
-          if (state.queued) {
-            Text(
-              text = "In coda… prima finisce l'altra domanda di questa chat.",
-              style = MaterialTheme.typography.labelMedium,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.testTag(ASSIST_CHAT_QUEUED_TAG),
-            )
-          } else {
-            // F12.pampai.6b1 (§ 8): la riga di stato dell'engine, col passo fisso «scrivo» (la .6c decide se scende nella lista).
-            FluidAssistantStatusRow(step = remember { assistWritingStep() }, modifier = Modifier.testTag(ASSIST_CHAT_STATUS_TAG))
-          }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-          Column(Modifier.weight(1f)) {
-            FluidTextField(
-              value = draft,
-              onValueChange = { draft = it },
-              placeholder = when {
-                state.isText -> "Continua la chat…"
-                state.fileExpired -> "Continua senza il file…"
-                else -> "Chiedi del file…"
-              },
-              singleLine = false,
-              maxLines = 4,
-              enabled = !state.busy,
-              modifier = Modifier.fillMaxWidth().testTag(ASSIST_CHAT_INPUT_TAG),
-            )
-          }
-          FluidButton(
-            text = "Invia",
-            onClick = {
-              val question = draft.trim()
-              if (question.isNotEmpty()) onSend(question)
-            },
-            enabled = canSend,
-            size = FluidButtonSize.Small,
-            modifier = Modifier.testTag(ASSIST_CHAT_SEND_TAG),
-          )
+        FileChatComposer(state, composer, stack, onStop) { question ->
+          composer.sent()
+          scroll.revealTurn(assistTurnKey(state.nextSeq()))
+          onSend(question)
         }
       }
     },
   ) {
-    state.error?.let { message ->
-      item(key = "error") {
-        FluidInlineMessage(
-          title = "Domanda non riuscita",
-          message = message,
-          tone = FluidTone.Danger,
-          onDismiss = onDismissError,
-          glass = true,
-        )
-      }
+    // Da dove viene la chat. Nella lista e non come sottotitolo: nella barra finiva sopra le parole che scorrono sotto.
+    item(key = "origin") {
+      Text(
+        text = when {
+          state.isImported -> "Chat importata · ${state.appLabel}"
+          state.isText -> "Chat · ${state.appLabel}"
+          else -> "Chat dei file · ${state.appLabel}"
+        },
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
     }
 
     state.notice?.let { message ->
@@ -300,19 +316,6 @@ internal fun AssistFileChatScreen(
           FluidAssistPagesPill(pages = pages, pageCount = pageCount, onChange = onChangePages, modifier = Modifier.testTag(ASSIST_CHAT_PAGES_TAG))
         }
       }
-
-      state.switchReason?.let { reason ->
-        item(key = "switch") {
-          FluidAssistFileModelSwitch(
-            reason = reason,
-            modelName = state.modelName,
-            appName = state.appLabel,
-            pageLimit = state.pageLimit,
-            glass = true,
-            modifier = Modifier.testTag(ASSIST_CHAT_SWITCH_TAG),
-          )
-        }
-      }
     }
 
     if (state.untrusted) {
@@ -351,28 +354,43 @@ internal fun AssistFileChatScreen(
       }
     }
 
-    items(items = state.turns, key = { "turn-${it.seq}" }) { turn ->
-      AssistFileChatTurn(chatId = state.chatId, turn = turn, appLabel = state.appLabel, modifier = Modifier.testTag("assist-chat-turn-${turn.seq}"))
-    }
-
-    // F12.pampai.6b1 (§ 8) + R38 (P-43): il testo che arriva cresce come nella chat, senza card e senza link attivi.
-    state.streaming?.takeIf { it.isNotBlank() }?.let { partial ->
-      item(key = "streaming") {
-        AssistPlainAnswer(partial, arriving = true, contentKey = "streaming", modifier = Modifier.testTag(ASSIST_CHAT_STREAMING_TAG))
+    turns.forEach { turn ->
+      fluidChatTurn(scroll, key = assistTurnKey(turn.seq)) {
+        Spacer(Modifier.height(ChatTurnTopClearance))
+        AssistFileChatTurn(state.chatId, turn, state.appLabel, queued = state.queued, modifier = Modifier.testTag("assist-chat-turn-${turn.seq}"))
       }
     }
 
-    item(key = "delete") {
-      Row(Modifier.fillMaxWidth()) {
-        Spacer(Modifier.weight(1f))
-        FluidButton(
-          text = "Elimina chat",
-          onClick = { confirmDelete = true },
-          style = FluidButtonStyle.Plain,
-          size = FluidButtonSize.Small,
-          modifier = Modifier.testTag(ASSIST_CHAT_DELETE_TAG),
+    // In fondo, dove si sta guardando: perche' la domanda non e' partita.
+    state.error?.let { message ->
+      item(key = "error") {
+        FluidInlineMessage(
+          title = "Domanda non riuscita",
+          message = message,
+          tone = FluidTone.Danger,
+          onDismiss = onDismissError,
+          glass = true,
         )
       }
+    }
+    if (!state.isText) {
+      state.switchReason?.let { reason ->
+        item(key = "switch") {
+          FluidAssistFileModelSwitch(
+            reason = reason,
+            modelName = state.modelName,
+            appName = state.appLabel,
+            pageLimit = state.pageLimit,
+            glass = true,
+            modifier = Modifier.testTag(ASSIST_CHAT_SWITCH_TAG),
+          )
+        }
+      }
+    }
+
+    // Come nella chat: l'ultimo item e' alto quanto la tastiera, e il seguito lo insegue.
+    item(key = KEYBOARD_ITEM_KEY) {
+      Spacer(Modifier.windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom)))
     }
   }
 
@@ -400,16 +418,84 @@ internal fun AssistFileChatScreen(
 }
 
 /**
+ * Il campo della chat ([AssistantComposer]), senza allegati e senza voce. Una domanda alla volta: mentre Aria risponde il
+ * tasto e' «Ferma» e si scrive gia' la prossima, che si manda quando ha finito.
+ */
+@Composable
+private fun FileChatComposer(
+  state: AssistFileChatUi,
+  composer: ComposerState,
+  backdrop: GlassBackdropState,
+  onStop: () -> Unit,
+  onSend: (String) -> Unit,
+) {
+  // In orizzontale con la tastiera il campo non cresce sotto la barra in alto, come nella chat.
+  val density = LocalDensity.current
+  val veil = FluidScreenDefaults.topOverlayInset()
+  val line = MaterialTheme.typography.bodyLarge.lineHeight
+  var bottom by remember { mutableStateOf<Float?>(null) }
+  val lines by remember(density, veil, line) {
+    derivedStateOf {
+      with(density) {
+        fieldLinesBelowVeil(bottom, veil.toPx(), pills = 0f, fieldPadding = FIELD_VERTICAL_PADDING.toPx(), line = if (line.isSp) line.toPx() else 0f)
+      }
+    }
+  }
+  AssistantComposer(
+    value = composer.text,
+    onValueChange = { composer.text = it },
+    backdrop = backdrop,
+    action = if (state.busy) FluidComposerAction.Stop else FluidComposerAction.Send,
+    sendEnabled = composer.text.isNotBlank(),
+    onSend = {
+      val question = composer.text.trim()
+      if (!state.busy && question.isNotEmpty()) onSend(question)
+    },
+    onStop = onStop,
+    modifier = Modifier.testTag(ASSIST_CHAT_INPUT_TAG).onGloballyPositioned { bottom = it.boundsInRoot().bottom },
+    placeholder = when {
+      state.busy -> AriaChatStrings.composerBusyPlaceholder
+      state.isText -> "Continua la chat…"
+      state.fileExpired -> "Continua senza il file…"
+      else -> "Chiedi del file…"
+    },
+    strings = AriaChatStrings,
+    maxLines = lines,
+    requestMicPermission = false,
+    inlineField = true,
+  )
+}
+
+/** Il posto del prossimo turno nella chat. */
+private fun AssistFileChatUi.nextSeq(): Int = (turns.maxOfOrNull { it.seq } ?: 0) + 1
+
+/** La chiave di un turno nella lista: la domanda in corso ha gia' quella del suo turno salvato, e la pagina non salta. */
+private fun assistTurnKey(seq: Int): String = "turn-$seq"
+
+/** La domanda in corso come ultimo turno: quella appena mandata e la risposta che arriva. Null se Aria non sta rispondendo. */
+private fun AssistFileChatUi.liveTurn(): AssistFileChatTurnUi? = if (!busy) null else AssistFileChatTurnUi(
+  seq = nextSeq(), fromApp = false, question = asking.orEmpty(), answer = streaming.orEmpty(), outcome = RUNNING, atMillis = 0L,
+)
+
+/**
  * Un turno, allineato alla chat (F12.pampai.6b1, § 8; F12.pampai.6b3, § 1.6): sopra, piccolo, da dove viene la domanda
  * («Da <app>» o «In PampAI»); la domanda nella stessa bolla della chat ([FluidUserBubble] con [AriaQuestion], senza
  * Markdown ne' link); la risposta a tutta larghezza senza card, in Markdown senza link attivi (R38 P-43, promessa 6:
- * niente link ne' risorse remote); sotto, in rosso, l'esito se non e' riuscito.
+ * niente link ne' risorse remote); sotto, in rosso, l'esito se non e' riuscito. Il turno in corso ([RUNNING]) ha la riga di
+ * stato sopra il testo che arriva: nella barra in basso, che non ha un fondo, finiva sopra le parole.
  */
 @Composable
-private fun AssistFileChatTurn(chatId: String, turn: AssistFileChatTurnUi, appLabel: String, modifier: Modifier = Modifier) {
+private fun AssistFileChatTurn(
+  chatId: String,
+  turn: AssistFileChatTurnUi,
+  appLabel: String,
+  queued: Boolean,
+  modifier: Modifier = Modifier,
+) {
   val context = LocalContext.current
+  val running = turn.outcome == RUNNING
   Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+    if (!running || turn.question.isNotBlank()) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
       FluidStatusBadge(
         label = if (turn.fromApp) "Da $appLabel" else "In PampAI",
         tone = if (turn.fromApp) FluidTone.Info else FluidTone.Primary,
@@ -432,9 +518,28 @@ private fun AssistFileChatTurn(chatId: String, turn: AssistFileChatTurnUi, appLa
         tail = AriaQuestion.Tail,
       )
     }
-    if (turn.answer.isNotBlank()) AssistPlainAnswer(turn.answer, contentKey = "$chatId-${turn.seq}")
-    if (turn.outcome != DONE) {
-      Text(fileChatOutcomeLabel(turn.outcome), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+    if (running && queued) {
+      Text(
+        text = "In coda… prima finisce l'altra domanda di questa chat.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.testTag(ASSIST_CHAT_QUEUED_TAG),
+      )
+    } else if (running) {
+      FluidAssistantStatusRow(step = remember { assistWritingStep() }, modifier = Modifier.testTag(ASSIST_CHAT_STATUS_TAG))
+    }
+    if (turn.answer.isNotBlank()) AssistPlainAnswer(
+      turn.answer,
+      arriving = running,
+      contentKey = "$chatId-${turn.seq}",
+      modifier = if (running) Modifier.testTag(ASSIST_CHAT_STREAMING_TAG) else Modifier,
+    )
+    if (turn.outcome != DONE && !running) {
+      Text(
+        fileChatOutcomeLabel(turn.outcome),
+        style = MaterialTheme.typography.bodySmall,
+        color = if (turn.outcome == CANCELLED) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+      )
     }
   }
 }
@@ -476,14 +581,14 @@ internal fun assistWritingStep(): AiStatusStep =
 /** Il colpo alla fine di una domanda di «Dalle app», dall'esito dell'ultimo turno. */
 internal fun assistChatEndEvent(outcome: String?): FluidHapticEvent = when (outcome) {
   DONE -> FluidHapticEvent.ReplyReady
-  "cancelled" -> FluidHapticEvent.Stop
+  CANCELLED -> FluidHapticEvent.Stop
   else -> FluidHapticEvent.Error
 }
 
 /** Le parole di un esito non riuscito (mai il messaggio di un errore). */
 private fun fileChatOutcomeLabel(outcome: String): String = when (outcome) {
   DONE -> "Completata"
-  "cancelled" -> "Annullata"
+  CANCELLED -> AriaAssistantStrings.stopped
   "timeout" -> "Tempo scaduto"
   "limit_reached" -> "Limite raggiunto"
   "not_ready" -> "Aria non è pronta"
@@ -495,6 +600,13 @@ private fun fileChatOutcomeLabel(outcome: String): String = when (outcome) {
 }
 
 private const val DONE = "done"
+private const val CANCELLED = "cancelled"
+
+/** L'esito che non c'e' ancora: il turno in corso, solo nella pagina. */
+private const val RUNNING = "running"
+
+private const val DELETE_CHAT = "Elimina chat"
+private const val UNTRUSTED_CHAT = "Chat non fidata"
 
 internal const val ASSIST_CHAT_LIST_TAG = "assist-chat-list"
 internal const val ASSIST_CHAT_DISCLOSURE_TAG = "assist-chat-disclosure"
@@ -505,8 +617,6 @@ internal const val ASSIST_CHAT_SWITCH_TAG = "assist-chat-switch"
 internal const val ASSIST_CHAT_EXPIRED_TAG = "assist-chat-expired"
 internal const val ASSIST_CHAT_QUEUED_TAG = "assist-chat-queued"
 internal const val ASSIST_CHAT_INPUT_TAG = "assist-chat-input"
-internal const val ASSIST_CHAT_SEND_TAG = "assist-chat-send"
-internal const val ASSIST_CHAT_DELETE_TAG = "assist-chat-delete"
 internal const val ASSIST_CHAT_STREAMING_TAG = "assist-chat-streaming"
 internal const val ASSIST_CHAT_STATUS_TAG = "assist-chat-status"
 internal const val ASSIST_CHAT_CANVAS_TAG = "assist-chat-canvas"

@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasSetTextAction
@@ -28,6 +29,7 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -37,6 +39,8 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.lifecycle.SavedStateHandle
+import dev.pampa.pampai.feature.assistant.chat.AriaChatStrings
 import dev.pampa.pampai.feature.assistant.chat.QuietMagnifier
 import kotlinx.coroutines.awaitCancellation
 import org.robolectric.annotation.GraphicsMode
@@ -318,21 +322,27 @@ class AssistFileChatUiTest {
     val state = assistFileChatUi(chat(removed = true), turns, appLabel = "Pampa Archive")
       .copy(switchReason = FluidAssistSwitchReason.NeedsText)
     show(state, onSend = { sent += it })
+    scrollTo(ASSIST_CHAT_EXPIRED_TAG)
     rule.onNodeWithTag(ASSIST_CHAT_EXPIRED_TAG).assertExists()
+    scrollTo(ASSIST_CHAT_SWITCH_TAG)
     rule.onNodeWithTag(ASSIST_CHAT_SWITCH_TAG).assertExists()
     rule.onNodeWithTag(ASSIST_CHAT_DISCLOSURE_TAG).assertDoesNotExist()
     rule.onNodeWithTag(ASSIST_CHAT_INPUT_TAG).assertExists()
+    rule.onNodeWithTag(SEND).assertIsNotEnabled()
     rule.onNode(hasSetTextAction()).performTextInput("Domanda scritta in PampAI")
-    rule.onNodeWithTag(ASSIST_CHAT_SEND_TAG).performClick()
+    rule.onNodeWithTag(SEND).performClick()
     rule.runOnIdle { assertEquals(listOf("Domanda scritta in PampAI"), sent) }
   }
 
+  /** In fila dietro un'altra domanda: si puo' fermare, e intanto si scrive. */
   @Test
-  fun queuedQuestionDisablesSend() {
+  fun queuedQuestionOffersStop() {
     show(assistFileChatUi(chat(), turns, appLabel = "Pampa Archive").copy(busy = true, queued = true))
     rule.onNodeWithTag(ASSIST_CHAT_QUEUED_TAG).assertExists()
     rule.onNodeWithText("In coda", substring = true).assertExists()
-    rule.onNodeWithTag(ASSIST_CHAT_SEND_TAG).assertIsNotEnabled()
+    rule.onNodeWithContentDescription(AriaChatStrings.stop).assertHasClickAction()
+    rule.onNode(hasSetTextAction()).performTextInput("La prossima")
+    rule.onNode(hasSetTextAction()).assertTextContains("La prossima")
   }
 
   @Test
@@ -385,6 +395,7 @@ class AssistFileChatUiTest {
       context = ApplicationProvider.getApplicationContext(),
       hostProvider = { host },
       chatFlow = rows,
+      saved = SavedStateHandle(),
       turnsFlow = flowOf(turns),
       ask = { _, _, _, _ -> AssistFileChatService.Outcome.Done("Risposta inventata.") },
       check = check,
@@ -481,9 +492,7 @@ class AssistFileChatUiTest {
       nav.navigate(Routes.assistChat("chatFintaArchive0001"))
     }
     rule.waitForIdle()
-    scrollTo(ASSIST_CHAT_DELETE_TAG)
-    // Con l'azione di semantica: il tasto in fondo alla lista sta sotto il compositore, che prenderebbe il tocco.
-    rule.onNodeWithTag(ASSIST_CHAT_DELETE_TAG).performSemanticsAction(SemanticsActions.OnClick)
+    rule.onNodeWithContentDescription("Elimina chat").performClick()
     rule.waitForIdle()
     rule.onNodeWithText("Elimina").performSemanticsAction(SemanticsActions.OnClick)
     rule.waitUntil(5_000) { nav.currentDestination?.route != Routes.AssistChat }
@@ -504,6 +513,7 @@ class AssistFileChatUiTest {
     assertFalse(summary.fileActive)
     assertTrue(summary.fileExpired)
     show(due)
+    scrollTo(ASSIST_CHAT_EXPIRED_TAG)
     rule.onNodeWithTag(ASSIST_CHAT_EXPIRED_TAG).assertExists()
     rule.onNodeWithTag(ASSIST_CHAT_DISCLOSURE_TAG).assertDoesNotExist()
   }
@@ -565,60 +575,58 @@ class AssistFileChatUiTest {
     assertNull(vm.state.value.facts)
   }
 
-  /** L11: una domanda bloccata (o fallita) non si porta via la bozza; una partita davvero si'. */
+  /** L11: una domanda bloccata (o fallita) torna nel campo; una partita davvero lo lascia libero. */
   @Test
-  fun blockedQuestionKeepsDraft() {
+  fun blockedQuestionComesBackToTheField() {
     var state by mutableStateOf(assistFileChatUi(chat(), turns, appLabel = "Pampa Archive"))
     rule.setContent {
       PampaiTheme(settings = EngineSettings()) {
-        AssistFileChatScreen(state = state, onBack = {}, onSend = { state = state.copy(busy = true) }, onToolsChange = {}, onDelete = {})
+        AssistFileChatScreen(
+          state = state, onBack = {}, onSend = { state = state.copy(busy = true, asking = it) }, onToolsChange = {}, onDelete = {},
+          onQuestionTaken = { state = state.copy(returned = null) },
+        )
       }
     }
     rule.onNode(hasSetTextAction()).performTextInput("Domanda da non perdere")
-    rule.onNodeWithTag(ASSIST_CHAT_SEND_TAG).performClick()
-    rule.runOnIdle { state = state.copy(busy = false, switchReason = FluidAssistSwitchReason.NeedsText) }
-    rule.waitForIdle()
-    rule.onNode(hasSetTextAction()).assertTextContains("Domanda da non perdere")
-    rule.runOnIdle { state = state.copy(sent = state.sent + 1, switchReason = null) }
+    rule.onNodeWithTag(SEND).performClick()
     rule.waitForIdle()
     rule.onNode(hasSetTextAction()).assert(!hasText("Domanda da non perdere", substring = true))
+    // Intanto la persona ha scritto altro: la domanda torna sopra, e non lo cancella.
+    rule.onNode(hasSetTextAction()).performTextInput("E un'altra")
+    rule.runOnIdle { state = state.copy(busy = false, asking = null, returned = "Domanda da non perdere", switchReason = FluidAssistSwitchReason.NeedsText) }
+    rule.waitForIdle()
+    rule.onNode(hasSetTextAction()).assertTextContains("Domanda da non perdere", substring = true)
+    rule.onNode(hasSetTextAction()).assertTextContains("E un'altra", substring = true)
+    assertNull("ripresa una volta sola", state.returned)
   }
 
-  /** L11/R8: stessa istanza VM con `sent` salito svuota la bozza dopo ricreazione UI; nuovo VM (morte processo) la conserva. */
+  /** L11/R8: la bozza resta se la pagina si ricrea, e una domanda partita non ricompare. */
   @Test
-  fun draftClearsOnRotationAndSurvivesProcess() {
+  fun draftSurvivesAndSentQuestionDoesNotReturn() {
     var mounted by mutableStateOf(true)
-    var state by mutableStateOf(assistFileChatUi(chat(), turns, appLabel = "Pampa Archive").copy(vmId = "vm-1", sent = 0))
     rule.setContent {
       val stateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
       PampaiTheme(settings = EngineSettings()) {
         if (mounted) {
           stateHolder.SaveableStateProvider("chat") {
-            AssistFileChatScreen(state = state, onBack = {}, onSend = {}, onToolsChange = {}, onDelete = {})
+            AssistFileChatScreen(state = assistFileChatUi(chat(), turns, appLabel = "Pampa Archive"), onBack = {}, onSend = {}, onToolsChange = {}, onDelete = {})
           }
         }
       }
     }
-    // 1) Rotazione durante invio: la UI si smonta, il ViewModel (stesso vmId="vm-1") incrementa sent 0->1, la UI torna -> bozza svuotata.
-    rule.onNode(hasSetTextAction()).performTextInput("Bozza gia' inviata")
-    rule.runOnIdle { mounted = false }
-    rule.waitForIdle()
-    rule.runOnIdle {
-      state = state.copy(sent = 1)
-      mounted = true
+    val recreate = {
+      rule.runOnIdle { mounted = false }
+      rule.waitForIdle()
+      rule.runOnIdle { mounted = true }
+      rule.waitForIdle()
     }
-    rule.waitForIdle()
-    rule.onNode(hasSetTextAction()).assert(!hasText("Bozza gia' inviata", substring = true))
-    // 2) Morte processo: seconda bozza digitata con sent=1, poi nuovo ViewModel (vmId="vm-2", sent=0) -> bozza conservata!
-    rule.onNode(hasSetTextAction()).performTextInput("Seconda bozza da salvare")
-    rule.runOnIdle { mounted = false }
-    rule.waitForIdle()
-    rule.runOnIdle {
-      state = state.copy(vmId = "vm-2", sent = 0)
-      mounted = true
-    }
-    rule.waitForIdle()
-    rule.onNode(hasSetTextAction()).assertTextContains("Seconda bozza da salvare")
+    rule.onNode(hasSetTextAction()).performTextInput("Domanda inviata")
+    rule.onNodeWithTag(SEND).performClick()
+    recreate()
+    rule.onNode(hasSetTextAction()).assert(!hasText("Domanda inviata", substring = true))
+    rule.onNode(hasSetTextAction()).performTextInput("Bozza da salvare")
+    recreate()
+    rule.onNode(hasSetTextAction()).assertTextContains("Bozza da salvare")
   }
 
   /** L11: la pillola delle pagine solo per un PDF tagliato. */
@@ -683,5 +691,10 @@ class AssistFileChatUiTest {
     rule.waitForIdle()
     rule.onAllNodesWithText("0 voci", substring = true, useUnmergedTree = true).assertCountEquals(0)
     rule.onAllNodesWithText("2 chat dei file", substring = true, useUnmergedTree = true).onFirst().assertExists()
+  }
+
+  private companion object {
+    /** Il tasto in fondo al campo della chat ([AssistantComposer]): Invia o Ferma. */
+    const val SEND = "aria-final-action"
   }
 }

@@ -13,14 +13,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.lifecycleScope
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
-import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.antigravity.fluidengine.ui.fluid.FluidAlert
 import dev.antigravity.fluidengine.ui.fluid.FluidAlertAction
 import dev.antigravity.fluidengine.ui.fluid.FluidCheckbox
 import dev.pampa.pampai.BuildConfig
 import dev.pampa.pampai.core.assistant.assist.transcribe.ChoiceAddress
 import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeChoices
-import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import kotlinx.coroutines.launch
 
 /** La firma protegge l'ingresso. Il link è specifico della pausa e non contiene mai una risposta. */
@@ -42,7 +40,7 @@ class TranscribeChoiceActivity : ComponentActivity() {
         finish()
         return@launch
       }
-      setContent { PampaiTheme(settings = EngineSettings()) { Decision(choices, sheet) } }
+      setContent { TemaFinestre(applicationContext as? AssistHostSource) { Decision(choices, sheet) } }
     }
   }
 

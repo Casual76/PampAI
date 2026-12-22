@@ -10,6 +10,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.InMemoryAiAssistChatStore
 import dev.antigravity.fluidengine.ai.bridge.assist.InMemoryAiAssistConsentStore
 import dev.antigravity.fluidengine.ai.bridge.assist.testing.ScriptedAiAssistExecutor
 import dev.antigravity.fluidengine.ai.memory.AiMemoryCaller
+import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.pampa.pampai.BuildConfig
 import dev.pampa.pampai.core.assistant.assist.AssistConfirmationBroker
 import dev.pampa.pampai.core.assistant.assist.AssistConfirmationPresenter
@@ -18,6 +19,10 @@ import dev.pampa.pampai.core.assistant.assist.foto.ConfermeFoto
 import dev.pampa.pampai.core.assistant.assist.foto.RiepilogoConsensoFoto
 import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeChoices
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 
 /**
  * L'applicazione delle prove dell'ospite: niente Hilt, un ospite dell'engine con un esecutore a copione (i pezzi di prova
@@ -64,6 +69,12 @@ class AssistTestApp : Application(), AssistHostSource {
   override fun photoAlerts(): AvvisiFoto? = photoAvvisi
   override suspend fun photoConsentSummary(): RiepilogoConsensoFoto? = photoSummary()
   override fun isTestVariant(): Boolean = testVariant
+
+  /** Il tema scelto in PampAI, per le finestre di conferma; con [themeNeverArrives] le impostazioni non si leggono mai. */
+  @Volatile var theme = EngineSettings()
+  @Volatile var themeNeverArrives = false
+
+  override fun themeSettings(): Flow<EngineSettings> = if (themeNeverArrives) flow { awaitCancellation() } else flowOf(theme)
 
   override suspend fun assistMemory(method: String, json: String, caller: AiMemoryCaller): String {
     memoryCalls += Triple(method, json, caller)

@@ -641,7 +641,7 @@ fun ChatRoute(
               priority = FluidToolbarPriority.High, width = if (selected == null) 108.dp else 156.dp,
             ) {
               ExactModelControl(selection, state.conversation?.id, state.catalogues,
-                inToolbar = true, onManageModels = { currentOnOpenModels() }, settings = state.settings)
+                inToolbar = true, onManageModels = { currentOnOpenModels() }, onOpenKeys = { currentOnOpenKeys() }, settings = state.settings)
             }
           }
         },

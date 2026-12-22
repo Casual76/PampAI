@@ -1,7 +1,6 @@
 package dev.pampa.pampai.assist
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -10,6 +9,7 @@ import android.content.pm.Signature
 import android.os.BadParcelableException
 import android.os.Bundle
 import android.os.Looper
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLink
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatRecord
@@ -32,6 +32,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -39,7 +40,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowAlertDialog
 
 /**
  * F12.pampai.4a1 · L'Activity di passaggio: chi chiama lo dice il sistema (`callingPackage`), mai l'intent. Un chiamante
@@ -54,6 +54,7 @@ import org.robolectric.shadows.ShadowAlertDialog
 @Config(sdk = [35], application = AssistTestApp::class)
 class AssistGateActivityTest {
 
+  @get:Rule val rule = createEmptyComposeRule()
   private val app: AssistTestApp get() = ApplicationProvider.getApplicationContext()
   private val context: Context get() = app
   private val notes = "dev.pampa.pampanotes"
@@ -79,7 +80,7 @@ class AssistGateActivityTest {
     return controller
   }
 
-  private fun launch(intent: Intent, caller: String?): Activity = controller(intent, caller).create().get()
+  private fun launch(intent: Intent, caller: String?): Activity = controller(intent, caller).create().inPrimoPiano().get()
 
   private fun consentForNotes(known: Boolean, approve: Boolean) {
     val registry = AiAssistResultRegistry("${context.packageName}.ai.result", context.cacheDir.resolve("results"), uidOf = { 71 })
@@ -92,7 +93,7 @@ class AssistGateActivityTest {
     fun request() = launch(Intent(AiAssistConsent.ACTION).putExtra(AiAssistConsent.EXTRA_NEEDS, arrayOf("transcribe")), notes)
     val activity = request()
     assertFalse(activity.isFinishing)
-    dialog().getButton(if (approve) AlertDialog.BUTTON_POSITIVE else AlertDialog.BUTTON_NEGATIVE).performClick()
+    dialog().premi(if (approve) YES else NO)
     waitForSave(activity)
     val expected = if (approve) AiAssistConsentState.Allowed else AiAssistConsentState.Denied
     assertEquals(expected, answerOf(activity)?.state("transcribe"))
@@ -131,13 +132,13 @@ class AssistGateActivityTest {
     return store
   }
 
-  private fun waitForDialogAfter(previous: AlertDialog): AlertDialog {
+  private fun waitForDialogAfter(previous: FinestraVista): FinestraVista {
     val deadline = System.nanoTime() + 5_000_000_000L
-    while (dialog() === previous && System.nanoTime() < deadline) {
+    while (dialog().dialog === previous.dialog && System.nanoTime() < deadline) {
       idle()
       Thread.sleep(5)
     }
-    assertTrue("e' comparso un altro avviso", dialog() !== previous)
+    assertTrue("e' comparso un altro avviso", dialog().dialog !== previous.dialog)
     return dialog()
   }
 
@@ -147,14 +148,15 @@ class AssistGateActivityTest {
     val store = notesHost(ready, ::WrappedStore)
     val activity = requestTranscription()
     val sheet = dialog()
-    sheet.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    sheet.premi(YES)
     val warning = waitForDialogAfter(sheet)
     assertFalse(activity.isFinishing)
-    assertTrue(shadowOf(warning).message.toString().contains("non è stata salvata"))
-    assertTrue(warning.getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured)
+    assertTrue(warning.messaggio.contains("non è stata salvata"))
+    assertTrue(warning.radice.filterTouchesWhenObscured)
+    assertEquals("chi chiede resta scritto", "Pampa Notes", warning.titolo)
     assertEquals(AiAssistConsentState.NotAsked, store.appConsent(notes))
     ready.set(true)
-    warning.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    warning.premi("Riprova")
     waitForSave(activity)
     assertEquals(AiAssistConsentState.Allowed, answerOf(activity)?.state("transcribe"))
     assertEquals(AiAssistConsentState.Allowed, store.needConsent(notes, "transcribe"))
@@ -164,8 +166,8 @@ class AssistGateActivityTest {
     val store = notesHost(AtomicBoolean(false), ::WrappedStore)
     val activity = requestTranscription()
     val sheet = dialog()
-    sheet.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
-    waitForDialogAfter(sheet).getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+    sheet.premi(YES)
+    waitForDialogAfter(sheet).premi("Chiudi")
     waitForSave(activity)
     assertEquals(AiAssistConsentState.NotAsked, answerOf(activity)?.state("transcribe"))
     assertEquals(AiAssistConsentState.NotAsked, store.appConsent(notes))
@@ -178,10 +180,10 @@ class AssistGateActivityTest {
     val activity = requestTranscription()
     val sheet = dialog()
     host.setNeedConsent(notes, "transcribe", AiAssistConsentState.Denied)
-    sheet.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    sheet.premi(YES)
     val warning = waitForDialogAfter(sheet)
-    assertTrue(shadowOf(warning).message.toString().contains("Nel frattempo"))
-    warning.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    assertTrue(warning.messaggio.contains("Nel frattempo"))
+    warning.premi("Chiudi")
     waitForSave(activity)
     assertEquals(AiAssistConsentState.Denied, answerOf(activity)?.state("transcribe"))
     assertEquals(AiAssistConsentState.Denied, store.needConsent(notes, "transcribe"))
@@ -195,12 +197,12 @@ class AssistGateActivityTest {
     val activity = requestTranscription()
     val sheet = dialog()
     host.setAppConsent(notes, AiAssistConsentState.Denied)
-    sheet.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    sheet.premi(YES)
     val warning = waitForDialogAfter(sheet)
     assertFalse(activity.isFinishing)
-    assertTrue(shadowOf(warning).message.toString().contains("bloccata"))
-    assertEquals("Chiudi", warning.getButton(AlertDialog.BUTTON_POSITIVE).text.toString())
-    warning.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    assertTrue(warning.messaggio.contains("bloccata"))
+    assertEquals(listOf("Chiudi"), warning.tasti)
+    warning.premi("Chiudi")
     waitForSave(activity)
     assertEquals(AiAssistConsentState.Denied, answerOf(activity)?.app)
     assertEquals(AiAssistConsentState.NotAsked, store.needConsent(notes, "transcribe"))
@@ -214,10 +216,10 @@ class AssistGateActivityTest {
     val activity = requestTranscription()
     val sheet = dialog()
     host.setNeedConsent(notes, "transcribe", AiAssistConsentState.Allowed)
-    sheet.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+    sheet.premi(NO)
     val warning = waitForDialogAfter(sheet)
     host.setNeedConsent(notes, "transcribe", AiAssistConsentState.Denied)
-    warning.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    warning.premi("Chiudi")
     waitForSave(activity)
     assertEquals(AiAssistConsentState.Denied, answerOf(activity)?.state("transcribe"))
   }
@@ -230,11 +232,11 @@ class AssistGateActivityTest {
     val activity = requestTranscription()
     val sheet = dialog()
     host.forget(notes)
-    sheet.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    sheet.premi(YES)
     val warning = waitForDialogAfter(sheet)
-    assertTrue(shadowOf(warning).message.toString().contains("Nel frattempo"))
-    assertEquals("Chiudi", warning.getButton(AlertDialog.BUTTON_POSITIVE).text.toString())
-    warning.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    assertTrue(warning.messaggio.contains("Nel frattempo"))
+    assertEquals(listOf("Chiudi"), warning.tasti)
+    warning.premi("Chiudi")
     waitForSave(activity)
     assertEquals(AiAssistConsentState.NotAsked, answerOf(activity)?.app)
     assertEquals(AiAssistConsentState.NotAsked, store.needConsent(notes, "transcribe"))
@@ -250,11 +252,11 @@ class AssistGateActivityTest {
     val sheet = dialog()
     store.needWrites.clear()
     store.beforeNeed = { host.forget(notes) }
-    sheet.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    sheet.premi(YES)
     val warning = waitForDialogAfter(sheet)
     assertEquals("l'engine ha scritto il sì dopo «Dimentica», PampAI l'ha tolto",
       listOf(AiAssistConsentState.Allowed, AiAssistConsentState.NotAsked), store.needWrites.toList())
-    warning.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    warning.premi("Chiudi")
     waitForSave(activity)
     assertEquals(AiAssistConsentState.NotAsked, answerOf(activity)?.state("transcribe"))
     assertEquals(AiAssistConsentState.NotAsked, store.needConsent(notes, "transcribe"))
@@ -271,10 +273,10 @@ class AssistGateActivityTest {
     host.setNeedConsent(notes, "transcribe", AiAssistConsentState.Allowed)
     store.needWrites.clear()
     store.beforeNeed = { host.forget(notes) }
-    sheet.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    sheet.premi(YES)
     val warning = waitForDialogAfter(sheet)
     assertEquals(listOf(AiAssistConsentState.Allowed, AiAssistConsentState.NotAsked), store.needWrites.toList())
-    warning.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    warning.premi("Chiudi")
     waitForSave(activity)
     assertEquals(AiAssistConsentState.NotAsked, answerOf(activity)?.state("transcribe"))
     assertEquals(AiAssistConsentState.NotAsked, store.needConsent(notes, "transcribe"))
@@ -288,8 +290,8 @@ class AssistGateActivityTest {
     val sheet = dialog()
     host.setPageConsent(table, AiAssistConsentState.Allowed)
     host.setAppConsent(table, AiAssistConsentState.Denied)
-    sheet.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
-    waitForDialogAfter(sheet).getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    sheet.premi(YES)
+    waitForDialogAfter(sheet).premi("Chiudi")
     waitForSave(activity)
     assertEquals(AiAssistConsentState.Denied, answerOf(activity)?.app)
     assertEquals(AiAssistConsentState.Allowed, host.consents.pageConsent(table))
@@ -301,11 +303,10 @@ class AssistGateActivityTest {
     val store = notesHost(ready, ::WrappedStore)
     val activity = requestTranscription()
     val sheet = dialog()
-    sheet.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    sheet.premi(YES)
     val warning = waitForDialogAfter(sheet)
     ready.set(true)
-    warning.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
-    warning.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    warning.premiInsieme("Chiudi", "Riprova")
     waitForSave(activity)
     repeat(60) { idle(); Thread.sleep(5) }
     assertEquals(AiAssistConsentState.NotAsked, store.appConsent(notes))
@@ -317,11 +318,10 @@ class AssistGateActivityTest {
     app.gateHost!!.setAppConsent(notes, AiAssistConsentState.Allowed)
     val activity = requestTranscription()
     val sheet = dialog()
-    sheet.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
-    sheet.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+    sheet.premiInsieme(YES, NO)
     waitForSave(activity)
     idle()
-    assertSame("nessun secondo avviso", sheet, dialog())
+    assertSame("nessun secondo avviso", sheet.dialog, dialog().dialog)
     assertEquals(AiAssistConsentState.Allowed, answerOf(activity)?.state("transcribe"))
     assertEquals(AiAssistConsentState.Allowed, store.needConsent(notes, "transcribe"))
   }
@@ -333,7 +333,7 @@ class AssistGateActivityTest {
     app.awaitConsent = { null }
     val activity = launch(Intent(AiAssistConsent.ACTION).putExtra(AiAssistConsent.EXTRA_WITH_PAGE, true), table)
     assertFalse(activity.isFinishing)
-    dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    dialog().premi(YES)
     waitForSave(activity)
     assertEquals(AiAssistConsentState.Allowed, answerOf(activity)?.page)
   }
@@ -342,8 +342,9 @@ class AssistGateActivityTest {
     app.awaitConsent = { null }
     val activity = requestTranscription()
     assertFalse(activity.isFinishing)
-    assertTrue(shadowOf(dialog()).message.toString().contains("Riprova"))
-    dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    assertTrue(dialog().messaggio.contains("Riprova"))
+    assertEquals("Pampa Notes", dialog().titolo)
+    dialog().premi("Chiudi")
     idle()
     assertTrue(activity.isFinishing)
     assertEquals(AiAssistConsentState.NotAsked, answerOf(activity)?.state("transcribe"))
@@ -353,9 +354,9 @@ class AssistGateActivityTest {
     app.awaitConsent = { kotlinx.coroutines.awaitCancellation() }
     val activity = requestTranscription()
     assertFalse(activity.isFinishing)
-    assertTrue(shadowOf(dialog()).message.toString().contains("avviando"))
+    assertTrue(dialog().messaggio.contains("avviando"))
     shadowOf(Looper.getMainLooper()).idleFor(5, java.util.concurrent.TimeUnit.SECONDS)
-    assertTrue(shadowOf(dialog()).message.toString().contains("Riprova"))
+    assertTrue(dialog().messaggio.contains("Riprova"))
     assertFalse(activity.isFinishing)
     assertEquals(AiAssistConsentState.NotAsked, app.host.consents.needConsent(notes, "transcribe"))
   }
@@ -370,11 +371,11 @@ class AssistGateActivityTest {
     app.gateHost = AiAssistHost(app.executor, store, texts = app.host.texts, results = registry, parts = listOf(tx, correct))
     val activity = launch(Intent(AiAssistConsent.ACTION)
       .putExtra(AiAssistConsent.EXTRA_NEEDS, arrayOf("transcribe", "correct")), notes)
-    val message = shadowOf(dialog()).message.toString()
+    val message = dialog().messaggio
     for (word in listOf("Pampa Notes", "Vocabolario", "titolo", "appunti", "registrazioni")) {
       assertTrue(word, message.contains(word))
     }
-    dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    dialog().premi("Consenti")
     waitForSave(activity)
     for (need in listOf("transcribe", "correct")) {
       assertEquals(AiAssistConsentState.Allowed, answerOf(activity)?.state(need))
@@ -486,7 +487,7 @@ class AssistGateActivityTest {
 
   private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
-  private fun dialog(): AlertDialog = ShadowAlertDialog.getLatestAlertDialog() as AlertDialog
+  private fun dialog(): FinestraVista = rule.ultimaFinestra()!!
 
   private fun answerOf(activity: Activity) = AiAssistConsent.resultOf(shadowOf(activity).resultCode, shadowOf(activity).resultIntent)
 
@@ -524,7 +525,7 @@ class AssistGateActivityTest {
   fun consentAllowClickSaves() {
     val activity = launch(Intent(AiAssistConsent.ACTION).putExtra(AiAssistConsent.EXTRA_WITH_PAGE, true), caller = table)
     assertFalse(activity.isFinishing)
-    dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    dialog().premi(YES)
     waitForSave(activity)
     assertTrue(activity.isFinishing)
     assertEquals(Activity.RESULT_OK, shadowOf(activity).resultCode)
@@ -536,7 +537,7 @@ class AssistGateActivityTest {
   @Test
   fun consentWithoutPageClickSaves() {
     val activity = launch(Intent(AiAssistConsent.ACTION).putExtra(AiAssistConsent.EXTRA_WITH_PAGE, true), caller = table)
-    dialog().getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
+    dialog().premi(YES_WITHOUT_PAGE)
     waitForSave(activity)
     assertEquals(Activity.RESULT_OK, shadowOf(activity).resultCode)
     assertEquals(AiAssistConsentAnswer(AiAssistConsentState.Allowed, AiAssistConsentState.Denied), answerOf(activity))
@@ -547,7 +548,7 @@ class AssistGateActivityTest {
   @Test
   fun consentDenyClickSaves() {
     val activity = launch(Intent(AiAssistConsent.ACTION).putExtra(AiAssistConsent.EXTRA_WITH_PAGE, true), caller = table)
-    dialog().getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+    dialog().premi(NO)
     waitForSave(activity)
     assertEquals(Activity.RESULT_OK, shadowOf(activity).resultCode)
     assertEquals(AiAssistConsentState.Denied, answerOf(activity)?.app)
@@ -557,7 +558,7 @@ class AssistGateActivityTest {
   @Test
   fun consentBackIsCancelled() {
     val activity = launch(Intent(AiAssistConsent.ACTION), caller = table)
-    dialog().onBackPressed()
+    dialog().indietro()
     idle()
     assertTrue(activity.isFinishing)
     assertEquals(Activity.RESULT_CANCELED, shadowOf(activity).resultCode)
@@ -567,7 +568,7 @@ class AssistGateActivityTest {
   @Test
   fun consentSurvivesRotation() {
     val intent = Intent(AiAssistConsent.ACTION).putExtra(AiAssistConsent.EXTRA_WITH_PAGE, true)
-    val first = controller(intent, table).create().start().resume()
+    val first = controller(intent, table).create().inPrimoPiano()
     val shown = dialog()
     assertTrue(shown.isShowing)
     // La rotazione come la fa il sistema: si salva lo stato, l'Activity si distrugge e se ne crea un'altra.
@@ -576,10 +577,10 @@ class AssistGateActivityTest {
     idle()
     assertFalse("il foglio di prima si chiude senza rispondere", shown.isShowing)
     assertEquals("chiudere il foglio non e' un «no»", AiAssistConsentState.NotAsked, app.host.consents.appConsent(table))
-    val second = controller(intent, table).create(state).start().resume()
+    val second = controller(intent, table).create(state).inPrimoPiano()
     val again = dialog()
-    assertTrue("il foglio torna", again !== shown && again.isShowing)
-    again.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    assertTrue("il foglio torna", again.dialog !== shown.dialog && again.isShowing)
+    again.premi(YES)
     waitForSave(second.get())
     assertEquals(Activity.RESULT_OK, shadowOf(second.get()).resultCode)
     assertEquals(AiAssistConsentState.Allowed, app.host.consents.appConsent(table))
@@ -589,7 +590,7 @@ class AssistGateActivityTest {
   fun fileConsentNeedsFileHost() {
     // ClasseViva ha l'ambito dei file, ma questo PampAI (protocollo 3) non ha l'ospite dei file: niente domanda sui file.
     val activity = launch(Intent(AiAssistConsent.ACTION).putExtra(AiAssistConsent.EXTRA_WITH_FILE, true), caller = CV)
-    dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    dialog().premi(YES)
     waitForSave(activity)
     assertEquals(Activity.RESULT_OK, shadowOf(activity).resultCode)
     assertEquals(AiAssistConsentState.Allowed, app.host.consents.appConsent(CV))
@@ -635,6 +636,10 @@ class AssistGateActivityTest {
   }
 
   private companion object {
+    /** I tasti dell'engine nella lingua di queste prove (inglese, quella di serie di Robolectric). */
+    const val YES = "Allow"
+    const val YES_WITHOUT_PAGE = "Without the Page"
+    const val NO = "Don't Allow"
     const val CV = "dev.antigravity.classevivaexpressive"
     const val MAIL = "dev.pampa.mail"
     const val CV_CHAT = "chat-classeviva-0001"

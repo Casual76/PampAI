@@ -312,7 +312,7 @@ internal const val SUGGESTION_TAG = "chat-suggestion"
 /** Cosa si legge sotto una domanda rimasta nella chat senza partire: cos'è successo, e il motivo se è fallita. */
 internal fun unsentLine(question: QueuedQuestion): String {
   val edit = question.request?.anchor is dev.pampa.pampai.core.assistant.db.Anchor.Edit
-  if (question.ended is AssistantState.Cancelled) return if (edit) "Modifica fermata." else "Fermata."
+  if (question.ended is AssistantState.Cancelled) return if (edit) "Modifica fermata" else "Fermata"
   val why = (question.ended as? AssistantState.Failed)?.let { " " + AssistantTexts.failure(AriaFailures.classify(it), inChat = true) }
   return (if (edit) "La modifica non è partita." else "Non è partita.") + why.orEmpty()
 }

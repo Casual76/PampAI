@@ -915,7 +915,7 @@ internal fun DeliveryTile(delivery: FieldDelivery, onCancel: () -> Unit = {}, on
 
 /** Un allegato nel vassoio: la foto con la sua anteprima (toccata si ritaglia, P-06), il documento col nome. */
 @Composable
-private fun AttachmentTile(attachment: PendingAttachment, onRemove: () -> Unit, onOpen: (() -> Unit)?) {
+internal fun AttachmentTile(attachment: PendingAttachment, onRemove: () -> Unit, onOpen: (() -> Unit)?) {
   if (attachment.kind == AttachmentKind.IMAGE) {
     val bitmap = remember(attachment) {
       runCatching {
@@ -933,8 +933,8 @@ private fun AttachmentTile(attachment: PendingAttachment, onRemove: () -> Unit, 
     }
   } else {
     FluidComposerAttachment(
-      label = attachment.name.take(40), onRemove = onRemove, style = FluidComposerAttachmentStyle.File,
-      removeDescription = "Togli ${attachment.name.take(40)}",
+      label = attachment.name, onRemove = onRemove, style = FluidComposerAttachmentStyle.File,
+      removeDescription = "Togli ${attachment.name}",
       modifier = Modifier.testTag(ATTACHMENT_TAG),
     ) {
       Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.align(Alignment.Center))

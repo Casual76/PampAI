@@ -51,6 +51,9 @@ internal fun rememberWallMinute(retryAtMillis: Long?, clock: () -> Long = System
   return now.value
 }
 
+/** Il tasto che porta alla pagina delle chiavi, nella chat, nel pop-up e nel foglio dei modelli. */
+internal const val OPEN_KEYS_LABEL = "Apri le chiavi"
+
 /** Ogni quanto la frase del limite del giorno si rinnova mentre e' a schermo. */
 internal const val WallMinuteMillis = 60_000L
 

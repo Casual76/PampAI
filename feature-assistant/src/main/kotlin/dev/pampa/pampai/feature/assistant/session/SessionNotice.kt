@@ -2,6 +2,7 @@ package dev.pampa.pampai.feature.assistant.session
 
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import dev.antigravity.fluidengine.aiui.chat.FluidPillAction
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -9,11 +10,14 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,7 +39,9 @@ import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
 import dev.antigravity.fluidengine.ui.fluid.FluidMotion
 import dev.antigravity.fluidengine.ui.fluid.FluidRadius
 import dev.antigravity.fluidengine.ui.fluid.fluidPressable
+import dev.pampa.pampai.core.assistant.chat.AriaFailures
 import dev.pampa.pampai.feature.assistant.chat.AssistantTexts
+import dev.pampa.pampai.feature.assistant.chat.OPEN_KEYS_LABEL
 
 /**
  * La nota breve sopra la barra: lo schermo che manca, il ritaglio troppo piccolo, "Non ho sentito
@@ -59,8 +65,11 @@ internal fun SessionNotice(
   onDismiss: () -> Unit,
   onOpenAssistSettings: () -> Unit,
   modifier: Modifier = Modifier,
+  /** «Apri le chiavi», quando l'ascolto non parte perche' manca una chiave buona. */
+  onOpenKeys: () -> Unit = {},
 ) {
   val text = notice ?: live?.noticeLine()
+  val keys = notice == null && live is AssistantState.Failed && live.question == null && AriaFailures.classify(live).offersKeys
   // Il testo dell'uscita: mentre la riga si chiude ha ancora bisogno di qualcosa da disegnare.
   var shown by remember { mutableStateOf<String?>(null) }
   LaunchedEffect(text) { if (text != null) shown = text }
@@ -86,12 +95,14 @@ internal fun SessionNotice(
         .fluidPressable(onClick = onDismiss, role = Role.Button, haptic = null)
         .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
-      Text(
-        text = message,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.weight(1f),
-      )
+      Column(Modifier.weight(1f)) {
+        Text(
+          text = message,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (keys) FluidPillAction(Icons.Rounded.Key, OPEN_KEYS_LABEL, onClick = onOpenKeys)
+      }
       if (message.contains(AssistSettingsHint)) {
         Spacer(Modifier.width(8.dp))
         FluidButton(
