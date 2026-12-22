@@ -236,4 +236,24 @@ class UtilityChatsEngineTest {
     }
     assertTrue("nessuna di queste passa dal modello", h.streamRequests.isEmpty())
   }
+
+  /** I nomi di tutti i giorni di quattro app: si aprono da sole se sono installate, se no la frase va all'IA. */
+  @Test fun everydayAppNamesOpenWithoutTheModel() = runBlocking {
+    val h = HistoryHarness(context, database("utility-app.db"), scope)
+    h.pampai = PampaiSettings(quickCommands = true)
+    h.ai = h.ai.copy(actionsEnabled = true)
+    val packages = shadowOf(context.packageManager)
+    val apps = mapOf("Apri Google Maps" to "com.google.android.apps.maps", "apri google chrome" to "com.android.chrome",
+      "Apri Samsung Internet" to "com.sec.android.app.sbrowser", "aprimi il Play Store" to "com.android.vending")
+    assertNotNull(h.ask(h.newChat(), "Apri Google Maps").answer)
+    assertEquals("non installata: decide il modello", 1, h.streamRequests.size)
+    for ((question, app) in apps) {
+      val component = ComponentName(app, "$app.Inventata")
+      packages.addActivityIfNotPresent(component)
+      packages.addIntentFilterForActivity(component, IntentFilter(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER) })
+      assertNotNull(question, h.ask(h.newChat(), question).answer)
+      assertEquals(question, app, shadowOf(context as Application).nextStartedActivity?.component?.packageName)
+    }
+    assertEquals("nessuna di queste passa dal modello", 1, h.streamRequests.size)
+  }
 }

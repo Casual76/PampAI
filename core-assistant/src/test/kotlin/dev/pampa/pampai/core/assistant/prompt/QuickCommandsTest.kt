@@ -258,13 +258,45 @@ class QuickCommandsTest {
     assertEquals("google", app("apri google"))
   }
 
-  /** Per la pulizia delle chat: l'ora di adesso e le app installate non contano più. */
+  /** Terza revisione del 22/12: un timer «per lunedì» non parte adesso. Giorni, date, ore e parti del giorno, anche in lettere. */
   @Test
-  fun `una domanda gia' eseguita si riconosce intera`() {
-    listOf("svegliami domani alle 07:15", "apri google maps", "Timer di 10 minuti per la pasta!", "che ore sono?", "3x4")
-      .forEach { assertTrue(it, QuickCommands.isWhole(it)) }
-    listOf("Timer di 10 minuti per la pasta e dimmi la ricetta", "apri whatsapp e spotify aggiornato", "annulla", "")
-      .forEach { assertTrue(it, !QuickCommands.isWhole(it)) }
+  fun `un'etichetta che dice quando va al modello`() {
+    listOf(
+      "Imposta un timer di 10 minuti per lunedì", "Metti un timer di 5 minuti per le sette", "Imposta un timer di 15 minuti per sabato",
+      "Metti un timer di 10 minuti per domani", "timer di 10 minuti per dopodomani", "timer di 10 minuti per il venerdì", "timer di 10 minuti per oggi",
+      "timer di 10 minuti per l'una", "timer di 10 minuti per le otto", "timer di 10 minuti per le ventuno", "timer di 10 minuti per la mezza",
+      "timer di 10 minuti per le otto di sera", "timer di 10 minuti per mezzogiorno", "timer di 10 minuti per mezzanotte", "timer di 10 minuti per le 7",
+      "timer di 10 minuti per la mattina", "timer di 10 minuti per il pomeriggio", "timer di 10 minuti per la sera", "timer di 10 minuti per stasera",
+      "timer di 10 minuti per stanotte", "timer di 10 minuti per domattina", "timer di 10 minuti per lunedì mattina", "timer di 10 minuti per questa sera",
+      "timer di 10 minuti per dicembre", "timer di 10 minuti per il 3 marzo", "timer di 10 minuti per la prossima settimana", "timer di 10 minuti per il weekend",
+      "timer di 10 minuti per natale", "timer di 10 minuti per dopo", "timer di 10 minuti per la pasta domani", "timer di 10 minuti per la lezione di lunedì",
+      "timer di 10 minuti per l'ora", "timer di 10 minuti per fare la sera",
+    ).forEach { assertNull(it, QuickCommands.match(it)) }
+  }
+
+  /** Le etichette comuni che la seconda revisione aveva perso, con gli accenti di chi scrive. */
+  @Test
+  fun `le etichette di tutti i giorni restano comandi`() {
+    fun label(question: String) = QuickCommands.match(question)?.args?.get("etichetta")
+    mapOf(
+      "Metti un timer di 10 minuti per le uova sode" to "uova sode", "Timer da 5 minuti per la pausa caffè" to "pausa caffè",
+      "Timer di 8 minuti per il tè verde" to "tè verde", "Timer di 8 minuti per tè verde" to "tè verde", "Timer di 20 minuti per il riso basmati" to "riso basmati",
+      "Timer di 25 minuti per studiare" to "studiare", "Timer di 10 minuti per fare la doccia" to "fare la doccia", "Timer di 10 minuti per farmi la doccia" to "farmi la doccia",
+      "Timer di 10 minuti per allenarmi" to "allenarmi", "timer di 30 minuti per leggere" to "leggere", "timer di 5 minuti per i semi di lino" to "semi di lino",
+      "timer di 12 minuti per la pasta al pesto" to "pasta al pesto", "timer di 45 minuti per la lavatrice" to "lavatrice", "timer di 20 minuti per la cena" to "cena",
+      "timer di 15 minuti per lavare i piatti" to "lavare i piatti", "timer di 7 minuti per l’uovo" to "uovo",
+    ).forEach { (question, expected) -> assertEquals(question, expected, label(question)) }
+  }
+
+  /** Con le etichette più larghe una seconda richiesta resta vietata. */
+  @Test
+  fun `un'etichetta che chiede altro va al modello`() {
+    listOf(
+      "la pasta dimmi", "la pasta avvisami", "la pasta ricordamelo", "la pasta chiama", "la pasta spegni", "la pasta raccontami", "la pasta suggeriscimi",
+      "la pasta ricetta", "la pasta meteo", "la pasta musica", "chiamare mamma", "chiamare la mamma", "chiamarla", "scrivere una mail", "mandare un messaggio", "avvisarmi",
+      "ricordarmi la pasta", "spegnere il forno", "accendere la torcia", "aprire la porta", "svegliarmi", "dirmi la ricetta", "dimmi la ricetta",
+      "la traduzione", "gli ingredienti", "me", "te", "lui", "tutti",
+    ).forEach { label -> "timer di 10 minuti per $label".let { assertNull(it, QuickCommands.match(it)) } }
   }
 
   @Test
