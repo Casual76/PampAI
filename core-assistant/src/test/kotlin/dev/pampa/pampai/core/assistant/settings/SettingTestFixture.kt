@@ -200,6 +200,7 @@ internal class SettingWorld(val confirm: ConfirmationOutcome = ConfirmationOutco
     priorOthersSource: String? = null,
     actionsEnabled: Boolean = true,
     question: String = "Cambia un'impostazione",
+    quoted: String = "",
     executor: SettingChangeExecutor? = this.executor,
     attached: Boolean = false,
     /** Il cancello vero della chat al posto del foglio finto. */
@@ -212,7 +213,7 @@ internal class SettingWorld(val confirm: ConfirmationOutcome = ConfirmationOutco
     pampai, AiHttp("test"), provider, ModelCapabilities(false, false), conversationId,
     permissions = PermissionGate(app), reminders = ReminderRepository(app, db.reminders()), fluidify = FluidifyClient(app),
     usage = UsageRepository(db.usageEvents()), aiSettings = ai,
-    temporary = temporary, userQuestion = question, locked = locked, fromExternalApp = external, untrustedInput = untrusted,
+    temporary = temporary, userQuestion = question, quotedText = quoted, locked = locked, fromExternalApp = external, untrustedInput = untrusted,
     confirmOverride = if (gate != null) null else { _, title, detail -> asked += title to detail; confirm },
     personality = personality, messageId = messageId, rewrite = rewrite, priorOthersSource = priorOthersSource,
     settingChanges = executor, attachedContent = attached, earlier = earlier,

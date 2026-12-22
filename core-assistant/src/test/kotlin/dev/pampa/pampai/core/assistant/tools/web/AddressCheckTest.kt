@@ -421,6 +421,18 @@ class AddressCheckTest {
     assertTrue(w.asked.isEmpty())
   }
 
+  /** Un testo condiviso senza parole della persona: quello che vi è scritto è già scelto, uno diverso anche di poco si chiede. */
+  @Test fun addressInASharedTextIsFree() = runBlocking {
+    page("https://esempio.invalid/Orari")
+    val ctx = no.ctx(question = "", quoted = "> Gli orari sono su https://esempio.invalid/Orari.", untrusted = true)
+    assertFalse(read.go(ctx, "https://esempio.invalid/Orari").isError)
+    assertTrue(no.asked.isEmpty())
+    listOf("https://esempio.invalid/Orari?di=me", "https://esempio.invalid/", "https://altro.invalid/Orari").forEachIndexed { i, url ->
+      assertTrue(url, read.go(ctx, url).notConfirmed())
+      assertEquals(url, i + 1, no.asked.size)
+    }
+  }
+
   @Test fun linksOfAPageAndItsRealAddressAreFree() = runBlocking {
     page("https://uno.invalid/", """Vai alla <a href="/due">seconda</a> o su https://tre.invalid/x.""")
     redirects["https://uno.invalid/"] = "https://www.uno.invalid/casa"

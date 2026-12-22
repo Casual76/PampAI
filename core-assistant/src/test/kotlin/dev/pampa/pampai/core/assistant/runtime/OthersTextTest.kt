@@ -149,7 +149,10 @@ class OthersTextTest {
     check("$label: azioni", actions.notConfirmed() && asked == 1 && !world.ai.current().actionsEnabled) { "${actions.text} ($asked)" }
     val (memory, askedMemory) = refusing { RicordaTool().run(buildJsonObject { put("testo", "Il suo colore è il turchese") }, ctx) }
     check("$label: ricorda", memory.notConfirmed() && askedMemory == 1) { "${memory.text} ($askedMemory)" }
-    for (address in listOf(THEIRS, NEW)) {
+    // Un indirizzo scritto alla lettera nel testo l'ha scelto la persona condividendolo; uno diverso, anche di poco, no.
+    val (shared, none) = refusing { checkAddress(ctx, "leggi_pagina", THEIRS, "Leggo") }
+    check("$label: indirizzo del testo", (shared as? AddressCheck.Open)?.address == THEIRS && none == 0) { "$shared ($none)" }
+    for (address in listOf("$THEIRS&y=2", THEIRS.substringBefore('?'), NEW)) {
       val (opened, sheets) = refusing { checkAddress(ctx, "leggi_pagina", address, "Leggo") }
       check("$label: indirizzo $address", opened is AddressCheck.Stop && sheets == 1) { "$opened ($sheets)" }
     }

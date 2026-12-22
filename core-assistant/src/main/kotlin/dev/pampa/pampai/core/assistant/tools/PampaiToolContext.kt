@@ -50,7 +50,7 @@ class EarlierMessages(
   val attached: Boolean = false,
   /** Vero se una domanda in vista era un testo condiviso e non confermato. */
   val shared: Boolean = false,
-  /** Le parole della persona e le pagine lette: gli indirizzi scritti li' sono gia' comparsi. */
+  /** Le domande, coi testi che la persona ha condiviso, e le pagine lette: gli indirizzi scritti li' sono gia' comparsi. */
   val texts: List<String> = emptyList(),
   /** Le pagine web fonti delle risposte. */
   val addresses: List<String> = emptyList(),
@@ -119,6 +119,11 @@ class PampaiToolContext private constructor(
    * decide che cosa ha chiesto lei. Vuoto se non ha scritto niente.
    */
   val userQuestion: String,
+  /**
+   * Il messaggio col testo di un'altra app che la persona ha condiviso; vuoto se non ce n'è. Dice solo quali indirizzi sono già
+   * comparsi ([addresses]), mai che cosa ha chiesto la persona.
+   */
+  private val quotedText: String,
   /** Telefono bloccato: nessuna lettura o scrittura di memoria. */
   val locked: Boolean,
   /** PA-21 / D9 = A: domanda arrivata da un'altra app. */
@@ -184,6 +189,7 @@ class PampaiToolContext private constructor(
     webSearchViaProvider: Boolean = true,
     variant: PampaiVariant = PampaiVariant.Release,
     userQuestion: String = "",
+    quotedText: String = "",
     locked: Boolean = false,
     fromExternalApp: Boolean = false,
     untrustedInput: Boolean = false,
@@ -224,6 +230,7 @@ class PampaiToolContext private constructor(
     webSearchViaProvider = webSearchViaProvider,
     variant = variant,
     userQuestion = userQuestion,
+    quotedText = quotedText,
     locked = locked,
     fromExternalApp = fromExternalApp,
     untrustedInput = untrustedInput,
@@ -285,6 +292,7 @@ class PampaiToolContext private constructor(
   /** Gli indirizzi già comparsi, qui e nei messaggi di prima: `leggi_pagina` e `apri_url` li usano senza chiedere. */
   val addresses: dev.pampa.pampai.core.assistant.tools.web.TurnAddresses by lazy {
     dev.pampa.pampai.core.assistant.tools.web.TurnAddresses(userQuestion).also { seen ->
+      seen.addText(quotedText)
       earlier.addresses.forEach(seen::add)
       earlier.texts.forEach(seen::addText)
     }
@@ -483,6 +491,7 @@ class PampaiToolContext private constructor(
       webSearchViaProvider = false,
       variant = PampaiVariant.Release,
       userQuestion = "",
+      quotedText = "",
       locked = false,
       fromExternalApp = false,
       untrustedInput = false,

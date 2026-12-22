@@ -979,11 +979,13 @@ class ConfermaFotoTest {
   @Test
   fun indirizzoVecchioRifiutato() = runBlocking {
     // Un solo BancoFoto / AiAssistImageEditHost: verifica l'URI scaduto sullo STESSO host che lo ha emesso.
-    val banco = BancoFoto(limiti = AiAssistImageEditLimits(confirmMillis = 1_500L))
+    val orologio = OrologioComandato()
+    val banco = BancoFoto(limiti = AiAssistImageEditLimits(confirmMillis = 1_500L), fili = orologio)
     // 1) Richiesta 1 che scade sullo stesso host: il suo confirmUri diventa vecchio/scaduto.
     val (opScaduta, _) = banco.avviaModifica(GALLERY)
-    banco.attendi("uri richiesta 1") { banco.stato(opScaduta)["confirmUri"] != null }
+    banco.attendi("richiesta 1 in attesa") { banco.stato(opScaduta)["confirmUri"] != null && banco.conferme.inAttesaPerLavoro(GALLERY, opScaduta) != null }
     val uriScaduto = (banco.stato(opScaduta)["confirmUri"] as JsonPrimitive).content
+    orologio.avanza(1_500L)
     banco.attendi("richiesta 1 scaduta") {
       (banco.stato(opScaduta)["failure"] as? JsonObject)?.get("error") == JsonPrimitive(AiAssistError.Timeout)
     }
