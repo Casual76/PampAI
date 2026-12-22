@@ -60,50 +60,6 @@ class AzioniRevisioneFunzionamentoTest {
     }
   }
 
-  /** Il calendario di Android: un evento che si ripete e' UNA riga di Events con la sua regola, e tante Instances con lo stesso id. */
-  private class Calendar : ContentProvider() {
-    val series = 77L
-    val weeks = (0L..3L).map { ZonedDateTime.of(2026, 12, 22, 17, 0, 0, 0, ZoneId.of("Europe/Rome")).plusWeeks(it).toInstant().toEpochMilli() }
-    val deleted = mutableListOf<Uri>()
-    val inserted = mutableListOf<ContentValues>()
-    override fun onCreate() = true
-    override fun getType(uri: Uri): String? = null
-    override fun insert(uri: Uri, values: ContentValues?): Uri? { inserted += ContentValues(values); return ContentUris.withAppendedId(uri, 900L) }
-    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
-    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int { deleted += uri; return 1 }
-    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor {
-      val cols = projection!!
-      val cursor = MatrixCursor(cols)
-      when {
-        uri == CalendarContract.Calendars.CONTENT_URI -> cursor.addRow(cols.map { when (it) {
-          CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL -> CalendarContract.Calendars.CAL_ACCESS_OWNER
-          else -> 1
-        } })
-        uri == CalendarContract.Events.CONTENT_URI -> Unit
-        uri.toString().startsWith(CalendarContract.Instances.CONTENT_URI.toString()) -> weeks.filter { begin -> inserted.none { it.getAsLong(CalendarContract.Events.ORIGINAL_INSTANCE_TIME) == begin } }.forEach { begin ->
-          cursor.addRow(cols.map { when (it) {
-            CalendarContract.Instances.EVENT_ID -> series
-            CalendarContract.Instances.TITLE -> "Lezione di prova"
-            CalendarContract.Instances.BEGIN -> begin
-            CalendarContract.Instances.END -> begin + 3_600_000L
-            CalendarContract.Instances.ALL_DAY -> 0
-            else -> null
-          } })
-        }
-        ContentUris.parseId(uri) == series && deleted.isEmpty() -> cursor.addRow(cols.map { when (it) {
-          CalendarContract.Events.TITLE -> "Lezione di prova"
-          CalendarContract.Events.DTSTART -> weeks.first().toString()
-          CalendarContract.Events.RRULE -> "FREQ=WEEKLY;COUNT=4"
-          CalendarContract.Events.DURATION -> "PT1H"
-          CalendarContract.Events._SYNC_ID -> "serie-di-prova"
-          CalendarContract.Events.DELETED -> 0
-          else -> null
-        } })
-      }
-      return cursor
-    }
-  }
-
   /** Un contatto salvato come fanno quasi tutti in Italia: senza +39. */
   private class PhoneBook : ContentProvider() {
     override fun onCreate() = true
@@ -121,10 +77,11 @@ class AzioniRevisioneFunzionamentoTest {
     }
   }
 
-  private lateinit var calendar: Calendar
+  private lateinit var calendar: AospCalendar
+  private val weeks = (0L..3L).map { ZonedDateTime.of(2026, 12, 22, 17, 0, 0, 0, ZoneId.of("Europe/Rome")).plusWeeks(it).toInstant().toEpochMilli() }
 
   @Before fun setUp() {
-    calendar = Calendar()
+    calendar = AospCalendar().apply { series(77L, weeks, 3_600_000L) }
     ShadowContentResolver.registerProviderInternal(CalendarContract.AUTHORITY, calendar)
     ShadowContentResolver.registerProviderInternal(ContactsContract.AUTHORITY, PhoneBook())
     // Il telefono di chi scrive ha una SIM italiana.
@@ -139,10 +96,10 @@ class AzioniRevisioneFunzionamentoTest {
     // Senza la data non si tocca niente e si chiede quale; con la data si toglie solo quella.
     val unclear = EventoEliminaTool().run(buildJsonObject { put("id", 77) }, ctx).text
     assertTrue(unclear, unclear.startsWith("errore") && unclear.contains("si ripete") && asked.isEmpty())
-    assertTrue(calendar.deleted.isEmpty() && calendar.inserted.isEmpty())
+    assertEquals(emptyList<String>(), calendar.writes)
     EventoEliminaTool().run(buildJsonObject { put("id", 77); put("data", "2026-12-22") }, ctx)
-    assertEquals(calendar.weeks.first(), calendar.inserted.single().getAsLong(CalendarContract.Events.ORIGINAL_INSTANCE_TIME))
-    val wholeSeries = calendar.deleted.any { it == ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, 77L) }
+    assertEquals("restano le altre lezioni", weeks.drop(1), calendar.visible().map { it.second })
+    val wholeSeries = calendar.rows[77L]?.getAsInteger(CalendarContract.Events.DELETED) != 0
     val warned = asked.single().contains(Regex("ripet|serie|tutte le", RegexOption.IGNORE_CASE))
     assertTrue("cancellata tutta la serie, e la conferma diceva solo: ${asked.single()}", !wholeSeries || warned)
   }
@@ -150,7 +107,7 @@ class AzioniRevisioneFunzionamentoTest {
   /** E · «Segna le ferie dal 2 al 6 gennaio». */
   @Test fun multiDayHolidayKeepsItsEnd() = runBlocking {
     EventoCreaTool().run(buildJsonObject { put("titolo", "Ferie di prova"); put("inizio", "2027-01-02"); put("fine", "2027-01-06") }, context())
-    val event = calendar.inserted.first()
+    val event = calendar.rows.entries.last().value
     val days = (event.getAsLong(CalendarContract.Events.DTEND) - event.getAsLong(CalendarContract.Events.DTSTART)) / 86_400_000L
     assertEquals("giorni di ferie scritti nel calendario (conferma: ${asked.single()})", 5L, days)
   }

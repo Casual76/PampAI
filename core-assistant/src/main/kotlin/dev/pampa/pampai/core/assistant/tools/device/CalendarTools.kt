@@ -421,59 +421,37 @@ class EventoModificaTool : AiTool<PampaiToolContext> {
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     ctx.requireActions()?.let { return it }
     Device.permission(ctx, "scrivere nel calendario", Manifest.permission.WRITE_CALENDAR, Manifest.permission.READ_CALENDAR)?.let { return it }
-    val plan = when (val plan = plan(args, ctx)) {
-      is Plan.Refused -> return ToolOutput.error(plan.why)
-      is Plan.Ready -> plan
-    }
-    // Un nome a parte: «evento_modifica» fra le azioni fidate non deve saltare la domanda su tutte le date.
-    val asked = if (plan.target is CalendarTarget.Series) SERIES_CONFIRMATION else name
-    ctx.confirm(asked, plan.confirmation.title, plan.confirmation.detail)?.let { return it }
+    val (fresh, stopped) = confirmFresh(ctx, plan(args, ctx), read = { plan(args, ctx) }, why = { (it as? Plan.Refused)?.why.orEmpty() }, question = { plan ->
+      // Un nome a parte: «evento_modifica» fra le azioni fidate non deve saltare la domanda su tutte le date.
+      (plan as? Plan.Ready)?.let { CalendarQuestion(if (it.target is CalendarTarget.Series) SERIES_CONFIRMATION else name, it.confirmation.title, it.confirmation.detail, it.target.key) }
+    })
+    stopped?.let { return it }
+    val plan = fresh as Plan.Ready
+    val times = plan.expected.getAsLong(CalendarContract.Events.DTSTART) to plan.expected.getAsLong(CalendarContract.Events.DTEND)
     return when (val target = plan.target) {
       is CalendarTarget.Refused -> ToolOutput.error(target.why)
-      is CalendarTarget.Occurrence -> {
-        val gone = Shown(target.row.id, target.begin, target.end)
-        val start = plan.expected.getAsLong(CalendarContract.Events.DTSTART)
-        val end = plan.expected.getAsLong(CalendarContract.Events.DTEND)
-        if (target.way == OneDateWay.EXDATE) {
-          val changes = ContentValues(plan.expected).apply {
-            remove(CalendarContract.Events.ORIGINAL_ID); remove(CalendarContract.Events.ORIGINAL_INSTANCE_TIME)
-            plan.values.getAsString(CalendarContract.Events.EVENT_TIMEZONE)?.let { put(CalendarContract.Events.EVENT_TIMEZONE, it) }
-          }
-          return CalendarOneDate.changeLocal(ctx, target, plan.copy!!, changes)
+      is CalendarTarget.Occurrence -> if (target.way == OneDateWay.EXDATE) {
+        val changes = ContentValues(plan.expected).apply {
+          remove(CalendarContract.Events.ORIGINAL_ID); remove(CalendarContract.Events.ORIGINAL_INSTANCE_TIME)
+          plan.values.getAsString(CalendarContract.Events.EVENT_TIMEZONE)?.let { put(CalendarContract.Events.EVENT_TIMEZONE, it) }
         }
-        val before = CalendarOneDate.look(ctx, target.row.id, target.begin) ?: return ToolOutput.error(CalendarSeries.REJECTED)
-        when (val written = CalendarSeries.writeException(ctx, target.row.id, plan.values)) {
-          is ExceptionWrite.Created -> CalendarOneDate.settle(ctx, before, gone, Shown(written.id, start, end),
-            receipt = { CalendarReceipts.verify(ctx.app, written.id, plan.expected, scope = plan.scope) },
-            undo = { CalendarOneDate.dropException(ctx, written.id) })
-          ExceptionWrite.Rejected -> ToolOutput.error(CalendarSeries.REJECTED)
-          ExceptionWrite.Unknown -> CalendarReceipts.uncertain("Invio modifica non verificato (${plan.scope})", target.row.id, CalendarReceipts.occurrence(target.row.id, target.begin))
-        }
-      }
+        CalendarOneDate.changeLocal(ctx, target, plan.copy!!, changes, plan.scope!!)
+      } else CalendarOneDate.exception(ctx, target, plan.values, times, plan.scope!!) { CalendarReceipts.verify(ctx.app, it, plan.expected, scope = plan.scope) }
       is CalendarTarget.Series -> CalendarOneDate.changeSeries(ctx, target.row, plan.values, plan.shift!!) { CalendarReceipts.verify(ctx.app, target.row.id, plan.expected, scope = plan.scope) }
       is CalendarTarget.Single -> {
         val row = target.row
-        if (row.originalId == null) return write(ctx, row.id, plan)
-        // Una data gia' staccata: Android rifa' anche le altre date della serie, quindi si ricontrollano.
-        val before = CalendarOneDate.look(ctx, row.originalId, row.start) ?: return ToolOutput.error(CalendarSeries.REJECTED)
-        val old = CalendarOneDate.current(ctx, row.id, plan.values.keySet() + CalendarOneDate.PLACE) ?: return ToolOutput.error(CalendarSeries.REJECTED)
-        val end = row.start + (row.length ?: 0L)
-        when (CalendarOneDate.update(ctx, row.id, plan.values)) {
+        val series = row.originalId
+        if (series != null) {
+          // Una data gia' staccata: Android puo' rifare anche le altre date della serie, quindi si ricontrollano.
+          val new = plan.values.getAsLong(CalendarContract.Events.DTSTART)?.let { times } ?: (row.start to row.start + (row.length ?: 0L))
+          CalendarOneDate.detached(ctx, row, series, plan.values, new) { CalendarReceipts.verify(ctx.app, row.id, plan.expected) }
+        } else when (CalendarOneDate.update(ctx, row.state, plan.values)) {
           null -> CalendarReceipts.uncertain("Invio modifica non verificato", row.id)
-          0 -> ToolOutput.error("nessun evento modificato")
-          else -> CalendarOneDate.settle(ctx, before, Shown(row.id, row.start, end),
-            Shown(row.id, plan.values.getAsLong(CalendarContract.Events.DTSTART) ?: row.start, plan.values.getAsLong(CalendarContract.Events.DTEND) ?: end),
-            receipt = { CalendarReceipts.verify(ctx.app, row.id, plan.expected) },
-            undo = { CalendarOneDate.update(ctx, row.id, old) == 1 })
+          0 -> ToolOutput.error(CalendarSeries.CHANGED)
+          else -> CalendarReceipts.verify(ctx.app, row.id, plan.expected, scope = plan.scope)
         }
       }
     }
-  }
-
-  private suspend fun write(ctx: PampaiToolContext, id: Long, plan: Plan.Ready): ToolOutput = when (CalendarOneDate.update(ctx, id, plan.values)) {
-    null -> CalendarReceipts.uncertain("Invio modifica non verificato", id)
-    0 -> ToolOutput.error("nessun evento modificato")
-    else -> CalendarReceipts.verify(ctx.app, id, plan.expected, scope = plan.scope)
   }
 
   internal companion object {
@@ -504,40 +482,30 @@ class EventoEliminaTool : AiTool<PampaiToolContext> {
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     ctx.requireActions()?.let { return it }
     Device.permission(ctx, "scrivere nel calendario", Manifest.permission.WRITE_CALENDAR, Manifest.permission.READ_CALENDAR)?.let { return it }
-    val target = CalendarSeries.target(args, ctx)
-    if (target is CalendarTarget.Refused) return ToolOutput.error(target.why)
-    val confirmation = confirmation(target, ctx)!!
-    ctx.confirm(name, confirmation.title, confirmation.detail)?.let { return it }
+    val (fresh, stopped) = confirmFresh(ctx, CalendarSeries.target(args, ctx), read = { CalendarSeries.target(args, ctx) }, why = { (it as? CalendarTarget.Refused)?.why.orEmpty() },
+      question = { target -> confirmation(target, ctx)?.let { CalendarQuestion(name, it.title, it.detail, target.key) } })
+    stopped?.let { return it }
     val canceled = ContentValues().apply { put(CalendarContract.Events.STATUS, CalendarContract.Events.STATUS_CANCELED) }
-    return when (target) {
+    return when (val target = fresh!!) {
       is CalendarTarget.Refused -> ToolOutput.error(target.why)
       is CalendarTarget.Occurrence -> {
-        if (target.way == OneDateWay.EXDATE) return CalendarOneDate.removeLocal(ctx, target)
         val scope = CalendarSeries.onlyDate(target.begin, target.row.allDay, ctx)
-        val before = CalendarOneDate.look(ctx, target.row.id, target.begin) ?: return ToolOutput.error(CalendarSeries.REJECTED)
+        if (target.way == OneDateWay.EXDATE) return CalendarOneDate.removeLocal(ctx, target, scope)
         canceled.put(CalendarContract.Events.ORIGINAL_INSTANCE_TIME, target.begin)
-        when (val written = CalendarSeries.writeException(ctx, target.row.id, canceled)) {
-          is ExceptionWrite.Created -> CalendarOneDate.settle(ctx, before, Shown(target.row.id, target.begin, target.end), null,
-            receipt = { CalendarReceipts.verify(ctx.app, written.id, deleted = true, scope = scope) },
-            undo = { CalendarOneDate.dropException(ctx, written.id) })
-          ExceptionWrite.Rejected -> ToolOutput.error(CalendarSeries.REJECTED)
-          ExceptionWrite.Unknown -> CalendarReceipts.uncertain("Invio eliminazione non verificato ($scope)", target.row.id, CalendarReceipts.occurrence(target.row.id, target.begin))
-        }
+        CalendarOneDate.exception(ctx, target, canceled, null, scope) { CalendarReceipts.verify(ctx.app, it, deleted = true, scope = scope) }
       }
       is CalendarTarget.Single -> {
-        // Una data staccata dalla serie si annulla: cancellandone la riga tornerebbe la data originale.
         val row = target.row
-        val series = row.originalId ?: return remove(ctx, row.id, null)
-        val before = CalendarOneDate.look(ctx, series, row.start) ?: return ToolOutput.error(CalendarSeries.REJECTED)
-        val old = CalendarOneDate.current(ctx, row.id, canceled.keySet() + CalendarOneDate.PLACE) ?: return ToolOutput.error(CalendarSeries.REJECTED)
-        CalendarOneDate.update(ctx, row.id, canceled) ?: return CalendarReceipts.uncertain("Invio eliminazione non verificato", row.id)
-        CalendarOneDate.settle(ctx, before, Shown(row.id, row.start, row.start + (row.length ?: 0L)), null,
-          receipt = { CalendarReceipts.verify(ctx.app, row.id, deleted = true, scope = CalendarSeries.onlyDate(row.start, row.allDay, ctx)) },
-          undo = { CalendarOneDate.update(ctx, row.id, old) == 1 })
+        val series = row.originalId ?: return remove(ctx, row, null)
+        // Una data staccata dalla serie si annulla: cancellandone la riga tornerebbe la data originale.
+        CalendarOneDate.detached(ctx, row, series, canceled, null) { CalendarReceipts.verify(ctx.app, row.id, deleted = true, scope = CalendarSeries.onlyDate(row.start, row.allDay, ctx)) }
       }
       is CalendarTarget.Series -> {
-        val out = remove(ctx, target.row.id, "tutta la serie, ogni data")
-        when (val left = CalendarOneDate.left(ctx, target.row)) {
+        // Se delle date non se ne vede nessuna non c'e' niente da ricontare: basta la riga.
+        val before = CalendarOneDate.lookSeries(ctx, target.row)
+        val out = remove(ctx, target.row, "tutta la serie, ogni data")
+        if (out.result?.outcome != ToolOutcome.COMPLETED || before == null) return out
+        when (val left = CalendarOneDate.left(ctx, before)) {
           0 -> out
           null -> CalendarReceipts.uncertain(CalendarOneDate.UNREADABLE, target.row.id)
           else -> CalendarReceipts.uncertain("Ho tolto la serie, ma nel calendario si vedono ancora sue date ($left): se erano state cambiate a parte di solito spariscono alla prossima sincronizzazione. Controlla nell'app Calendario", target.row.id)
@@ -546,12 +514,10 @@ class EventoEliminaTool : AiTool<PampaiToolContext> {
     }
   }
 
-  private suspend fun remove(ctx: PampaiToolContext, id: Long, scope: String?): ToolOutput {
-    val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, id)
-    withContext(Dispatchers.IO) {
-      runCatching { ctx.app.contentResolver.delete(uri, null, null) }.getOrNull()
-    } ?: return CalendarReceipts.uncertain("Invio eliminazione non verificato", id)
-    return CalendarReceipts.verify(ctx.app, id, deleted = true, scope = scope)
+  private suspend fun remove(ctx: PampaiToolContext, row: EventRow, scope: String?): ToolOutput = when (CalendarOneDate.delete(ctx, row.state)) {
+    null -> CalendarReceipts.uncertain("Eliminazione non riuscita o non verificata: l'evento puo' essere ancora nel calendario", row.id)
+    0 -> ToolOutput.error(CalendarSeries.CHANGED)
+    else -> CalendarReceipts.verify(ctx.app, row.id, deleted = true, scope = scope)
   }
 }
 
