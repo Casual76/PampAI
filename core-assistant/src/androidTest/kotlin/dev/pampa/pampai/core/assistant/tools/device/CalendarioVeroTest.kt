@@ -480,10 +480,12 @@ class CalendarioVeroTest {
       ownCalendar()
       id = series(first, "FREQ=WEEKLY;COUNT=5", sync)
       between.hide = true
-      between.after = { other(id) { put(Events.DESCRIPTION, "scritto da un altro") } }
+      // Di una data sola sincronizzata la riga appena scritta e' l'eccezione, non la serie.
+      var touched = id
+      between.after = { touched = (events() - id).singleOrNull()?.takeIf { sync != null } ?: id; other(touched) { put(Events.DESCRIPTION, "scritto da un altro") } }
       val out = act(id)
       assertTrue("$name, $what: ${out.text}", out.result?.outcome != ToolOutcome.COMPLETED)
-      assertEquals("$name, $what: un attimo dopo", "scritto da un altro", field(id, Events.DESCRIPTION))
+      assertEquals("$name, $what: un attimo dopo", "scritto da un altro", field(touched, Events.DESCRIPTION))
     }
   }
 
