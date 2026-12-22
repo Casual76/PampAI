@@ -13,10 +13,13 @@ import dev.pampa.pampai.core.assistant.runtime.NewChat
 import dev.pampa.pampai.feature.assistant.chat.FoundPassage
 import dev.pampa.pampai.feature.assistant.chat.HIT_BUSY
 import dev.pampa.pampai.feature.assistant.chat.HIT_GONE
+import dev.pampa.pampai.feature.assistant.chat.HIT_OTHER_VERSION
 import dev.pampa.pampai.feature.assistant.chat.SearchDestination
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -160,22 +163,38 @@ class HistoryViewModel @Inject constructor(
    * Un passaggio trovato cercando: [open] apre la conversazione su quel messaggio (passando dalla chat, che tiene plugin e
    * temporanea). Se sta in un'altra versione, il ramo che lo contiene diventa quello mostrato. Se non c'e' piu' si apre lo
    * stesso la conversazione, dicendolo.
+   *
+   * Vale l'ultima scelta: un altro risultato, una chat o «Nuova chat» toccati intanto annullano questa apertura.
    */
-  internal fun openHit(hit: SearchHit, open: (SearchDestination) -> Unit) = viewModelScope.launch {
-    val destination = destinationOf(hit)
-    // Cancellata nel frattempo: non si apre una pagina vuota. Si chiede al database: una chat di soli comandi rapidi non e' in lista.
-    if (tried { conversations.conversation(hit.conversationId) } != null) open(destination)
+  internal fun openHit(hit: SearchHit, open: (SearchDestination) -> Unit): Job {
+    val before = opening
+    val openings = runtime.openings
+    return viewModelScope.launch {
+      before?.cancelAndJoin()
+      val wanted = { runtime.openings == openings }
+      val destination = destinationOf(hit, wanted) ?: return@launch
+      // Cancellata nel frattempo: non si apre una pagina vuota. Si chiede al database: una chat di soli comandi rapidi non e' in lista.
+      if (tried { conversations.conversation(hit.conversationId) } != null && wanted()) open(destination)
+    }.also { opening = it }
   }
 
-  private suspend fun destinationOf(hit: SearchHit): SearchDestination {
+  private var opening: Job? = null
+
+  /** Null se intanto la persona ha scelto altro: il ramo di una chat non si cambia per niente. */
+  private suspend fun destinationOf(hit: SearchHit, wanted: () -> Boolean): SearchDestination? {
     val id = hit.conversationId
     // Trovata solo per il titolo: il messaggio e' uno qualunque, e non c'e' un punto da mostrare.
     val word = hit.snippetHighlights.firstOrNull() ?: return SearchDestination(id)
     val shown = tried { conversations.observeMessages(id).first().any { it.id == hit.messageId } } == true
     // Come le frecce delle versioni: mentre Aria lavora in quella chat il ramo non si cambia.
     if (!shown && runtime.workingOn(id)) return SearchDestination(id, notice = HIT_BUSY)
-    if (!shown && tried { conversations.activateMessage(hit.messageId) } == null) return SearchDestination(id, notice = HIT_GONE)
-    return SearchDestination(id, FoundPassage(hit.messageId, hit.snippet, word))
+    val found = FoundPassage(hit.messageId, hit.snippet, word)
+    if (shown) return SearchDestination(id, found)
+    if (!wanted()) return null
+    if (tried { conversations.activateMessage(hit.messageId) } == null) return SearchDestination(id, notice = HIT_GONE)
+    // C8: come con le frecce, il dopo-turno di una risposta rimasta fuori dal ramo mostrato non scrive piu' niente.
+    tried { engine.invalidateAfterTurn(id) }
+    return SearchDestination(id, found, notice = HIT_OTHER_VERSION)
   }
 
   private suspend fun <T> tried(read: suspend () -> T): T? = try {

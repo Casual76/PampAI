@@ -44,7 +44,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Dove porta un risultato della ricerca: la chat e, se c'è un punto da mostrare, il passaggio; se no il perché. */
+/** Dove porta un risultato della ricerca: la chat, il passaggio se c'è un punto da mostrare, e quello che la persona deve sapere. */
 @Immutable
 internal data class SearchDestination(val conversationId: Long, val found: FoundPassage? = null, val notice: String? = null)
 
@@ -54,6 +54,7 @@ internal data class FoundPassage(val messageId: Long, val snippet: String, val w
 
 /** Il messaggio trovato non c'è più, o sta in un'altra versione di una chat dove Aria sta lavorando. */
 internal const val HIT_GONE = "Quel messaggio non c'è più. Ecco la chat."
+internal const val HIT_OTHER_VERSION = "Il messaggio è in un'altra versione della chat: ora vedi quella."
 internal const val HIT_BUSY = "Quel messaggio è in un'altra versione della chat. Riprova quando Aria ha finito."
 
 /**
@@ -179,6 +180,7 @@ internal fun ChatSearchArrival(
     // Una chat corta sta tutta sullo schermo: non c'è un fondo dove tornare, e il seguito riparte.
     if (!busy && (scroll.list.distanceToEnd() ?: 1) <= 0) scroll.jumpToEndAndFollow()
     spotlight.arrived(spot)
+    target.notice?.let(onNotice)
     onArrived()
   }
   LaunchedEffect(spotlight, spotlight.arrivals) {
@@ -246,6 +248,8 @@ private fun ChatSpotlight.lineOf(root: RootForTest, found: FoundPassage): Rect? 
   val top = area.positionInRoot().y
   val nodes = ArrayList<SemanticsNode>()
   root.semanticsOwner.unmergedRootSemanticsNode.collectTexts(nodes, top, top + area.size.height)
+  // Alla stessa altezza può passare altro, come un cassetto che si chiude: valgono solo i testi del messaggio.
+  nodes.removeAll { node -> generateSequence(node.layoutInfo.coordinates) { it.parentCoordinates }.none { it === area } }
   val at = findPassage(nodes.map { node -> node.config[SemanticsProperties.Text].joinToString(" ") { it.text } }, found)
   val node = at?.let { nodes[it.first] }
   val layout = node?.let {
