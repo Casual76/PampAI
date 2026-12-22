@@ -1,8 +1,11 @@
 package dev.pampa.pampai.feature.assistant.chat
 
+import android.text.InputType
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -11,9 +14,11 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.text.TextRange
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.pampa.pampai.feature.assistant.assist.AssistFileChatScreen
@@ -24,6 +29,7 @@ import io.mockk.every
 import io.mockk.mockk
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -32,7 +38,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** Invio con una tastiera vera, nella chat e nella chat dei file: manda, con Maiusc va a capo. */
+/** Invio nella chat e nella chat dei file: sullo schermo va a capo; con una tastiera vera manda, e con Maiusc va a capo. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "it-rIT-w400dp-h860dp-xxhdpi")
@@ -50,6 +56,17 @@ class EnterKeyTest {
   }
 
   private fun written() = field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+  private fun cursor() = field.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange]
+
+  private val info = EditorInfo()
+
+  /** Quello che scrive la tastiera, sulla sua connessione vera col campo. */
+  private fun type(keys: InputConnection.() -> Unit) {
+    // La selezione appena scelta arriva al campo col fotogramma dopo.
+    rule.waitForIdle()
+    rule.runOnUiThread { checkNotNull(view.onCreateInputConnection(info)).keys() }
+    rule.waitForIdle()
+  }
 
   private fun chat(draft: ComposerState) {
     rule.setContent {
@@ -117,15 +134,21 @@ class EnterKeyTest {
     assertEquals(listOf(""), sent)
   }
 
-  @Test fun fileChatFollowsTheSameRule() {
-    var state by mutableStateOf(AssistFileChatUi(chatId = "prova", app = "dev.pampa.prova", appLabel = "Pampa Prova", fileName = "prova.pdf"))
+  private var files by mutableStateOf(AssistFileChatUi(chatId = "prova", app = "dev.pampa.prova", appLabel = "Pampa Prova", fileName = "prova.pdf"))
+
+  private fun fileChat() {
     rule.setContent {
       view = LocalView.current
       PampaiTheme(EngineSettings(dynamicColorEnabled = false)) {
-        SessionModalRoot(1L) { AssistFileChatScreen(state = state, onBack = {}, onSend = { sent += it }, onToolsChange = {}, onDelete = {}) }
+        SessionModalRoot(1L) { AssistFileChatScreen(state = files, onBack = {}, onSend = { sent += it }, onToolsChange = {}, onDelete = {}) }
       }
     }
     field.performClick()
+    rule.waitForIdle()
+  }
+
+  @Test fun fileChatFollowsTheSameRule() {
+    fileChat()
     field.performTextReplacement("Una domanda")
     field.performTextInputSelection(TextRange(11))
     press { realKey(KeyEvent.KEYCODE_ENTER, it, KeyEvent.META_SHIFT_ON) }
@@ -133,12 +156,131 @@ class EnterKeyTest {
     press { realKey(KeyEvent.KEYCODE_ENTER, it) }
     assertEquals(listOf("Una domanda"), sent)
     // Mentre Aria risponde si scrive la prossima, ma non parte.
-    state = state.copy(busy = true)
+    files = files.copy(busy = true)
     rule.waitForIdle()
     field.performTextReplacement("La prossima")
     press { realKey(KeyEvent.KEYCODE_ENTER, it) }
     assertEquals(1, sent.size)
     assertEquals("La prossima", written())
+  }
+
+  @Test fun theScreenKeyboardBreaksTheLineInTheChat() {
+    chat(ComposerState(""))
+    onlyTheArrowSends()
+  }
+
+  @Test fun theScreenKeyboardBreaksTheLineInTheFileChat() {
+    fileChat()
+    onlyTheArrowSends()
+  }
+
+  /** La tastiera legge «più righe» e nessun «Invia»: il suo Invio va a capo, e si manda solo con la freccia. */
+  private fun onlyTheArrowSends() {
+    type {
+      commitText("Ciao", 1)
+      commitText("\n", 1)
+      commitText("Aria", 1)
+      performEditorAction(EditorInfo.IME_ACTION_SEND)
+    }
+    assertEquals("più righe", InputType.TYPE_TEXT_FLAG_MULTI_LINE, info.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE)
+    assertTrue("Invio non è un comando", info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0)
+    assertNotEquals("niente «Invia»", EditorInfo.IME_ACTION_SEND, info.imeOptions and EditorInfo.IME_MASK_ACTION)
+    assertTrue("mandato dalla tastiera: $sent", sent.isEmpty())
+    assertEquals("Ciao\nAria", written())
+    rule.onNodeWithContentDescription(AriaChatStrings.send).performClick()
+    rule.waitForIdle()
+    assertEquals(listOf("Ciao\nAria"), sent)
+  }
+
+  @Test fun halfAWordIsNeverSentFromTheChat() {
+    chat(ComposerState(""))
+    halfAWordIsNeverSent()
+  }
+
+  @Test fun halfAWordIsNeverSentFromTheFileChat() {
+    fileChat()
+    halfAWordIsNeverSent()
+  }
+
+  /** Una parola che la tastiera sta ancora componendo: il primo Invio la conferma, il secondo manda. */
+  private fun halfAWordIsNeverSent() {
+    type {
+      commitText("Che tempo ", 1)
+      setComposingText("fa", 1)
+    }
+    press { realKey(KeyEvent.KEYCODE_ENTER, it) }
+    assertTrue("mandato a metà parola: $sent", sent.isEmpty())
+    assertEquals("la parola si conferma", "Che tempo fa", written())
+    press { realKey(KeyEvent.KEYCODE_ENTER, it, KeyEvent.META_SHIFT_ON) }
+    assertEquals("Che tempo fa\n", written())
+    press { realKey(KeyEvent.KEYCODE_ENTER, it) }
+    assertEquals(listOf("Che tempo fa"), sent)
+    assertEquals("", written())
+  }
+
+  /** Una bozza rimessa, la dettatura e «Modifica» si continuano dalla fine; chi scrive in mezzo resta in mezzo. */
+  @Test fun theCursorIsWhereOneGoesOnWriting() {
+    val draft = ComposerState("Bozza rimessa")
+    rule.setContent {
+      view = LocalView.current
+      ComposerTestHost(composerChat(1L), draft, actions = androidx.compose.runtime.remember { ComposerActions(onSend = { sent += it; true }) })
+    }
+    field.requestFocus()
+    rule.waitForIdle()
+    assertEquals("bozza rimessa", TextRange(13), cursor())
+
+    field.performTextInputSelection(TextRange(5))
+    type { commitText(" quasi", 1) }
+    assertEquals("Bozza quasi rimessa", draft.text)
+    assertEquals("scrivendo in mezzo", TextRange(11), cursor())
+
+    rule.runOnUiThread { draft.fill("E poi dettata") }
+    rule.waitForIdle()
+    assertEquals("dettatura", TextRange(draft.text.length), cursor())
+    type { commitText("!", 1) }
+    assertEquals("Bozza quasi rimessa\n\nE poi dettata!", draft.text)
+
+    // «Modifica» a metà parola: la parola di prima è dimenticata, e il primo Invio manda.
+    type { setComposingText(" ancor", 1) }
+    rule.runOnUiThread { draft.startEditing(ChatVmFixture.question(1, "La domanda di prima")) }
+    rule.waitForIdle()
+    assertEquals("La domanda di prima", written())
+    assertEquals("«Modifica»", TextRange(19), cursor())
+    press { realKey(KeyEvent.KEYCODE_ENTER, it) }
+    assertEquals(listOf("La domanda di prima"), sent)
+  }
+
+  /** Una lettera scritta e cancellata nello stesso fotogramma non resta, nemmeno a metà di una parola. */
+  @Test fun aLetterTakenBackAtOnceIsGone() {
+    val draft = ComposerState("")
+    chat(draft)
+    type { commitText("ciao", 1) }
+    type { commitText("a", 1); deleteSurroundingText(1, 0) }
+    assertEquals("ciao", draft.text)
+    type { setComposingText(" mam", 1) }
+    type { setComposingText(" mamm", 1); setComposingText(" mam", 1) }
+    assertEquals("ciao mam", draft.text)
+    assertEquals("ciao mam", written())
+    // La parola è ancora in composizione: la tastiera la sostituisce per intero, e il primo Invio la conferma soltanto.
+    type { setComposingText(" mamma", 1) }
+    assertEquals("ciao mamma", draft.text)
+    press { realKey(KeyEvent.KEYCODE_ENTER, it) }
+    assertTrue(sent.isEmpty())
+  }
+
+  /** Il campo cresce riga dopo riga: il testo resta intero e il cursore dov'era, anche tornando a scrivere in alto. */
+  @Test fun theGrowingFieldKeepsTextAndCursor() {
+    val draft = ComposerState("")
+    chat(draft)
+    val before = field.fetchSemanticsNode().size.height
+    repeat(20) { type { commitText("Riga ${it + 1}\n", 1) } }
+    assertTrue("il campo è cresciuto", field.fetchSemanticsNode().size.height > before)
+    assertEquals((1..20).joinToString("") { "Riga $it\n" }, draft.text)
+    assertEquals(TextRange(draft.text.length), cursor())
+    field.performTextInputSelection(TextRange(6))
+    type { commitText(" bis", 1) }
+    assertTrue(draft.text, draft.text.startsWith("Riga 1 bis\nRiga 2\n"))
+    assertEquals(TextRange(10), cursor())
   }
 
   private fun key(code: Int, unicode: Int = 0, action: Int = KeyEvent.ACTION_DOWN) = mockk<KeyEvent> {
