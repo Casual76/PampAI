@@ -1,0 +1,127 @@
+package dev.pampa.pampai.feature.assistant.session
+
+import android.text.InputType
+import android.view.KeyEvent
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import dev.antigravity.fluidengine.foundation.EngineSettings
+import dev.pampa.pampai.feature.assistant.chat.LINKED_FIELD_TAG
+import dev.pampa.pampai.feature.assistant.chat.press
+import dev.pampa.pampai.feature.assistant.chat.realKey
+import dev.pampa.pampai.feature.assistant.chat.screenKey
+import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
+import io.mockk.verify
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/** Il campo del pop-up: con la tastiera sullo schermo Invio va a capo, con una vera manda; e cresce quando c'è posto. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "it-rIT-w400dp-h860dp-xxhdpi")
+class SessionFieldTest {
+
+  @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+  private lateinit var rig: SessionRig
+  private lateinit var view: View
+  private val info = EditorInfo()
+
+  @After fun tearDown() = scope.cancel()
+
+  private fun advance(ms: Long = 160) {
+    rule.waitForIdle()
+    rule.mainClock.advanceTimeBy(ms)
+    rule.waitForIdle()
+  }
+
+  private fun open(keyboardDp: Int = 300): InputConnection {
+    rig = SessionRig(scope)
+    rig.controller.onShow(startVoice = false)
+    rule.mainClock.autoAdvance = false
+    val metrics = rule.activity.resources.displayMetrics
+    val window = SessionWindowGeometry(0, 0, metrics.widthPixels, metrics.heightPixels, metrics.widthPixels, metrics.heightPixels,
+      imeBottom = (keyboardDp * metrics.density).toInt())
+    rule.setContent {
+      view = LocalView.current
+      PampaiTheme(EngineSettings(dynamicColorEnabled = false)) {
+        SessionModalRoot(rig.controller.shownStamp) { PampaiSessionOverlay(rig.controller, SessionActions({}, {}, {}, {}), testWindow = window) }
+      }
+    }
+    advance()
+    rule.onNodeWithTag(LINKED_FIELD_TAG).performClick()
+    advance()
+    return checkNotNull(view.onCreateInputConnection(info))
+  }
+
+  private fun written() = rule.onNodeWithTag(LINKED_FIELD_TAG).fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+  private fun sends(times: Int) = verify(exactly = times) { rig.runtime.submitIfCurrent(any(), any(), any()) }
+
+  /** Quello che la tastiera legge per scegliere il suo tasto: più righe, e nessun «Invia». */
+  @Test fun theScreenKeyboardIsAskedForNewLines() {
+    val ic = open()
+    assertEquals("più righe", InputType.TYPE_TEXT_FLAG_MULTI_LINE, info.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE)
+    assertTrue("Invio non è un comando", info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0)
+    assertTrue("niente «Invia»", info.imeOptions and EditorInfo.IME_MASK_ACTION != EditorInfo.IME_ACTION_SEND)
+    ic.commitText("Ciao", 1)
+    ic.commitText("\n", 1)
+    ic.commitText("Aria", 1)
+    ic.performEditorAction(EditorInfo.IME_ACTION_UNSPECIFIED)
+    advance()
+    assertEquals("Ciao\nAria", rig.controller.draft.value)
+    rule.runOnUiThread { view.press { screenKey(KeyEvent.KEYCODE_ENTER, it) } }
+    advance()
+    assertEquals("Ciao\nAria\n", written())
+    sends(0)
+  }
+
+  @Test fun aRealKeyboardSendsButNotHalfAWord() {
+    val ic = open()
+    ic.commitText("Che tempo ", 1)
+    ic.setComposingText("fa", 1)
+    advance()
+    fun enter(meta: Int = 0) {
+      rule.runOnUiThread { view.press { realKey(KeyEvent.KEYCODE_ENTER, it, meta) } }
+      advance()
+    }
+    enter()
+    assertEquals("la parola si conferma", "Che tempo fa", written())
+    sends(0)
+    enter(KeyEvent.META_SHIFT_ON)
+    assertEquals("Che tempo fa\n", written())
+    sends(0)
+    enter()
+    sends(1)
+  }
+
+  @Test fun theFieldGrowsWithRoomAndScrollsInside() {
+    val ic = open()
+    ic.commitText((1..20).joinToString("\n") { "Riga $it" }, 1)
+    advance(600)
+    val density = rule.activity.resources.displayMetrics.density
+    val field = rule.onNodeWithTag(LINKED_FIELD_TAG).fetchSemanticsNode()
+    val height = field.size.height / density
+    assertTrue("più di quattro righe: $height dp", height > 4 * 24 + 24 + 10)
+    val sheet = rule.onNodeWithTag(SessionOverlayTags.Sheet).fetchSemanticsNode().size.height / density
+    assertTrue("il campo ($height dp) lascia metà del foglio ($sheet dp al più ${560 * 0.85f})", height <= 560 * 0.85f / 2)
+    assertEquals(20, rig.controller.draft.value.lines().size)
+  }
+}

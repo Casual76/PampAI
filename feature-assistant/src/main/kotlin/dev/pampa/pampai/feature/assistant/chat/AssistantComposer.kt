@@ -41,7 +41,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.RoundRect
@@ -51,6 +50,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import dev.antigravity.fluidengine.aiui.chat.*
 import dev.antigravity.fluidengine.aiui.strings.FluidChatStrings
 import dev.antigravity.fluidengine.imelink.FluidImeLink
@@ -137,9 +137,11 @@ internal fun AssistantComposer(
         maxLines = maxLines, modifier = inputModifier, link = imeLink,
       )
     }
+    // Il campo dell'engine chiede sempre «Invia» alla tastiera sullo schermo: lì Invio manda ancora, finché l'engine non lo
+    // lascia scegliere. Con una tastiera vera Invio manda e Maiusc+Invio va a capo, come nel campo qui sopra.
     else FluidComposerField(
       value = value, onValueChange = onValueChange, placeholder = placeholder, enabled = true,
-      onSend = onSend, maxLines = maxLines, modifier = inputModifier,
+      onSend = onSend, maxLines = maxLines, modifier = inputModifier.hardwareEnterSends(onSend),
     )
   }
   val controls: @Composable RowScope.(GlassBackdropState) -> Unit = { buttons ->
@@ -376,8 +378,11 @@ private fun ChatInputRow(
 
 /**
  * F12.pampai.8a · Il campo collegato alla tastiera: lo stesso di `FluidComposerField` (testo sul vetro, cursore del
- * colore primario, Invio che manda, segnaposto, `fluidNotificationFocusedField`), con le opzioni della tastiera scritte
- * dal modulo ([FluidImeLink.keyboardOptions]): aspetto e `dev.pampa.voice=1` in `privateImeOptions`, mai a mano.
+ * colore primario, segnaposto, `fluidNotificationFocusedField`), con le opzioni della tastiera scritte dal modulo
+ * ([FluidImeLink.keyboardOptions]): aspetto e `dev.pampa.voice=1` in `privateImeOptions`, mai a mano.
+ *
+ * Con la tastiera sullo schermo Invio va a capo e si manda solo con la freccia; con una tastiera vera Invio manda
+ * ([hardwareEnterSends]).
  */
 @Composable
 private fun LinkedComposerField(
@@ -390,15 +395,27 @@ private fun LinkedComposerField(
   link: FluidImeLink,
 ) {
   val scheme = MaterialTheme.colorScheme
+  // Come il campo di Compose che prende una stringa, ma con la parola in composizione a portata di mano.
+  var edited by remember { mutableStateOf(TextFieldValue(value)) }
+  val shown = edited.copy(text = value)
+  SideEffect { if (shown.selection != edited.selection || shown.composition != edited.composition) edited = shown }
+  // L'ultimo testo detto a chi scrive, non quello disegnato: due tasti nello stesso fotogramma contano tutti e due.
+  var told by remember(value) { mutableStateOf(value) }
   BasicTextField(
-    value = value,
-    onValueChange = onValueChange,
+    value = shown,
+    onValueChange = { next ->
+      edited = next
+      val changed = next.text != told
+      told = next.text
+      if (changed) onValueChange(next.text)
+    },
     maxLines = maxLines,
     textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
     cursorBrush = SolidColor(scheme.primary),
-    keyboardOptions = link.keyboardOptions(KeyboardOptions(imeAction = ImeAction.Send)),
-    keyboardActions = KeyboardActions(onSend = { onSend() }),
-    modifier = modifier.testTag(LINKED_FIELD_TAG).fluidNotificationFocusedField().padding(horizontal = 10.dp, vertical = 12.dp),
+    keyboardOptions = link.keyboardOptions(KeyboardOptions(imeAction = ImeAction.Default)),
+    modifier = modifier.hardwareEnterSends(
+      onSend, composing = { edited.composition != null }, onConfirmWord = { edited = edited.copy(composition = null) },
+    ).testTag(LINKED_FIELD_TAG).fluidNotificationFocusedField().padding(horizontal = 10.dp, vertical = 12.dp),
     decorationBox = { inner ->
       Box {
         if (value.isEmpty()) Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurfaceVariant)

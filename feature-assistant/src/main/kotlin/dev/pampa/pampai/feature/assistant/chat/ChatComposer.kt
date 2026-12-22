@@ -1064,8 +1064,11 @@ internal suspend fun exportCrop(cropper: FluidImageEditorState, attachment: Pend
   target.delete()
 }
 
-/** Le righe del campo al massimo, con spazio: come prima del giro 2. */
+/** Le righe che il campo prende comunque, se stanno sotto il velo. */
 internal const val COMPOSER_MAX_LINES = 4
+
+/** Le righe del campo al più, quando c'è posto. Oltre, il testo scorre dentro. */
+internal const val COMPOSER_ROOMY_LINES = 10
 
 /** F12.pampai.6b2 (D-H) · Per quanto, al piu', dopo un invio partito il tasto resta Stop aspettando Aria al lavoro. */
 internal const val SENT_HOLD_MS = 1_000L
@@ -1086,14 +1089,17 @@ internal const val KEYBOARD_HIDE_TIMEOUT_MS = 600L
 
 /**
  * Giro 2, punto 3, e giro 3, punti 1 e 2 · Quante righe del campo stanno, con le pillole sopra, tutte sotto il velo della
- * barra in alto ([veilBottom], `FluidScreenDefaults.topOverlayInset`), fra 1 e [COMPOSER_MAX_LINES]. Il composer cresce
+ * barra in alto ([veilBottom], `FluidScreenDefaults.topOverlayInset`), fra 1 e [COMPOSER_MAX_LINES]; di più, fino a
+ * [COMPOSER_ROOMY_LINES], solo finché metà dello spazio sotto il velo resta alla conversazione. Il composer cresce
  * verso l'alto dal suo fondo ([composerBottom]): il campo alto [fieldPadding] piu' [line] per riga, e sopra le pillole,
  * alte [pills] col loro margine (zero senza pillole). Senza posto si scende fino a una riga: il resto della bozza scorre
  * dentro il campo, le pillole non si toccano. Senza misura, le righe di sempre.
  */
 internal fun fieldLinesBelowVeil(composerBottom: Float?, veilBottom: Float, pills: Float, fieldPadding: Float, line: Float): Int {
   if (composerBottom == null || line <= 0f) return COMPOSER_MAX_LINES
-  return kotlin.math.floor((composerBottom - pills - veilBottom - fieldPadding) / line).toInt().coerceIn(1, COMPOSER_MAX_LINES)
+  fun lines(room: Float) = kotlin.math.floor((room - pills - fieldPadding) / line).toInt()
+  val room = composerBottom - veilBottom
+  return maxOf(lines(room).coerceIn(1, COMPOSER_MAX_LINES), lines(room / 2).coerceAtMost(COMPOSER_ROOMY_LINES))
 }
 
 /**

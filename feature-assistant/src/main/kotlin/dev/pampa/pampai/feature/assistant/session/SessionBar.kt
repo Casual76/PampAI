@@ -20,6 +20,7 @@ import dev.antigravity.fluidengine.ui.fluid.GlassBackdropState
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
 import dev.pampa.pampai.feature.assistant.chat.AriaChatStrings
 import dev.pampa.pampai.feature.assistant.chat.AssistantComposer
+import dev.pampa.pampai.feature.assistant.chat.COMPOSER_MAX_LINES
 import kotlinx.coroutines.flow.StateFlow
 
 /** Il segnaposto del campo del pop-up (P-80: la proposta della tastiera, decisa nella .8a). */
@@ -59,6 +60,8 @@ internal fun SessionBar(
   imeLink: FluidImeLink? = null,
   onDictate: (() -> Unit)? = null,
   keyboardOpen: Boolean = WindowInsets.isImeVisible,
+  /** Quante righe può prendere il campo prima di scorrere dentro: le conta il pop-up, che sa quanto posto ha. */
+  maxLines: Int = COMPOSER_MAX_LINES,
 ) {
   val listening = state is AssistantState.Listening
   val transcribing = state is AssistantState.Transcribing
@@ -102,7 +105,7 @@ internal fun SessionBar(
     preparing = preparing || preparingVoice,
     onSend = ::submit, onStop = { if (preparing) preparation?.cancel() else onStop() }, onVoice = voice,
     onStopListening = { if (transcribing) onStop() else onStopVoice() }, onMute = onStopSpeaking,
-    strings = AriaChatStrings, focusRequester = focus, maxLines = 4,
+    strings = AriaChatStrings, focusRequester = focus, maxLines = maxLines,
     // Session host owns microphone permission before it starts the voice session.
     requestMicPermission = false,
     leading = { controlBackdrop ->
