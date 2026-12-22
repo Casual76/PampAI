@@ -60,7 +60,7 @@ class PersonalityLeaveTest {
             composable("personalita") {
               PersonalityScreen(
                 state = vm.state.collectAsState().value, onBack = { nav.popBackStack() }, onSave = { vm.save(it) },
-                onRestoreDefault = {}, onRestoreVersion = {}, saveFailed = vm.saveFailed.collectAsState().value,
+                onRestoreDefault = {}, onRestoreVersion = {}, saving = vm.saving.collectAsState().value,
               )
             }
           }

@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -47,8 +48,13 @@ import dev.antigravity.fluidengine.ui.theme.FluidListRow
 import dev.antigravity.fluidengine.ui.theme.FluidTone
 import dev.pampa.pampai.core.assistant.personality.PersonalityPolicy
 import dev.pampa.pampai.core.assistant.personality.PersonalitySnapshot
+import dev.pampa.pampai.core.assistant.personality.PersonalityText
 import dev.pampa.pampai.core.assistant.personality.PersonalityVersion
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+/** Quanto si aspetta un salvataggio in corso prima di chiedere se uscire lo stesso. */
+private const val LEAVE_PATIENCE_MILLIS = 800L
 
 internal const val PERSONALITY_EDITOR_TAG = "personality-editor"
 internal const val PERSONALITY_SAVE_TAG = "personality-save"
@@ -99,7 +105,8 @@ fun PersonalityRoute(onBack: () -> Unit, viewModel: PersonalityViewModel = hiltV
     onRestoreDefault = viewModel::restoreDefault,
     onRestoreVersion = viewModel::restoreVersion,
     onRetry = viewModel::retry,
-    saveFailed = viewModel.saveFailed.collectAsStateWithLifecycle().value,
+    saving = viewModel.saving.collectAsStateWithLifecycle().value,
+    restored = viewModel.restored.collectAsStateWithLifecycle().value,
     onDownload = {
       scope.launch {
         val file = viewModel.exportFile()
@@ -138,31 +145,64 @@ internal fun PersonalityScreen(
   onRestoreVersion: (String) -> Unit,
   onRetry: () -> Unit = {},
   onDownload: () -> Unit = {},
-  /** Quante volte il salvataggio non e' riuscito: la bozza torna «da salvare». */
-  saveFailed: Int = 0,
+  /** Il testo che si sta scrivendo in cassaforte, o null. */
+  saving: String? = null,
+  /** L'ultimo ritorno riuscito a un testo di prima. */
+  restored: PersonalityRestored? = null,
 ) {
   val readOnly = state.readOnlyProblem != null
   // N4: editor e salvataggio restano disabilitati finche' la cassaforte non ha finito di caricare; una bozza sporca non si azzera.
   val editable = state.loaded && !readOnly
   var draft by rememberSaveable { mutableStateOf(state.soulText) }
+  // La persona ha scritto qualcosa. Si spegne in due modi soli: in cassaforte c'e' davvero quel testo, o ha detto di si' a
+  // tornare a uno di prima. Toccare «Salva» non basta: la scrittura puo' non riuscire, o l'app chiudersi prima.
   var dirty by rememberSaveable { mutableStateOf(false) }
-  LaunchedEffect(state.loaded, state.soulText) {
-    if (!dirty || state.soulText == draft) {
+  // «Salva» riordina il testo nelle tre sezioni: si confronta quello che verrebbe scritto.
+  fun safe(text: String) = editable && (text == state.soulText || PersonalityText.canonicalize(text) == state.soulText)
+  LaunchedEffect(editable, state.soulText) {
+    if (!dirty || safe(draft)) {
       draft = state.soulText
       dirty = false
     }
   }
   var confirmDefault by rememberSaveable { mutableStateOf(false) }
   var confirmLeave by rememberSaveable { mutableStateOf(false) }
-  // Il testo appena mandato a «Salva»: finche' la cassaforte non risponde non e' una bozza da perdere. Se il salvataggio non
-  // riesce ([saveFailed]) torna a esserlo.
-  var saving by rememberSaveable { mutableStateOf<String?>(null) }
-  LaunchedEffect(saveFailed) { if (saveFailed > 0) saving = null }
-  val unsaved = editable && draft != state.soulText && draft != saving
+  val unsaved = dirty && !safe(draft)
+  val savingDraft = unsaved && saving == draft
   // La freccia e il gesto Indietro passano dalla stessa domanda. Col gestore acceso il gesto non mostra nemmeno l'anteprima
   // della pagina sotto: la pagina resta ferma e compare la domanda.
-  val leave = { if (unsaved) confirmLeave = true else onBack() }
-  FluidBackHandler(enabled = unsaved) { confirmLeave = true }
+  // Se quel testo si sta gia' salvando si aspetta un attimo: appena e' al sicuro si esce, senza una domanda che lampeggia.
+  var leaving by remember { mutableStateOf(false) }
+  val leave = {
+    when {
+      !unsaved -> onBack()
+      savingDraft -> leaving = true
+      else -> confirmLeave = true
+    }
+  }
+  FluidBackHandler(enabled = unsaved, onBack = leave)
+  LaunchedEffect(leaving, unsaved, savingDraft) {
+    if (!leaving) return@LaunchedEffect
+    if (unsaved && savingDraft) delay(LEAVE_PATIENCE_MILLIS)
+    leaving = false
+    if (unsaved) confirmLeave = true else onBack()
+  }
+  // La domanda e' aperta e intanto il testo e' arrivato in cassaforte: non c'e' piu' niente da chiedere, si esce.
+  LaunchedEffect(confirmLeave, unsaved) {
+    if (confirmLeave && !unsaved && state.loaded) {
+      confirmLeave = false
+      onBack()
+    }
+  }
+  // Il testo che la persona ha accettato di lasciare tornando a uno di prima. Se il ritorno non riesce, resta la sua bozza.
+  var givenUp by remember { mutableStateOf<String?>(null) }
+  LaunchedEffect(restored) {
+    if (restored != null && givenUp == draft) {
+      draft = restored.text
+      dirty = false
+    }
+    givenUp = null
+  }
   var restoring by rememberSaveable { mutableStateOf<String?>(null) }
   val tooLong = draft.length > PersonalityPolicy.MAX_SOUL_CHARS
   val changed = draft != state.soulText
@@ -206,7 +246,7 @@ internal fun PersonalityScreen(
           value = draft,
           onValueChange = {
             draft = it
-            dirty = it != state.soulText
+            dirty = !safe(it)
           },
           singleLine = false,
           minLines = 8,
@@ -219,12 +259,8 @@ internal fun PersonalityScreen(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
           FluidButton(
             text = PersonalityTexts.SAVE,
-            onClick = {
-              dirty = false
-              saving = draft
-              onSave(draft)
-            },
-            enabled = editable && changed && !tooLong,
+            onClick = { onSave(draft) },
+            enabled = editable && changed && !tooLong && !savingDraft,
             modifier = Modifier.testTag(PERSONALITY_SAVE_TAG),
           )
         }
@@ -261,11 +297,14 @@ internal fun PersonalityScreen(
   if (confirmLeave) {
     FluidAlert(
       onDismissRequest = { confirmLeave = false },
-      title = PersonalityTexts.LEAVE_TITLE,
-      message = PersonalityTexts.LEAVE_MESSAGE,
+      title = if (savingDraft) PersonalityTexts.SAVING_TITLE else PersonalityTexts.LEAVE_TITLE,
+      message = if (savingDraft) PersonalityTexts.SAVING_MESSAGE else PersonalityTexts.LEAVE_MESSAGE,
       actions = listOf(
         FluidAlertAction(PersonalityTexts.LEAVE_STAY, { confirmLeave = false }),
-        FluidAlertAction(PersonalityTexts.LEAVE_CONFIRM, { confirmLeave = false; onBack() }, FluidAlertAction.Emphasis.Destructive),
+        FluidAlertAction(
+          if (savingDraft) PersonalityTexts.SAVING_CONFIRM else PersonalityTexts.LEAVE_CONFIRM,
+          { confirmLeave = false; onBack() }, FluidAlertAction.Emphasis.Destructive,
+        ),
       ),
     )
   }
@@ -273,10 +312,10 @@ internal fun PersonalityScreen(
     FluidAlert(
       onDismissRequest = { confirmDefault = false },
       title = "${PersonalityTexts.RESTORE_DEFAULT}?",
-      message = "Aria torna al testo di partenza. Quello di adesso resta nella cronologia: puoi tornarci quando vuoi.",
+      message = PersonalityTexts.restoreDefaultMessage(unsaved),
       actions = listOf(
         FluidAlertAction("Annulla", { confirmDefault = false }),
-        FluidAlertAction(PersonalityTexts.RESTORE_DEFAULT, { confirmDefault = false; dirty = false; onRestoreDefault() }, FluidAlertAction.Emphasis.Preferred),
+        FluidAlertAction(PersonalityTexts.RESTORE_DEFAULT, { confirmDefault = false; givenUp = draft; onRestoreDefault() }, FluidAlertAction.Emphasis.Preferred),
       ),
     )
   }
@@ -284,10 +323,10 @@ internal fun PersonalityScreen(
     FluidAlert(
       onDismissRequest = { restoring = null },
       title = "${PersonalityTexts.RESTORE_VERSION}?",
-      message = "La personalità torna com'era in quella versione. Anche questo resta nella cronologia.",
+      message = PersonalityTexts.restoreVersionMessage(unsaved),
       actions = listOf(
         FluidAlertAction("Annulla", { restoring = null }),
-        FluidAlertAction(PersonalityTexts.RESTORE_VERSION, { restoring = null; dirty = false; onRestoreVersion(id) }, FluidAlertAction.Emphasis.Preferred),
+        FluidAlertAction(PersonalityTexts.RESTORE_VERSION, { restoring = null; givenUp = draft; onRestoreVersion(id) }, FluidAlertAction.Emphasis.Preferred),
       ),
     )
   }
