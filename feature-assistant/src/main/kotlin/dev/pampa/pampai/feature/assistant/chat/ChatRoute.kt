@@ -500,7 +500,7 @@ fun ChatRoute(
             }
             target != null -> {
               val key = turnKey(target.parentId)
-              viewModel.editAndResend(target, text, onStarted = { currentRevealTurn(key) })
+              viewModel.editAndResend(target, text, source, onStarted = { currentRevealTurn(key) })
             }
             else -> {
               android.widget.Toast.makeText(context, "Messaggio non disponibile. La bozza è rimasta nel campo.", android.widget.Toast.LENGTH_SHORT).show()

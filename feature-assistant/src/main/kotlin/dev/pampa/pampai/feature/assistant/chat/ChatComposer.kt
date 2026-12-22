@@ -200,7 +200,7 @@ internal class ComposerState(text: String = "", source: String = SOURCE_APP) {
   /** Un testo che arriva da fuori si aggiunge a quello gia' scritto, non lo cancella. Con [edit] il campo riprende la modifica. */
   fun fill(value: String, source: String = SOURCE_APP, edit: Edit? = null) {
     if (editing == null) editing = edit
-    text = if (text.isBlank()) value else text.trimEnd() + "\n\n" + value
+    if (value.isNotBlank()) text = if (text.isBlank()) value else text.trimEnd() + "\n\n" + value
     if (source == SOURCE_SHARE) this.source = SOURCE_SHARE
   }
 

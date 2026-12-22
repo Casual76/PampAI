@@ -20,8 +20,8 @@ import dev.antigravity.fluidengine.ui.theme.FluidListRow
 import dev.antigravity.fluidengine.ui.fluid.FluidSheetScaffold
 
 /**
- * Un testo o dei file di un'altra app, arrivati mentre qui c'era qualcosa da perdere: una domanda non inviata ([unsent]), una
- * chat temporanea ([temporary]), o tutte e due.
+ * Un testo o dei file di un'altra app, arrivati mentre qui c'era qualcosa da perdere: una domanda non inviata, scritta o ancora
+ * dettata ([unsent]), una chat temporanea ([temporary]), o tutte e due.
  */
 @Immutable
 internal data class IncomingShare(val text: SharedText?, val files: List<Uri>, val unsent: Boolean, val temporary: Boolean) {
@@ -33,6 +33,12 @@ internal data class IncomingShare(val text: SharedText?, val files: List<Uri>, v
     unsent -> LOSES_UNSENT
     else -> LOSES_TEMPORARY
   }
+
+  /** Un altro arrivo mentre la persona sta ancora scegliendo: la scelta vale per tutti e due. */
+  operator fun plus(other: IncomingShare): IncomingShare = IncomingShare(
+    text = if (text != null && other.text != null) text + other.text else text ?: other.text,
+    files = files + other.files, unsent = unsent || other.unsent, temporary = temporary || other.temporary,
+  )
 
   companion object {
     const val UNSENT_TITLE = "Hai una domanda non inviata"

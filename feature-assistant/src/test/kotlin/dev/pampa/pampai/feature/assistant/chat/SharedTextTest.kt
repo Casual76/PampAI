@@ -377,6 +377,24 @@ class SharedTextTest {
     rule.onNodeWithText(SHARED_CUT).assertIsDisplayed()
   }
 
+  /** Due testi insieme hanno un tetto solo: di tutti e due resta qualcosa, e l'avviso resta anche se il secondo è intero. */
+  @Test fun twoTextsShareTheLimit() {
+    val long = SharedText.of("lungo ".repeat(5_000))!!
+    val short = SharedText.of("Coda\u200B breve.")!!
+    for ((name, sum) in listOf("lungo e breve" to long + short, "breve e lungo" to short + long, "due lunghi" to long + long)) {
+      assertTrue(name, sum.cut)
+      assertTrue("$name: ${sum.text.length}", sum.text.length in (SharedText.MAX_CHARS - 500)..SharedText.MAX_CHARS)
+    }
+    assertTrue((long + short).hidden)
+    // Il segno sta dove manca un pezzo, non alla fine di un testo intero.
+    assertTrue((long + short).under("Che dice?").endsWith("lungo\n>\n> […]\n>\n> Coda breve."))
+    assertTrue((short + long).under("Che dice?").startsWith("Che dice?\n\n> Coda breve.\n>\n> lungo"))
+    assertTrue((short + long).under("").endsWith("lungo\n>\n> […]"))
+    val whole = short + short
+    assertEquals("Coda breve.\n\nCoda breve.", whole.text)
+    assertFalse(whole.cut)
+  }
+
   /** Caratteri che non si vedono: si tolgono e si dice; se non resta altro non c'è niente da chiedere. */
   @Test fun hiddenCharactersAreRemovedAndSaidSo() {
     val hidden = SharedText.of("Una fra\u200Bse\u202E con sorprese")!!

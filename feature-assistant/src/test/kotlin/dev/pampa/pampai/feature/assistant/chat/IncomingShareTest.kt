@@ -20,6 +20,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.keys.AiSettings
+import dev.antigravity.fluidengine.ai.orchestrator.AskMode
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.provider.ModelTier
 import dev.antigravity.fluidengine.ai.provider.ProviderId
@@ -29,12 +30,17 @@ import dev.pampa.pampai.core.assistant.db.Anchor
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.core.assistant.memory.SharedMessageProvenance
 import dev.pampa.pampai.core.assistant.runtime.AssistantRequest
+import dev.pampa.pampai.core.assistant.runtime.QueuedRequest
 import dev.pampa.pampai.feature.assistant.session.SessionModalRoot
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
+import io.mockk.coEvery
 import io.mockk.every
+import io.mockk.verify
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -107,6 +113,14 @@ class IncomingShareTest {
   private fun sheets() = rule.onAllNodesWithTag(INCOMING_SHARE_TAG).fetchSemanticsNodes().size
   private fun share(f: ChatVmFixture, value: String? = text, files: List<Uri> = emptyList()) { f.vm.receiveShare(value, files); tick(60) }
   private fun choose(label: String) { rule.onNodeWithText(label, useUnmergedTree = true).performClick(); tick(60) }
+  private fun tray(f: ChatVmFixture) = ReflectionHelpers.getField<MutableStateFlow<List<PendingAttachment>>>(f.vm, "pendingAttachments")
+  private fun landed(f: ChatVmFixture, count: Int) = rule.waitUntil(5_000) { tick(1); tray(f).value.size == count }
+
+  /** Un file finto di un'altra app, che si legge davvero; [ready] lo fa arrivare più tardi. */
+  private fun file(name: String, ready: CountDownLatch? = null): Uri = Uri.parse("content://prova/$name").also { uri ->
+    shadowOf(context.contentResolver).registerInputStreamSupplier(uri) { ready?.await(); name.toByteArray().inputStream() }
+  }
+
   private fun photo() = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", "foto.jpg", byteArrayOf(1, 2, 3))
 
   private fun send(f: ChatVmFixture): AssistantRequest {
@@ -300,6 +314,185 @@ class IncomingShareTest {
     assertEquals("Un testo riservato e inventato", f.vm.shared.value?.text)
     assertEquals("app", f.vm.field!!.source)
     assertFalse("riservato" in registry.performSave().toString())
+  }
+
+  /** Una «Modifica» in coda col solo testo citato torna com'era: il campo vuoto, il testo sopra, la modifica in corso. */
+  @Test fun aQueuedEditOfOnlyTheQuoteComesBackAsAQuote() {
+    val f = fixture()
+    val registry = SaveableStateRegistry(null) { true }
+    mount(f, registry)
+    f.vm.field!!.startEditing(f.messages.value.first())
+    f.vm.field!!.text = ""
+    share(f, "Un testo riservato e inventato")
+    choose(IncomingShare.ADD)
+    f.runtimeState.value = AssistantState.Working("Altro", 1, 6, "thinking", 0, ProviderId.GROQ, ModelTier.CHAT)
+    tick(10)
+    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+    rule.waitUntil(5_000) { tick(1); f.vm.state.value.queued.isNotEmpty() }
+    tick(10)
+    f.vm.unqueue(f.vm.state.value.queued.single())
+    tick(20)
+    assertEquals("", written())
+    assertEquals("Un testo riservato e inventato", f.vm.shared.value?.text)
+    assertEquals(ComposerState.Edit(1, 10), f.vm.field!!.editing)
+    assertFalse("riservato" in registry.performSave().toString())
+    f.runtimeState.value = AssistantState.Idle
+    tick(10)
+    val sent = send(f)
+    assertEquals(Anchor.Edit(10), sent.anchor)
+    assertEquals("> Un testo riservato e inventato", sent.question)
+    assertEquals("" to "share", sent.words to sent.source)
+  }
+
+  /** Chi sta dettando ha una domanda non inviata: si chiede, e la voce si butta solo se la persona apre una chat nuova. */
+  @Test fun dictationIsNotThrownAway() {
+    val f = fixture()
+    mount(f)
+    fun thrownAway(times: Int) = verify(exactly = times) { f.runtime.cancelListening(any()) }
+    for (state in listOf(AssistantState.Listening(0L), AssistantState.Transcribing)) {
+      f.runtimeState.value = state
+      tick(10)
+      share(f, null, listOf(file("durante")))
+      assertEquals("$state, un file", 1, sheets())
+      choose(IncomingShare.CANCEL)
+      thrownAway(0)
+      share(f)
+      assertEquals("$state, un testo", 1, sheets())
+      rule.onNodeWithText(IncomingShare.UNSENT_TITLE).assertIsDisplayed()
+      choose(IncomingShare.ADD)
+      thrownAway(0)
+      assertEquals("aspetta la domanda dopo", text, f.vm.shared.value?.text)
+      f.vm.removeShared()
+    }
+    share(f)
+    rule.onNodeWithText(IncomingShare.LOSES_UNSENT, useUnmergedTree = true).assertExists()
+    thrownAway(0)
+    choose(IncomingShare.OPEN)
+    thrownAway(1)
+  }
+
+  /** Anche il momento prima dell'ascolto è già una dettatura. */
+  @Test fun aDictationAboutToStartCounts() {
+    val f = fixture()
+    f.vm.field = ComposerState()
+    coEvery { f.runtime.preflight(any()) } coAnswers { awaitCancellation() }
+    f.vm.startVoice()
+    shadowOf(Looper.getMainLooper()).idle()
+    assertTrue(f.vm.preparingVoice.value)
+    f.vm.receiveShare(text, emptyList())
+    assertTrue(checkNotNull(f.vm.incoming.value).unsent)
+    f.vm.addIncoming()
+    assertTrue("la voce va avanti", f.vm.preparingVoice.value)
+  }
+
+  /** Quello che arriva mentre il foglio aspetta si aggiunge: una scelta sola vale per tutto. */
+  @Test fun arrivalsWhileAskingAddUp() {
+    val f = fixture()
+    mount(f)
+    type("La mia domanda")
+    share(f, "Primo testo")
+    share(f, "Secondo testo", listOf(file("uno")))
+    share(f, null, listOf(file("due")))
+    share(f, "\u200B")
+    assertEquals(1, sheets())
+    choose(IncomingShare.ADD)
+    assertEquals("Primo testo\n\nSecondo testo", f.vm.shared.value?.text)
+    landed(f, 2)
+    assertEquals(setOf("uno", "due"), tray(f).value.map { it.name }.toSet())
+    assertEquals("La mia domanda", written())
+    // Se non ci stanno tutti, si dice.
+    said.clear()
+    share(f, null, listOf(file("tre"), file("quattro")))
+    share(f, null, listOf(file("cinque"), file("sei")))
+    choose(IncomingShare.ADD)
+    landed(f, 5)
+    rule.waitUntil(5_000) { tick(1); said.isNotEmpty() }
+    assertEquals("Al massimo 5 allegati per messaggio.", said.first())
+    share(f, "Terzo testo")
+    share(f, "Quarto testo")
+    choose(IncomingShare.OPEN)
+    assertEquals("Terzo testo\n\nQuarto testo", f.vm.shared.value?.text)
+  }
+
+  /** Un file di un'altra app aggiunto durante «Modifica»: il messaggio resta condiviso, quello dopo è della persona. */
+  @Test fun anEditWithASharedFileStaysShared() {
+    val f = fixture()
+    mount(f)
+    f.vm.field!!.startEditing(f.messages.value.first())
+    tick(10)
+    share(f, null, listOf(file("uno")))
+    choose(IncomingShare.ADD)
+    landed(f, 1)
+    val sent = send(f)
+    assertEquals(Anchor.Edit(10), sent.anchor)
+    assertEquals(1, sent.attachments.size)
+    assertEquals("share", sent.source)
+    assertEquals("Domanda di prima", sent.words)
+    assertEquals("app", f.vm.currentDraftSource())
+    type("Grazie")
+    assertEquals("app", send(f).source)
+  }
+
+  /** Nel campo di una modifica possono tornare parole di altri: valgono come nell'invio di sempre. */
+  @Test fun othersWordsInAnEditAreNotHers() {
+    val f = fixture()
+    mount(f)
+    f.vm.field!!.startEditing(f.messages.value.first())
+    f.vm.field!!.fill("Parole di un'altra app", ComposerState.SOURCE_SHARE)
+    tick(10)
+    val sent = send(f)
+    assertEquals(Anchor.Edit(10), sent.anchor)
+    assertEquals("" to "share", sent.words to sent.source)
+  }
+
+  /** Un file lento arriva quando la domanda è già partita: quella dopo, che lo porta, è condivisa. */
+  @Test fun aLateFileKeepsItsOrigin() {
+    val f = fixture()
+    mount(f)
+    val ready = CountDownLatch(1)
+    share(f, null, listOf(file("lento", ready)))
+    type("Intanto dimmi questo")
+    assertEquals(0, send(f).attachments.size)
+    share(f)
+    assertEquals("si sta ancora leggendo: una chat nuova lo perderebbe", 1, sheets())
+    choose(IncomingShare.CANCEL)
+    ready.countDown()
+    landed(f, 1)
+    type("Riassumi il file")
+    val sent = send(f)
+    assertEquals(1, sent.attachments.size)
+    assertEquals("share", sent.source)
+    assertEquals("app", f.vm.currentDraftSource())
+  }
+
+  /** Il file condiviso di una domanda ripresa resta nel vassoio mentre parte altro, scritto o a voce: resta condiviso. */
+  @Test fun aFileTakenBackKeepsItsOrigin() {
+    for (meanwhile in listOf("un suggerimento", "la voce")) {
+      val f = fixture()
+      val composer = ComposerState()
+      f.vm.field = composer
+      val request = AssistantRequest(1L, "Riassumi il file", AskMode.TEXT, listOf(photo()), source = "share", words = "Riassumi il file")
+      f.track.value = f.track.value.copy(queued = listOf(QueuedRequest(request, 5L)))
+      every { f.runtime.takenBack(5L) } returns QueuedRequest(request, 5L)
+      shadowOf(Looper.getMainLooper()).idle()
+      f.vm.unqueue(QueuedQuestion(request.question, request.attachments, 1L, request, 5L))
+      assertEquals("Riassumi il file", composer.text)
+      runBlocking {
+        if (meanwhile == "la voce") {
+          f.vm.startVoice(hasComposerText = false)
+          shadowOf(Looper.getMainLooper()).idle()
+          verify(exactly = 1) { f.runtime.startListening(any(), any(), any(), any(), any(), any(), any()) }
+        } else {
+          assertTrue(f.vm.send("Fammi un esempio", suggestion = true))
+          assertEquals(0, f.submitted.last().attachments.size)
+        }
+        assertEquals(meanwhile, 1, tray(f).value.size)
+        assertTrue(f.vm.send(composer.text, composer.source))
+      }
+      assertEquals(meanwhile, 1, f.submitted.last().attachments.size)
+      assertEquals(meanwhile, "share", f.submitted.last().source)
+      assertEquals(meanwhile, "app", f.vm.currentDraftSource())
+    }
   }
 
   /** Corretto e poi annullato, un messaggio con un testo di altri non diventa della persona. */

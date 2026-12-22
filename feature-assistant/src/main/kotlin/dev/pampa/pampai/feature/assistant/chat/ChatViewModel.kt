@@ -333,7 +333,8 @@ class ChatViewModel @Inject constructor(
 
   /**
    * Un testo o dei file da un'altra app («Condividi con Aria», «Chiedi ad Aria»). Vanno in una chat nuova; se nel campo c'è
-   * qualcosa di non inviato, o la chat aperta è temporanea e sparirebbe, prima si chiede ([addIncoming], [openIncoming]).
+   * qualcosa di non inviato, o la chat aperta è temporanea e sparirebbe, prima si chiede ([addIncoming], [openIncoming]). Se si
+   * sta già chiedendo, si aggiunge a quello che aspetta.
    */
   internal fun receiveShare(text: String?, files: List<Uri>) {
     val quote = text?.let(SharedText::of)
@@ -344,12 +345,21 @@ class ChatViewModel @Inject constructor(
     val unsent = unsentHere()
     val temporary = state.value.temporary && !state.value.isBlank
     val share = IncomingShare(quote, files, unsent = unsent, temporary = temporary)
-    if (unsent || temporary) incomingShare.value = share else openInNewChat(share)
+    val waiting = incomingShare.value
+    if (waiting != null || unsent || temporary) incomingShare.value = waiting?.plus(share) ?: share else openInNewChat(share)
   }
 
-  /** Vero se nel campo c'è qualcosa che una chat nuova farebbe perdere. */
+  /** Vero se nel campo, o a voce, c'è qualcosa che una chat nuova farebbe perdere. */
   private fun unsentHere(): Boolean = field?.let { it.text.isNotBlank() || it.editing != null } == true ||
-    pendingAttachments.value.isNotEmpty() || sharedText.value != null || handoffDraft.value != null
+    pendingAttachments.value.isNotEmpty() || sharedText.value != null || handoffDraft.value != null || landing.any { it.isActive } || dictating()
+
+  /** Vero se la persona sta dettando in questa chat, o la sua voce sta ancora diventando testo. */
+  private fun dictating(): Boolean {
+    val track = runtime.liveTrack.value
+    val live = runtime.state.value
+    return preparingVoice.value || track.owner.surface == Surface.APP && track.owner.conversationId == track.app &&
+      (live is AssistantState.Listening || live == AssistantState.Transcribing)
+  }
 
   /** «Aggiungi qui»: quello che c'era resta, e quello che arriva si mette accanto. */
   internal fun addIncoming() {
@@ -376,8 +386,18 @@ class ChatViewModel @Inject constructor(
 
   /** Il testo citato porta con sé la sua provenienza, i file no: per loro la ricorda la bozza. */
   private fun attachShared(files: List<Uri>) {
-    files.forEach(::attach)
-    if (files.isNotEmpty()) markNextShare()
+    if (files.isEmpty()) return
+    markNextShare()
+    // Un file lento può arrivare quando la domanda è già partita: la bozza torna condivisa con lui.
+    landing = landing.filter { it.isActive } + files.map { file -> viewModelScope.launch { if (attachNow(file)) markNextShare() } }
+  }
+
+  /** I file condivisi che si stanno ancora leggendo: con una chat nuova si perderebbero anche loro. */
+  private var landing = emptyList<kotlinx.coroutines.Job>()
+
+  /** La bozza è partita con la provenienza [source]: torna della persona, se nel vassoio non resta un file che può essere di altri. */
+  private fun draftLeft(source: String) {
+    if (draftSource == source && pendingAttachments.value.isEmpty()) draftSource = SOURCE_APP
   }
 
   /** Vero se [message] porta il testo di un'altra app: chi lo corregge ha davanti anche parole non sue. */
@@ -1416,7 +1436,7 @@ class ChatViewModel @Inject constructor(
     // C7: la pillola «Cerca sul web» sparisce all'invio (in coda la porta la domanda).
     if (capturedWebSearch) webSearchNext.value = false
     // Il testo condiviso e' partito (o e' in coda, con la sua provenienza nella richiesta): i turni dopo sono della persona.
-    if (draftSource == capturedSource) draftSource = SOURCE_APP
+    draftLeft(capturedSource)
     return true
   }
 
@@ -1481,7 +1501,7 @@ class ChatViewModel @Inject constructor(
 
   /** Il testo di un'altra app che [request] cita sotto le parole della persona; null se non si sa separare. */
   private fun quoteOf(request: AssistantRequest): SharedText? =
-    if (!request.quotes || request.anchor is Anchor.Edit && request.words.isEmpty()) null else SharedText.from(request.question, request.words)
+    if (request.quotes) SharedText.from(request.question, request.words) else null
 
   /** La cancellazione dal cassetto può precedere il cambio di pagina. Controlla anche prima di ogni invio. */
   private fun discardForgotten() {
@@ -1594,9 +1614,9 @@ class ChatViewModel @Inject constructor(
       catch (e: kotlinx.coroutines.CancellationException) { throw e }
       catch (e: Exception) { notices.emit(e.message ?: "Bozza conservata") }
     }, stillOwned = { admitted && stillOwned() }, listen = {
-      // R11: azzera `draftSource` solo se il composer non trattiene testo condiviso; se resta testo nel campo, resta `share`.
-      if (!hasComposerText && draftSource == source) draftSource = SOURCE_APP
       leaveField(sent = emptyList(), attachments = attached)
+      // R11: azzera `draftSource` solo se il composer non trattiene testo condiviso; se resta testo nel campo, resta `share`.
+      if (!hasComposerText) draftLeft(source)
       runtime.startListening(id, Surface.APP, attached, temporary = temporaryNext.value, modelPolicy = policy, source = source)
     })
   }
@@ -1967,6 +1987,7 @@ class ChatViewModel @Inject constructor(
     pendingAttachments.value = emptyList()
     sharedText.value = null
     incomingShare.value = null
+    landing = emptyList()
     handoffDraft.value = null
     handoffPolicy = null
     draftSource = SOURCE_APP
@@ -2227,7 +2248,7 @@ class ChatViewModel @Inject constructor(
     return true
   }
 
-  suspend fun editAndResend(message: Message, newText: String, onStarted: () -> Unit = {}): Boolean {
+  suspend fun editAndResend(message: Message, newText: String, sourceOverride: String? = null, onStarted: () -> Unit = {}): Boolean {
     retryClock.cancel()
     val epoch = textPreparationGeneration
     if (message.conversationId != runtime.activeConversationId.value) return false
@@ -2252,9 +2273,11 @@ class ChatViewModel @Inject constructor(
       notices.tryEmit("Al massimo $MAX_ATTACHMENTS allegati per messaggio, compresi quelli che la domanda ha già.")
       return false
     }
-    val others = withContext(Dispatchers.IO) { fromAnotherApp(message) }
+    val others = sourceOverride == SOURCE_SHARE || withContext(Dispatchers.IO) { fromAnotherApp(message) }
+    // Come in [send]: un file condiviso aggiunto durante la modifica porta con sé la sua provenienza.
+    val capturedSource = if (quoted != null || others || draftSource == SOURCE_SHARE) SOURCE_SHARE else SOURCE_APP
     val request = AssistantRequest(message.conversationId, quoted?.under(newText) ?: newText, AskMode.TEXT, added, anchor = Anchor.Edit(message.id),
-      modelPolicy = policy, source = if (quoted != null || others) SOURCE_SHARE else SOURCE_APP, forceWebSearch = capturedWebSearch, words = if (others) "" else newText)
+      modelPolicy = policy, source = capturedSource, forceWebSearch = capturedWebSearch, words = if (others) "" else newText)
     try { if (!SendAdmission(engine::preflight).admit(request) {
         epoch == textPreparationGeneration && message.conversationId == runtime.activeConversationId.value &&
           stillInTray(tray) && !state.value.blockedByConsent && sharedText.value === quoted
@@ -2265,6 +2288,7 @@ class ChatViewModel @Inject constructor(
     if (quoted != null) sharedText.value = null
     emitHaptic(FluidHapticEvent.Confirm)
     if (capturedWebSearch) webSearchNext.value = false
+    draftLeft(capturedSource)
     silenceReading("domanda")
     return true
   }
@@ -2363,7 +2387,11 @@ class ChatViewModel @Inject constructor(
     }
     val attachment = withContext(Dispatchers.IO) { load(uri) } ?: return false
     if (epoch != composerEpoch.value || (chatId != null && runtime.activeConversationId.value != chatId)) return false
-    if (pendingAttachments.value.size >= MAX_ATTACHMENTS) return false
+    // Altri file arrivati insieme possono aver riempito il vassoio intanto.
+    if (pendingAttachments.value.size >= MAX_ATTACHMENTS) {
+      notices.tryEmit("Al massimo $MAX_ATTACHMENTS allegati per messaggio.")
+      return false
+    }
     pendingAttachments.value = (pendingAttachments.value + attachment).take(MAX_ATTACHMENTS)
     return true
   }

@@ -42,21 +42,32 @@ import dev.pampa.pampai.core.assistant.runtime.SHARED_TITLE
  * campo come una citazione, separato da quello che scrive la persona, e parte con la domanda dopo solo con un tocco.
  *
  * Vive in memoria: non finisce mai nello stato salvato dell'app. [cut]: era più lungo di [MAX_CHARS] e se ne tiene l'inizio.
- * [hidden]: aveva caratteri che non si vedono, e sono stati tolti ([TestoDiAltri]).
+ * [hidden]: aveva caratteri che non si vedono, e sono stati tolti ([TestoDiAltri]). [ended]: il pezzo che manca è prima, in un
+ * testo a cui se n'è aggiunto un altro, e la fine c'è.
  */
 @Immutable
-internal data class SharedText(val text: String, val cut: Boolean = false, val hidden: Boolean = false) {
+internal data class SharedText(val text: String, val cut: Boolean = false, val hidden: Boolean = false, val ended: Boolean = false) {
+
+  private val endCut: Boolean get() = cut && !ended
 
   /** La domanda [question] su questo testo: prima le parole della persona, poi il testo come citazione, riga per riga. */
   fun under(question: String): String {
-    val lines = text.split(LineBreak) + if (cut) listOf("", CUT_MARK) else emptyList()
+    val lines = text.split(LineBreak) + if (endCut) listOf("", CUT_MARK) else emptyList()
     val quote = lines.joinToString("\n") { if (it.isBlank()) ">" else "> $it" }
     return if (question.isBlank()) quote else "${question.trim()}\n\n$quote"
   }
 
-  /** Un altro testo arrivato mentre questo aspettava ancora: restano tutti e due. */
-  operator fun plus(other: SharedText): SharedText =
-    SharedText((if (cut) "$text\n\n$CUT_MARK" else text) + "\n\n" + other.text, other.cut, hidden || other.hidden)
+  /** Un altro testo arrivato mentre questo aspettava ancora: restano tutti e due, e se insieme sono troppo lunghi si accorciano. */
+  operator fun plus(other: SharedText): SharedText {
+    val room = MAX_CHARS - CUT_GAP.length
+    val whole = text.length + other.text.length <= room
+    // A chi è corto resta il suo posto; se sono lunghi tutti e due, metà per uno.
+    val first = if (whole) this else shorten(text, maxOf(room - other.text.length, room / 2))
+    val second = if (whole) other else shorten(other.text, room - first.text.length)
+    val shortened = cut || other.cut || first.cut || second.cut
+    return SharedText(first.text + (if (endCut || first.endCut) CUT_GAP else "\n\n") + second.text,
+      cut = shortened, hidden = hidden || other.hidden, ended = shortened && !other.endCut && !second.endCut)
+  }
 
   companion object {
     /** Circa otto pagine: di più non entra nella domanda di molti servizi gratuiti. */
@@ -64,6 +75,7 @@ internal data class SharedText(val text: String, val cut: Boolean = false, val h
 
     private val LineBreak = Regex("\\R")
     private const val CUT_MARK = "[…]"
+    private const val CUT_GAP = "\n\n$CUT_MARK\n\n"
 
     /** Il testo come si legge, senza spazi attorno e non più lungo di [MAX_CHARS]; null se non c'è niente da leggere. */
     fun of(raw: String): SharedText? {
@@ -84,14 +96,14 @@ internal data class SharedText(val text: String, val cut: Boolean = false, val h
       return SharedText(whole, cut = whole != text)
     }
 
-    private fun shorten(text: String): SharedText {
-      if (text.length <= MAX_CHARS) return SharedText(text)
+    private fun shorten(text: String, max: Int = MAX_CHARS): SharedText {
+      if (text.length <= max) return SharedText(text)
       // Non a metà di una parola, se uno spazio è vicino; e mai a metà di un'emoji.
-      val space = text.lastIndexOfAny(charArrayOf(' ', '\n', '\t'), MAX_CHARS)
+      val space = text.lastIndexOfAny(charArrayOf(' ', '\n', '\t'), max)
       val end = when {
-        space >= MAX_CHARS - 200 -> space
-        text[MAX_CHARS - 1].isHighSurrogate() -> MAX_CHARS - 1
-        else -> MAX_CHARS
+        space >= max - 200 -> space
+        text[max - 1].isHighSurrogate() -> max - 1
+        else -> max
       }
       return SharedText(text.substring(0, end).trimEnd(), cut = true)
     }
