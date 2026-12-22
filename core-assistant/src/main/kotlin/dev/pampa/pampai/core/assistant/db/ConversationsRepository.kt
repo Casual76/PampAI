@@ -1125,6 +1125,7 @@ class ConversationsRepository internal constructor(
         MessageRole.USER.name -> pendingQuestion = message
         MessageRole.ASSISTANT.name -> {
           val question = pendingQuestion
+          val own = runsByMessage[message.id].orEmpty()
           if (question != null && message.status == MessageStatus.DONE.name && message.text.isNotBlank() && message.id !in privateMessages) {
             // F12.pampai.6b3 (tappa 8, § 3.4, P-46): chip d'azione e suggerimenti di seguito separati anche nello scambio R38.
             val (actionOnly, followUps) = splitChips(message.chipsJson)
@@ -1133,10 +1134,10 @@ class ConversationsRepository internal constructor(
                 question.text, message.text, actionOnly, providerByMessage[message.id] ?: fallbackProvider, message.createdAtMillis,
                 followUps = followUps,
               ),
-              question.id, message.id,
+              question.id, message.id, own,
             )
           } else if (question != null) {
-            interruptedExchange(question, message, runsByMessage[message.id].orEmpty(), writes[question.id.toString()].orEmpty(), providerByMessage[message.id] ?: fallbackProvider)
+            interruptedExchange(question, message, own, writes[question.id.toString()].orEmpty(), providerByMessage[message.id] ?: fallbackProvider)
               ?.let { found += it }
           }
           pendingQuestion = null
@@ -1171,7 +1172,7 @@ class ConversationsRepository internal constructor(
     val others = if (mark != null) mark.othersSource else UNKNOWN_SOURCE
     return PathExchange(
       Exchange(question.text, InterruptedTurns.answer(answer.text, answer.status, actions), emptyList(), provider, answer.createdAtMillis),
-      question.id, answer.id,
+      question.id, answer.id, runs,
       lockedAnswer = InterruptedTurns.lockedAnswer(answer.text, answer.status, actions.isNotEmpty()),
       othersSource = others,
       readSource = if (mark != null) mark.readSource ?: mark.othersSource else UNKNOWN_SOURCE,
@@ -1184,22 +1185,21 @@ class ConversationsRepository internal constructor(
    * sostituisce, se la sua risposta era interrotta. Vuoto se non si era interrotto niente.
    */
   suspend fun interruptedBefore(turn: Turn, replacing: Long? = null, goesOn: (String) -> Boolean): Set<String> {
-    val all = messageDao.listByConversation(turn.conversationId)
-    val byId = all.associateBy { it.id }
     val lineages = LinkedHashSet<String>()
     var interrupted = false
-    if (replacing != null && all.any { it.parentId == replacing && it.status in InterruptedTurns.STATUSES }) {
+    if (replacing != null && messageDao.listByConversation(turn.conversationId).any { it.parentId == replacing && it.status in InterruptedTurns.STATUSES }) {
       interrupted = true
       lineages += replacing.toString()
     }
-    var answer = turn.historyLeafId?.let { byId[it] }
+    // Riga per riga: di solito la prima risposta e' conclusa, e ci si ferma li'.
+    var answer = turn.historyLeafId?.let { messageDao.get(it) }
     while (answer != null && answer.role == MessageRole.ASSISTANT.name) {
-      val question = answer.parentId?.let { byId[it] } ?: break
+      val question = answer.parentId?.let { messageDao.get(it) } ?: break
       val cut = answer.status in InterruptedTurns.STATUSES
       if (!cut && !goesOn(question.text)) break
       interrupted = interrupted || cut
       lineages += question.id.toString()
-      answer = question.parentId?.let { byId[it] }
+      answer = question.parentId?.let { messageDao.get(it) }
     }
     return if (interrupted) lineages else emptySet()
   }
@@ -1223,10 +1223,7 @@ class ConversationsRepository internal constructor(
    */
   suspend fun earlierReadings(conversationId: Long, questionId: Long?): EarlierReadings {
     val path = pathExchanges(conversationId, questionId)
-    if (path.isEmpty()) return EarlierReadings()
-    val answers = path.mapTo(HashSet()) { it.answerId }
-    val runs = runDao.listByConversation(conversationId)
-      .filter { it.messageId in answers && it.outcome != dev.pampa.pampai.core.assistant.runtime.LOCAL_OUTCOME }.map { it.toModel() }
+    val runs = path.flatMap { it.runs }.filter { it.outcome != dev.pampa.pampai.core.assistant.runtime.LOCAL_OUTCOME }.map { it.toModel() }
     return EarlierReadings(
       tools = runs.flatMap { it.tools },
       addresses = runs.flatMap { run -> run.sources.web.map { it.url } },
@@ -1844,6 +1841,8 @@ private class PathExchange(
   val exchange: Exchange,
   val questionId: Long,
   val answerId: Long,
+  /** I passaggi salvati della risposta. */
+  val runs: List<RunEntity>,
   /** Solo per uno scambio interrotto: la risposta da telefono bloccato, senza dire quali azioni. */
   val lockedAnswer: String? = null,
   /** Solo per uno scambio interrotto: [InterruptedTurn.othersSource] e [InterruptedTurn.readSource]. */
