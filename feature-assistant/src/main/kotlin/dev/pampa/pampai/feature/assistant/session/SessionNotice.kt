@@ -12,11 +12,9 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Key
@@ -108,15 +106,16 @@ internal fun SessionNotice(
           },
         )
         if (keys) FluidPillAction(Icons.Rounded.Key, OPEN_KEYS_LABEL, onClick = onOpenKeys)
-      }
-      if (message.contains(AssistSettingsHint)) {
-        Spacer(Modifier.width(8.dp))
-        FluidButton(
-          text = "Impostazioni assistente",
-          onClick = onOpenAssistSettings,
-          style = FluidButtonStyle.Tinted,
-          size = FluidButtonSize.Small,
-        )
+        // Sotto, non accanto: su un telefono stretto il tasto lasciava al testo una lettera per riga, o niente.
+        if (message.contains(AssistSettingsHint)) {
+          FluidButton(
+            text = "Impostazioni assistente",
+            onClick = onOpenAssistSettings,
+            style = FluidButtonStyle.Tinted,
+            size = FluidButtonSize.Small,
+            modifier = Modifier.padding(bottom = 8.dp),
+          )
+        }
       }
     }
   }
