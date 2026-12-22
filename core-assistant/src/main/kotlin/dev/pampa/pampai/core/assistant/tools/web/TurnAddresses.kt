@@ -11,20 +11,53 @@ import dev.pampa.pampai.core.assistant.tools.Surface
 import java.util.Locale
 
 /**
- * Gli indirizzi già comparsi per intero in questa risposta: nella domanda, nei risultati di ricerca, nelle pagine lette, o
- * confermati con un tocco. [find] torna l'indirizzo com'era scritto lì: si apre sempre quello.
+ * Gli indirizzi già comparsi per intero: nella domanda, nei risultati di ricerca, nelle pagine lette, o confermati con un
+ * tocco; anche quelli dei messaggi di prima ancora in vista. [find] torna l'indirizzo com'era scritto lì: si apre sempre
+ * quello.
+ *
+ * La memoria ha un limite, a parte per i collegamenti delle pagine ([addLinks]): una pagina enorme non toglie il posto alla
+ * domanda e ai risultati. Quello che non ci sta spegne [complete]: allora non si dice che un indirizzo non c'era.
  */
 class TurnAddresses(question: String = "") {
-  private val known = LinkedHashMap<String, String>()
+  private val known = HashMap<String, String>()
+  private var room = MAX_ROOM
+  private var linkRoom = MAX_ROOM
+
+  /** Falso se una parte di quello che Aria ha letto non si è potuta controllare. */
+  @Volatile var complete: Boolean = true
+    private set
 
   init {
     addText(question)
   }
 
   @Synchronized fun add(address: String?) {
-    val text = address?.trim() ?: return
-    val key = keyOf(text) ?: return
-    if (known.size < MAX_ADDRESSES && key !in known) known[key] = text
+    room -= keep(address, room)
+  }
+
+  /** I collegamenti di una pagina letta; [all] falso se non sono tutti. */
+  @Synchronized fun addLinks(links: List<String>, all: Boolean = true) {
+    if (!all) complete = false
+    links.forEach { linkRoom -= keep(it, linkRoom) }
+  }
+
+  /** Un indirizzo confermato con un tocco: resta sempre. */
+  @Synchronized internal fun confirm(address: String) {
+    keyOf(address)?.let { known[it] = address }
+  }
+
+  /** Tiene [address] se costa meno di [left]; torna quanto è costato. */
+  private fun keep(address: String?, left: Int): Int {
+    val text = address?.trim() ?: return 0
+    val key = keyOf(text) ?: return 0
+    if (key in known) return 0
+    val cost = ENTRY_COST + text.length + key.length
+    if (cost > left) {
+      complete = false
+      return 0
+    }
+    known[key] = text
+    return cost
   }
 
   /** Gli indirizzi scritti dentro [text], anche senza `https://`. */
@@ -61,12 +94,17 @@ class TurnAddresses(question: String = "") {
     }
   }
 
-  private companion object {
-    const val MAX_ADDRESSES = 5_000
-    const val PUNCTUATION = ".,;:!?)]}»”’*_~|"
-    val PLAIN_SCHEMES = setOf("geo", "mailto", "tel")
-    val SCHEME = Regex("^(?:https?://|(?:mailto|tel|geo):)", RegexOption.IGNORE_CASE)
-    val ADDRESS = Regex(
+  internal companion object {
+    /** Quanto spazio, in byte circa, per ognuno dei due elenchi: oltre centomila collegamenti di lunghezza comune. */
+    private const val MAX_ROOM = 24_000_000
+    private const val ENTRY_COST = 100
+
+    /** Quanti caratteri di collegamenti si leggono da una pagina sola. */
+    const val MAX_LINK_CHARS = 12_000_000
+    private const val PUNCTUATION = ".,;:!?)]}»”’*_~|"
+    private val PLAIN_SCHEMES = setOf("geo", "mailto", "tel")
+    private val SCHEME = Regex("^(?:https?://|(?:mailto|tel|geo):)", RegexOption.IGNORE_CASE)
+    private val ADDRESS = Regex(
       "(?<![\\w@./-])(?:" +
         "https?://[^\\s<>\"'`]{1,2000}|" +
         "(?:mailto|tel|geo):[^\\s<>\"'`]{1,2000}|" +
@@ -108,10 +146,12 @@ internal suspend fun checkAddress(ctx: PampaiToolContext, tool: String, url: Str
   val web = shown.startsWith("http:", ignoreCase = true) || shown.startsWith("https:", ignoreCase = true)
   val host = if (web) SafeSourceUri.web(shown)?.host else null
   if (shown.length > MAX_SHOWN || HIDDEN_CHARS.containsMatchIn(shown) || (web && host == null)) return AddressCheck.Stop(refused(UNCLEAR_ADDRESS))
-  if (ctx.locked || ctx.surface == Surface.ASSIST) return AddressCheck.Stop(refused(NO_TAP_HERE))
+  val checked = ctx.addresses.complete
+  if (ctx.locked || ctx.surface == Surface.ASSIST) return AddressCheck.Stop(refused(if (checked) NO_TAP_HERE else NO_TAP_UNCHECKED))
   val title = if (host != null) "$verb questa pagina di $host?" else "$verb questo indirizzo?"
-  ctx.confirmTouch(tool, title, "$shown\n$WHY_ASK")?.let { return AddressCheck.Stop(it) }
-  ctx.addresses.add(shown)
+  val why = if (checked) WHY_ASK else WHY_ASK_UNCHECKED
+  ctx.confirmTouch(tool, title, "$shown\n$why")?.let { return AddressCheck.Stop(it) }
+  ctx.addresses.confirm(shown)
   return AddressCheck.Open(shown)
 }
 
@@ -127,8 +167,13 @@ private val HIDDEN_CHARS = Regex("[\\s\\p{Cc}\\p{Cf}]")
 /** Oltre, nel foglio di conferma un indirizzo non si controlla più a occhio. */
 private const val MAX_SHOWN = 500
 private const val WHY_ASK = "Questo indirizzo non era nella tua domanda né nelle pagine che ho letto: controlla che sia quello giusto."
+internal const val WHY_ASK_UNCHECKED =
+  "Le pagine che ho letto sono molto grandi e non ho potuto controllarle tutte: non so se questo indirizzo c'era. Controlla che sia quello giusto."
 internal const val UNCLEAR_ADDRESS =
   "l'indirizzo è troppo lungo o scritto in modo poco chiaro, quindi non lo uso. Dillo all'utente: se gli serve, può scriverlo nella domanda."
 internal const val NO_TAP_HERE =
   "l'indirizzo non era nella domanda né nelle pagine lette, e da qui l'utente non può confermarlo con un tocco. " +
+    "Diglielo: può riprovare dalla chat di PampAI, col telefono sbloccato."
+internal const val NO_TAP_UNCHECKED =
+  "le pagine lette sono troppo grandi per sapere se l'indirizzo c'era, e da qui l'utente non può confermarlo con un tocco. " +
     "Diglielo: può riprovare dalla chat di PampAI, col telefono sbloccato."

@@ -213,6 +213,55 @@ class AddressCheckTest {
     }
   }
 
+  // ── Pagine grandi (revisione del 22/12) ───────────────────────────────────────────────────────────────────────────
+
+  @Test fun addressFromAHugePageIsFree() = runBlocking {
+    val ctx = w.ctx(question = "Leggi il catalogo e l'ultima scheda")
+    page("https://catalogo.invalid/", "Catalogo. " + (1..100_000).joinToString("") { """<a href="/p/$it">x</a>""" })
+    page("https://catalogo.invalid/p/100000")
+    page("https://catalogo.invalid/altra")
+    assertFalse(read.go(ctx, "https://catalogo.invalid/").isError)
+    assertFalse(read.go(ctx, "https://catalogo.invalid/p/100000").isError)
+    assertTrue("indirizzo presente nel catalogo", w.asked.isEmpty())
+    // Tutto controllato: di uno che manca si dice che non c'era.
+    assertFalse(read.go(ctx, "https://catalogo.invalid/altra").isError)
+    assertTrue(w.asked.single().second!!.contains("non era nella tua domanda"))
+    assertTrue(ctx.addresses.complete)
+  }
+
+  /** Oltre il limite non si sa se l'indirizzo c'era: si chiede dicendo questo, e una volta sola. */
+  @Test fun beyondTheLimitItSaysSo() = runBlocking {
+    val ctx = w.ctx(question = "Leggi il catalogo e poi https://domanda.invalid/a")
+    val deep = "https://uno.invalid/" + "cartella/".repeat(200)
+    listOf("https://domanda.invalid/a", "https://trovata.invalid/b").forEach(::page)
+    ctx.addresses.addLinks((1..9_000).map { "$deep$it" })
+    ctx.trace(w.read("leggi_pagina"))
+    assertFalse(ctx.addresses.complete)
+    // La domanda e i risultati di una ricerca fatta dopo hanno il loro posto.
+    val search = TracedTool(CercaWebTool { results("https://trovata.invalid/b") })
+    assertFalse(search.run(args("domanda" to "la scheda di prova"), ctx).isError)
+    listOf("https://domanda.invalid/a", "https://trovata.invalid/b").forEach { assertFalse(read.go(ctx, it).isError) }
+    assertTrue(w.asked.isEmpty())
+    // Pieno anche il loro: un indirizzo confermato resta comunque.
+    (1..9_000).forEach { ctx.addresses.add("https://due.invalid/" + "cartella/".repeat(200) + it) }
+    page("https://nuovo.invalid/a")
+    repeat(3) { assertFalse(read.go(ctx, "https://nuovo.invalid/a").isError) }
+    val detail = w.asked.single().second!!
+    assertTrue(detail, detail.contains("https://nuovo.invalid/a") && detail.contains(WHY_ASK_UNCHECKED) && !detail.contains("non era nella tua domanda"))
+    // Dove il tocco non c'e', il motivo e' lo stesso.
+    val locked = w.ctx(locked = true).also { it.trace(w.read("leggi_pagina")); it.addresses.addLinks(emptyList(), all = false) }
+    assertTrue(read.go(locked, "https://nuovo.invalid/b").text.contains(NO_TAP_UNCHECKED))
+  }
+
+  /** Una pagina scaricata solo in parte: i collegamenti del resto non si sono visti. */
+  @Test fun cutPageIsNotFullyChecked() = runBlocking {
+    val cut = TracedTool(LeggiPaginaTool { url -> Jsoup.parse("<p>Testo</p><a href='/a'>a</a>", url).also { it.attr(SafeFetch.CUT, "") } })
+    val ctx = no.ctx(question = "Leggi il sito di prova")
+    assertFalse(cut.go(ctx, "https://lungo.invalid/").isError)
+    assertTrue(read.go(ctx, "https://lungo.invalid/zzz").notConfirmed())
+    assertTrue(no.asked.single().second!!.contains(WHY_ASK_UNCHECKED))
+  }
+
   @Test fun addressInTheQuestionIsFree() = runBlocking {
     page("https://esempio.invalid/Orari")
     val ctx = w.afterNotices("Leggi le notifiche e poi https://esempio.invalid/Orari.")
