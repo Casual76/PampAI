@@ -1,8 +1,16 @@
 package dev.pampa.pampai.feature.assistant.session
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.testTag
+import dev.pampa.pampai.core.assistant.chat.AriaFailure
+import dev.pampa.pampai.core.assistant.chat.AriaFailureCase
 import dev.pampa.pampai.feature.assistant.chat.AnswerEvidence
 import dev.pampa.pampai.feature.assistant.chat.ChatSteps
+import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
 import dev.antigravity.fluidengine.aiui.chat.FluidAssistantReasoning
 import dev.pampa.pampai.core.assistant.sources.AnswerSourceSet
 import androidx.compose.animation.AnimatedContent
@@ -46,19 +54,25 @@ import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.ai.orchestrator.AnswerChip
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.PendingConfirmation
+import dev.antigravity.fluidengine.aiui.chat.FluidPillAction
 import dev.antigravity.fluidengine.aiui.overlay.FluidConfirmationRow
 import dev.pampa.pampai.feature.assistant.chat.AriaAssistantStrings
 import dev.antigravity.fluidengine.ui.fluid.FluidChip
 import dev.antigravity.fluidengine.ui.fluid.FluidMotion
 import dev.antigravity.fluidengine.ui.fluid.GlassBackdropState
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
+import dev.antigravity.fluidengine.ui.theme.FluidTone
+import dev.antigravity.fluidengine.ui.theme.fluidToneColor
 import dev.pampa.pampai.core.assistant.db.Message
 import dev.pampa.pampai.core.assistant.db.MessageRole
 import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.core.assistant.db.Run
 import dev.pampa.pampai.feature.assistant.chat.AssistantTexts
+import dev.pampa.pampai.feature.assistant.chat.OPEN_KEYS_LABEL
 import dev.pampa.pampai.feature.assistant.chat.PersonalityNoticeCard
+import dev.pampa.pampai.feature.assistant.chat.RETRY_LABEL
 import dev.pampa.pampai.feature.assistant.chat.SettingNoticeCards
+import dev.pampa.pampai.feature.assistant.chat.ariaFailureOf
 import dev.pampa.pampai.feature.assistant.chat.visibleSettingNotices
 import dev.pampa.pampai.feature.assistant.chat.ResponseBody
 import dev.pampa.pampai.feature.assistant.chat.ResponseMemo
@@ -180,6 +194,7 @@ internal fun SessionCard(
   appPackage: (String) -> String? = { null },
   /** F12.pampai.7a · Telefono bloccato: sotto la risposta niente cartolina ne' app, solo le pagine web. */
   locked: Boolean = false,
+  remedies: SessionRemedies = SessionRemedies(),
 ) {
   val keys = remember { ExchangeKeys() }
   val keyed = Exchange(keys.of(exchange), exchange.question, exchange.assistant, exchange.run)
@@ -190,7 +205,7 @@ internal fun SessionCard(
     // The parent reserves the header and composer first; only the answer scrolls.
     Box(Modifier.weight(1f, fill = false)) {
       key(keyed.key) {
-        ExchangeBody(keyed, live, pending, onResolve, onChip, onUndoPersonality, onOpenPersonality, settingActions, appPackage, locked)
+        ExchangeBody(keyed, live, pending, onResolve, onChip, onUndoPersonality, onOpenPersonality, settingActions, appPackage, locked, remedies)
       }
     }
   }
@@ -207,7 +222,7 @@ private sealed interface Header {
   /** Quale posto occupa: il crossfade scatta fra posti diversi, non a ogni nuovo testo di stato. */
   val slot: Int
 
-  data class Status(val text: String, val error: Boolean) : Header {
+  data class Status(val text: String, val error: Boolean, val stopped: Boolean = false) : Header {
     override val slot = 0
   }
 
@@ -249,6 +264,7 @@ private fun ExchangeBody(
   settingActions: SessionSettingActions,
   appPackage: (String) -> String?,
   locked: Boolean,
+  remedies: SessionRemedies,
 ) {
   val scheme = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
@@ -274,7 +290,7 @@ private fun ExchangeBody(
     holdOver = true
   }
   val header = when {
-    status != null -> Header.Status(status, error = live is AssistantState.Failed)
+    status != null -> Header.Status(status, error = live is AssistantState.Failed, stopped = live is AssistantState.Cancelled)
     exchange.run != null -> Header.Steps(exchange.run)
     awaitingRun && !holdOver -> statusMemo.last?.let { Header.Status(it, error = false) } ?: Header.None
     else -> Header.None
@@ -291,17 +307,20 @@ private fun ExchangeBody(
   ) {
     ExchangeHeader(header, appPackage)
     if (pending != null && live is AssistantState.AwaitingConfirmation) FluidConfirmationRow(pending, onConfirm = { onResolve(pending.id, it) }, strings = AriaAssistantStrings, modifier = Modifier.padding(top = 8.dp))
-    when {
-      // `live = false`: la crescita la anima gia' la colonna qui sopra; una seconda molla dentro la
-      // prima farebbe inseguire alla card un'altezza che si muove, e la card resterebbe indietro.
-      text.isNotBlank() -> ResponseBody(text, streaming = live is AssistantState.Answering, live = false, memo = memo)
-      answer?.status == MessageStatus.FAILED -> Text(
+    // `live = false`: la crescita la anima gia' la colonna qui sopra; una seconda molla dentro la
+    // prima farebbe inseguire alla card un'altezza che si muove, e la card resterebbe indietro.
+    if (text.isNotBlank()) ResponseBody(text, streaming = live is AssistantState.Answering, live = false, memo = memo)
+    // Come e' finita: se la riga sopra lo dice gia' non si ripete.
+    if (live !is AssistantState.Failed && live !is AssistantState.Cancelled) when (answer?.status) {
+      MessageStatus.FAILED -> Text(
         text = answer.failureKind?.let { AssistantTexts.failure(it, provider = exchange.run?.provider, limited = AssistantTexts.limited(exchange.run?.switches.orEmpty())) } ?: "Qualcosa è andato storto.",
         style = typography.bodyMedium,
-        color = scheme.error,
+        color = popupErrorInk(),
       )
-      answer?.status == MessageStatus.CANCELLED -> Text("Fermata.", style = typography.bodyMedium, color = scheme.onSurfaceVariant)
+      MessageStatus.CANCELLED -> Text(AriaAssistantStrings.stopped, style = typography.bodyMedium, color = scheme.onSurface.copy(alpha = STOPPED_INK))
+      else -> Unit
     }
+    SessionFailureActions(exchange, live, remedies)
     // I chip arrivano con il messaggio finale: sfumano dentro invece di comparire di colpo. "Zitta"
     // non sta qui: e' il tasto tondo della barra, uno solo.
     // F12.pampai.7a · Come in chat, in forma compatta: la cartolina (piu' bassa) → le ricevute → le fonti.
@@ -374,7 +393,11 @@ private fun ExchangeHeader(header: Header, appPackage: (String) -> String?) {
       is Header.Status -> Text(
         text = shown.text,
         style = typography.bodyMedium,
-        color = if (shown.error) scheme.error else scheme.primary,
+        color = when {
+          shown.error -> popupErrorInk()
+          shown.stopped -> scheme.onSurface.copy(alpha = STOPPED_INK)
+          else -> scheme.primary
+        },
         fontWeight = FontWeight.Medium,
         modifier = Modifier.padding(bottom = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
       )
@@ -439,6 +462,46 @@ private const val FollowSlackPx = 24
 
 /** Quanto la riga di stato aspetta la traccia dopo `Done`, prima di chiudersi da sola. */
 private const val RunHoldMillis = 400L
+
+/** I rimedi sotto un errore del pop-up, gli stessi della chat: la domanda di nuovo, e la pagina delle chiavi. */
+@androidx.compose.runtime.Immutable
+internal class SessionRemedies(val onRetry: () -> Unit = {}, val onOpenKeys: () -> Unit = {})
+
+/**
+ * I tasti sotto una risposta fallita. «Apri le chiavi» quando il rimedio e' una chiave ([AriaFailure.offersKeys]); «Riprova»
+ * negli altri casi: senza una chiave buona la stessa domanda fallirebbe ancora.
+ */
+@Composable
+private fun SessionFailureActions(exchange: Exchange, live: AssistantState?, remedies: SessionRemedies) {
+  if (live?.isBusy == true) return
+  val failure = ariaFailureOf(exchange.assistant, exchange.run, live, exchange.run?.provider) ?: return
+  val retry = retriesFromPopup(failure, exchange, live)
+  if (!retry && !failure.offersKeys) return
+  FlowRow(
+    modifier = Modifier.fillMaxWidth().padding(top = 4.dp).testTag(SESSION_REMEDIES_TAG),
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    verticalArrangement = Arrangement.spacedBy(4.dp),
+  ) {
+    if (retry) FluidPillAction(Icons.Rounded.Refresh, RETRY_LABEL, onClick = remedies.onRetry)
+    if (failure.offersKeys) FluidPillAction(Icons.Rounded.Key, OPEN_KEYS_LABEL, onClick = remedies.onOpenKeys)
+  }
+}
+
+/** Un ascolto fallito non ha una domanda da ripetere: si riprova dal microfono. */
+internal fun retriesFromPopup(failure: AriaFailure, exchange: Exchange, live: AssistantState?): Boolean = when {
+  failure.kind == FailureKind.NO_KEYS || failure.case == AriaFailureCase.KEY_REFUSED -> false
+  live is AssistantState.Failed -> live.question != null
+  else -> exchange.assistant?.status == MessageStatus.FAILED
+}
+
+internal const val SESSION_REMEDIES_TAG = "session-remedies"
+
+/** Il rosso degli errori dell'engine, un filo piu' marcato: sul fondo lilla del pop-up chiaro da solo resta appena sotto 4,5:1. */
+@Composable
+private fun popupErrorInk(): Color = lerp(fluidToneColor(FluidTone.Danger).onContainer, MaterialTheme.colorScheme.onSurface, 0.1f)
+
+/** L'inchiostro di «Fermata»: il grigio e l'accento del tema, sul fondo lilla del pop-up chiaro, scendono sotto 4,5:1. */
+private const val STOPPED_INK = 0.85f
 
 /** F12.pampai.20b · I tasti delle card dei cambi di impostazione nel pop-up: (messaggio, card) per Annulla e Chiudi. */
 @androidx.compose.runtime.Immutable

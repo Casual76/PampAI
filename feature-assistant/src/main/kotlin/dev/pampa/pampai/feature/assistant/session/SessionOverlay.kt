@@ -217,6 +217,7 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
   val connected by controller.connectedApps.collectAsStateWithLifecycle()
   val draft by controller.draft.collectAsStateWithLifecycle()
   // Stati di snapshot, non flussi: al primo fotogramma sono gia' quelli dell'apparizione corrente.
+  val openKeys: () -> Unit = { actions.chip(AnswerChip(AriaChips.SETTINGS, "chiavi")) }
   val shownStamp = controller.shownStamp
   val freshStamp = controller.freshStamp
   val reducedMotion = LocalFluidMotionPolicy.current.reducedMotion
@@ -435,7 +436,7 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
           reducedMotion = reducedMotion,
         ) {
           Column(Modifier.fillMaxWidth()) {
-            SessionHeader(controller, actions, backdrop, state, conversationId, announce = !cardShowsStatus)
+            SessionHeader(controller, actions, openKeys, backdrop, state, conversationId, announce = !cardShowsStatus)
             if (exchange != null) {
               Box(Modifier.weight(1f, fill = false)) {
                 SessionCard(exchange, live, pending, orb = false, maxHeight = availableHeight,
@@ -452,10 +453,11 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
                   },
                   // F12.pampai.7a · L'icona vera nei passi, solo dalle app del ponte verificate; da bloccato niente app/luogo.
                   appPackage = remember(connected) { { label: String -> connected.firstOrNull { it.label == label }?.packageName } },
-                  locked = locked)
+                  locked = locked,
+                  remedies = SessionRemedies(onRetry = controller::retry, onOpenKeys = openKeys))
               }
             }
-            SessionNotice(notice, live, controller::dismissNotice, actions.openAssistSettings, Modifier.padding(horizontal = 12.dp))
+            SessionNotice(notice, live, controller::dismissNotice, actions.openAssistSettings, Modifier.padding(horizontal = 12.dp), openKeys)
             when {
               // P4 · Le parole dal vivo nel pop-up, sopra il campo: tastiera coprente, incognito, vecchia o chiusa.
               plan.words == WordsPlace.AboveField -> FluidLiveDictationText(
@@ -524,6 +526,7 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
 private fun SessionHeader(
   controller: SessionController,
   actions: SessionActions,
+  onOpenKeys: () -> Unit,
   backdrop: GlassBackdropState,
   state: AssistantState,
   conversationId: Long?,
@@ -535,7 +538,7 @@ private fun SessionHeader(
     Text("Aria", style = MaterialTheme.typography.titleSmall, maxLines = 1)
     Spacer(Modifier.width(8.dp))
     // Il modello prende lo spazio che resta: «Apri» e «Chiudi» tengono i loro 48 dp anche col testo al 200 %.
-    Box(Modifier.weight(1f)) { SessionModelControl(controller, conversationId) }
+    Box(Modifier.weight(1f)) { SessionModelControl(controller, conversationId, onOpenKeys) }
     // N-3: un solo nodo semantico «Continua nell'app» senza leggere due volte «Apri».
     Box(
       contentAlignment = Alignment.Center,
@@ -610,8 +613,8 @@ private const val ScrimAlpha = 0.45f
  * Prima l'overlay non passava ne' i cataloghi ne' le impostazioni, e il catalogo completo mostrava i modelli a pagamento.
  */
 @Composable
-internal fun SessionModelControl(controller: SessionController, conversationId: Long?) {
+internal fun SessionModelControl(controller: SessionController, conversationId: Long?, onOpenKeys: (() -> Unit)? = null) {
   val settings = controller.aiSettings.collectAsStateWithLifecycle().value
   val catalogues = controller.modelSelection.catalogues.collectAsStateWithLifecycle().value
-  dev.pampa.pampai.feature.assistant.chat.ExactModelControl(controller.modelSelection, conversationId, catalogues, settings = settings, activeAttempt = controller.activeAttempt)
+  dev.pampa.pampai.feature.assistant.chat.ExactModelControl(controller.modelSelection, conversationId, catalogues, onOpenKeys = onOpenKeys, settings = settings, activeAttempt = controller.activeAttempt)
 }

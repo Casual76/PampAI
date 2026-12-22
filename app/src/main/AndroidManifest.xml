@@ -98,6 +98,16 @@
       </intent-filter>
     </activity>
 
+    <!-- Dal pop-up sul telefono bloccato alle impostazioni di PampAI: chiede lo sblocco, poi apre MainActivity. Sopra lo
+         schermo bloccato perche' solo un'Activity che si vede puo' chiederlo; trasparente, non mostra niente. -->
+    <activity
+        android:name=".assist.SbloccaPrimaActivity"
+        android:exported="false"
+        android:excludeFromRecents="true"
+        android:taskAffinity=""
+        android:showWhenLocked="true"
+        android:theme="@style/Theme.PampAI.Transparent" />
+
     <!-- L'assistente di sistema: il servizio, la sessione e il riconoscitore passante. -->
     <service
         android:name=".assist.PampaiInteractionService"
