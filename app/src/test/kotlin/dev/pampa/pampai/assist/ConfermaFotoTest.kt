@@ -56,12 +56,19 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Delay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -200,6 +207,18 @@ class ConfermaFotoTest {
     override fun hasExtra(name: String?): Boolean = boom()
   }
 
+  /** Il lavoro gira sui fili veri; le attese, scadenze comprese, passano solo quando la prova manda avanti [tempo]. */
+  @OptIn(ExperimentalCoroutinesApi::class, InternalCoroutinesApi::class)
+  private class OrologioComandato(val tempo: TestCoroutineScheduler = TestCoroutineScheduler()) :
+    CoroutineDispatcher(), Delay by (StandardTestDispatcher(tempo) as Delay) {
+    override fun dispatch(context: CoroutineContext, block: Runnable) = Dispatchers.Default.dispatch(context, block)
+
+    fun avanza(millis: Long) {
+      tempo.advanceTimeBy(millis)
+      tempo.runCurrent()
+    }
+  }
+
   private inner class BancoFoto(
     percorsoDiretto: Boolean = true,
     attesaRipiegoMillis: Long = 400L,
@@ -208,11 +227,12 @@ class ConfermaFotoTest {
     var limiti: AiAssistImageEditLimits = AiAssistImageEditLimits(),
     var bloccoPrimaDiChiedi: CompletableDeferred<Unit>? = null,
     val bloccoApp: String? = null,
+    fili: CoroutineDispatcher = Dispatchers.Default,
     apriInterna: ((android.content.Context, Intent) -> Boolean)? = null,
   ) {
     val internaAvviate = CopyOnWriteArrayList<Intent>()
     val editCalls = AtomicInteger()
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default).also { scopes += it }
+    val scope = CoroutineScope(SupervisorJob() + fili).also { scopes += it }
     val avvisiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also { scopes += it }
     val root = File(app.cacheDir, "banco-foto-${UUID.randomUUID()}").also { it.mkdirs(); tempDirs += it }
     val pngBytes: ByteArray = AiAssistBitmapImageCodec.encode(AiAssistRaster(16, 16, IntArray(256) { 0xFF336699.toInt() }), "image/png")
@@ -858,8 +878,9 @@ class ConfermaFotoTest {
     banco.attendi("A completata") { banco.stato(opA)["done"] != null }
     assertTrue(ctrlARiaperta.get().isFinishing)
 
-    // 5) Scadenza reale da confirmMillis + Rilievo 4 (finestraVisibile su gettone gia' chiuso non blocca finestraAttiva).
-    val bancoScad = BancoFoto(limiti = AiAssistImageEditLimits(confirmMillis = 150L), attesaRipiegoMillis = 400L)
+    // 5) Scadenza da confirmMillis + Rilievo 4 (finestraVisibile su gettone gia' chiuso non blocca finestraAttiva).
+    val orologio = OrologioComandato()
+    val bancoScad = BancoFoto(limiti = AiAssistImageEditLimits(confirmMillis = 150L), attesaRipiegoMillis = 400L, fili = orologio)
     val (opScad, _) = bancoScad.avviaModifica(GALLERY)
     bancoScad.attendi("domanda a scadenza breve") {
       bancoScad.stato(opScad)["confirmUri"] != null && bancoScad.conferme.inAttesaPerLavoro(GALLERY, opScad) != null
@@ -869,10 +890,14 @@ class ConfermaFotoTest {
     val ctrlScad = openExternal(Intent(Intent.ACTION_VIEW, Uri.parse(uriScad)).setPackage(app.packageName), GALLERY)
     val dlgScad = waitForLatestDialog()
     assertTrue(dlgScad.isShowing)
-    // Attende la scadenza REALE di confirmMillis: la finestra si chiude da sola e l'esito e' Timeout.
+    // Un attimo prima della scadenza la finestra resta; alla scadenza si chiude da sola e l'esito e' Timeout.
+    orologio.avanza(149L)
+    idle()
+    assertTrue("aperta fino alla scadenza", dlgScad.isShowing && !ctrlScad.get().isFinishing)
+    orologio.avanza(1L)
     waitForFinishing(ctrlScad.get())
     assertFalse(dlgScad.isShowing)
-    bancoScad.attendi("timeout reale") {
+    bancoScad.attendi("tempo scaduto") {
       (bancoScad.stato(opScad)["failure"] as? JsonObject)?.get("error") == JsonPrimitive(AiAssistError.Timeout)
     }
     // Rilievo 4: una chiamata finestraVisibile tardiva sul gettone gia' scaduto ritorna false e NON blocca la prossima finestra.

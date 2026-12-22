@@ -26,6 +26,7 @@ import dev.antigravity.fluidengine.ai.orchestrator.ConfirmationOutcome
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.antigravity.fluidengine.foundation.ThemeMode
 import dev.pampa.pampai.core.assistant.assist.AssistPendingConfirmation
+import dev.pampa.pampai.core.assistant.assist.texts.TestoDiAltri
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred

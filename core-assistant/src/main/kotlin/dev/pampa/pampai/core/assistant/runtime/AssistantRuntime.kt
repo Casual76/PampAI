@@ -107,7 +107,16 @@ data class AssistantRequest(
    * sistema) e il gruppo del web (`cerca_web`, `leggi_pagina`) gia' montato nel primo giro.
    */
   val forceWebSearch: Boolean = false,
-)
+  /**
+   * Quello che ha scritto o detto la persona. [question] è tutto il messaggio, col testo di un'altra app citato sotto. Chi
+   * decide «l'ha chiesto la persona» legge solo queste parole. Se non si sa distinguere, sono vuote: vale tutto come testo di
+   * altri.
+   */
+  val words: String = if (source == "share") "" else question,
+) {
+  /** Vero se il messaggio porta anche parole che la persona non ha scritto. */
+  val quotes: Boolean get() = words != question
+}
 
 /** Cosa e' successo a un ascolto che non ha prodotto una domanda: la barra decide cosa fare. */
 sealed interface VoiceEvent {
@@ -419,6 +428,9 @@ class AssistantRuntime @Inject constructor(
   private fun enqueue(request: AssistantRequest, expected: Long? = null): Boolean {
     val text = request.question.trim()
     if (text.isEmpty() && request.attachments.isEmpty()) return false
+    val question = text.ifEmpty { "Guarda l'allegato." }
+    // Un messaggio tutto della persona resta tale anche ripulito.
+    val words = if (request.quotes) request.words.trim() else question
     val turn = synchronized(lock) {
       if (expected != null) {
         if (expected != voiceToken) return false
@@ -434,7 +446,7 @@ class AssistantRuntime @Inject constructor(
       val target = request.conversationId ?: key(surface).takeIf { it < 0 } ?: --newKey
       if (surface == Surface.SESSION) sessionKey = target else appKey = target
       bump(surface)
-      val item = QueuedRequest(request.copy(question = text.ifEmpty { "Guarda l'allegato." },
+      val item = QueuedRequest(request.copy(question = question, words = words,
         modelPolicy = request.modelPolicy ?: modelSelection.state.value.selected(request.conversationId)), ++sequence, target)
       val made = TurnQueue.Turn(target, item)
       turns.offer(made)
@@ -534,8 +546,13 @@ class AssistantRuntime @Inject constructor(
 
   fun resolveChat(key: Long): Long? = synchronized(lock) { turns.resolve(key) }
 
+  /** Cresce a ogni chat aperta o cominciata, anche se è già quella: chi sta ancora aprendone una sa se la persona ha scelto altro. */
+  @Volatile var openings = 0L
+    private set
+
   fun selectConversation(id: Long?) {
     synchronized(lock) {
+      openings++
       val target = if (id == null) --newKey else turns.resolve(id) ?: return
       if (target != appKey) {
         if (appKey < 0) turns.leave(appKey)
@@ -849,7 +866,7 @@ class AssistantRuntime @Inject constructor(
             }
           } else {
             when {
-              result != null && result.text.isNotBlank() -> enqueue(AssistantRequest(conversationId, result.text, AskMode.VOICE, attachments, surface, temporary = temporary, locked = locked, modelPolicy = selectedPolicy, source = source), expected = token)
+              result != null && result.text.isNotBlank() -> enqueue(AssistantRequest(conversationId, result.text, AskMode.VOICE, attachments, surface, temporary = temporary, locked = locked, modelPolicy = selectedPolicy, source = source, words = result.text), expected = token)
               stt.state.value == SttState.InitialSilence -> if (publish(token, AssistantState.Idle)) {
                 stt.reset()
                 voiceEventsFlow.tryEmit(VoiceEvent.InitialSilence)

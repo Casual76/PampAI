@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.snapshots.Snapshot
@@ -12,6 +13,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -32,6 +34,7 @@ import dev.pampa.pampai.feature.assistant.EntryRequest
 import dev.pampa.pampai.feature.assistant.EntryRequestEffect
 import dev.pampa.pampai.feature.assistant.session.SessionModalRoot
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
+import io.mockk.every
 import java.time.Duration
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
@@ -72,7 +75,7 @@ class SharedTextTest {
   private fun fixture(ai: AiSettings = AiSettings(enabled = true), pampai: PampaiSettings = PampaiSettings()) =
     ChatVmFixture(context, conversationId = null, pampai = pampai, aiSettings = MutableStateFlow(ai), verifiedForLayout = true)
 
-  private fun mount(f: ChatVmFixture, registry: SaveableStateRegistry? = null, font: Float = 1f) {
+  private fun mount(f: ChatVmFixture, registry: SaveableStateRegistry? = null, font: () -> Float = { 1f }) {
     rule.mainClock.autoAdvance = false
     rule.setContent {
       PampaiTheme(EngineSettings(dynamicColorEnabled = false)) {
@@ -82,7 +85,7 @@ class SharedTextTest {
           }
           CompositionLocalProvider(
             LocalSaveableStateRegistry provides (registry ?: LocalSaveableStateRegistry.current),
-            LocalDensity provides Density(LocalDensity.current.density, font),
+            LocalDensity provides Density(LocalDensity.current.density, font()),
           ) { page() }
         }
       }
@@ -125,6 +128,7 @@ class SharedTextTest {
     val request = sentAfter(f) { rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick() }
     assertEquals("A che ora comincia?\n\n> $italian", request.question)
     assertEquals("share", request.source)
+    assertEquals("le parole della persona, da sole", "A che ora comincia?", request.words)
     assertFalse(request.shareConfirmed)
     assertNull(request.conversationId)
     assertEquals("partito: non resta", 0, cards())
@@ -137,6 +141,7 @@ class SharedTextTest {
       rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
     }
     assertEquals("E dove?", next.question)
+    assertEquals(next.question, next.words)
     assertEquals("app", next.source)
   }
 
@@ -156,6 +161,7 @@ class SharedTextTest {
       val sent = sentAfter(f) { rule.onNodeWithText(label).performClick() }
       assertEquals("$request\n\n> $text", sent.question)
       assertEquals("share", sent.source)
+      assertEquals("il tasto è una richiesta della persona", request, sent.words)
       assertFalse(sent.forceWebSearch)
       assertEquals("spariscono con l'invio", 0, asks())
       assertEquals(0, cards())
@@ -244,6 +250,7 @@ class SharedTextTest {
     val queued = f.track.value.queued.single().request
     assertEquals("> Prima riga\n>\n> seconda riga", queued.question)
     assertEquals("share", queued.source)
+    assertEquals("la persona non ha scritto niente", "", queued.words)
   }
 
   /** Con poco posto la scheda si accorcia; i tasti restano finché c'è spazio, e si dice sempre se il testo è accorciato. */
@@ -271,7 +278,7 @@ class SharedTextTest {
   /** Tasti da 48 dp, che col testo grande vanno a capo interi. */
   @Test @Config(qualifiers = "it-rIT-w360dp-h740dp-xhdpi") fun bigTextWrapsTheButtons() {
     val f = fixture()
-    mount(f, font = 2f)
+    mount(f, font = { 2f })
     share(f, italian)
     val density = rule.density.density
     val card = rule.onNodeWithTag(SHARED_TEXT_TAG).fetchSemanticsNode().boundsInRoot
@@ -284,17 +291,39 @@ class SharedTextTest {
     }
   }
 
-  /** Con un testo in attesa i suggerimenti della pagina vuota lasciano il posto ai suoi tasti; tolto il testo, tornano. */
-  @Test fun theOtherSuggestionsWait() {
+  /** Il saluto o si vede intero, fra la barra e il campo, o non c'è: mai tagliato dalla scheda, nemmeno con la tastiera. */
+  @Test @Config(qualifiers = "it-rIT-w360dp-h740dp-xhdpi") fun theGreetingIsWholeOrGone() {
     val f = fixture()
+    val font = mutableFloatStateOf(1f)
+    mount(f, font = { font.floatValue })
+    share(f, italian)
+    fun greeting() = rule.onAllNodesWithText("Aria").fetchSemanticsNodes().filter { it.layoutInfo.isPlaced }.map { it.boundsInRoot }
+    fun field() = rule.onNodeWithTag("aria-composer", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    assertTrue("con lo spazio c'è, sopra il campo", greeting().single().bottom <= field().top)
+    for (large in listOf(1f, 2f)) for (keyboard in listOf(0, 280)) {
+      font.floatValue = large
+      rule.runOnUiThread { rule.activity.simulateKeyboard(keyboard) }
+      tick(60)
+      greeting().forEach { assertTrue("testo $large, tastiera $keyboard: ${it.bottom} sotto ${field().top}", it.bottom <= field().top) }
+    }
+    assertEquals("al 200 % con la tastiera non c'è posto", 0, greeting().size)
+  }
+
+  /** «Oggi», le recenti e i suggerimenti aspettano: sopra il campo ci sono già i tasti di questo testo. */
+  @Test fun theOtherSuggestionsWait() {
+    val f = ChatVmFixture(context, conversationId = null, aiSettings = MutableStateFlow(AiSettings(enabled = true)), verifiedForLayout = true) { repo ->
+      every { repo.observeConversations() } returns MutableStateFlow(listOf(ChatVmFixture.conversation(7L)))
+    }
     mount(f)
     fun chips() = rule.onAllNodesWithTag(SUGGESTION_TAG).fetchSemanticsNodes().size
-    assertTrue(chips() > 0)
+    fun recent() = rule.onAllNodesWithText("Conversazione di prova", useUnmergedTree = true).fetchSemanticsNodes().size
+    assertTrue(chips() > 0 && recent() > 0)
     share(f, italian)
     assertEquals(0, chips())
+    assertEquals(0, recent())
     f.vm.removeShared()
     tick(20)
-    assertTrue(chips() > 0)
+    assertTrue(chips() > 0 && recent() > 0)
   }
 
   @Test fun anotherChatNeverInheritsTheText() {
@@ -348,23 +377,52 @@ class SharedTextTest {
     rule.onNodeWithText(SHARED_CUT).assertIsDisplayed()
   }
 
+  /** Caratteri che non si vedono: si tolgono e si dice; se non resta altro non c'è niente da chiedere. */
+  @Test fun hiddenCharactersAreRemovedAndSaidSo() {
+    val hidden = SharedText.of("Una fra\u200Bse\u202E con sorprese")!!
+    assertEquals("Una frase con sorprese", hidden.text)
+    assertTrue(hidden.hidden)
+    val hyphens = SharedText.of("impagina\u00ADzione")!!
+    assertEquals("impaginazione", hyphens.text)
+    assertFalse("un testo impaginato non inganna", hyphens.hidden)
+    assertEquals("gli spazi di una tabella restano", "a      b", SharedText.of("a      b")!!.text)
+    listOf("\u200B\u202E\u2060", "\u00AD\u00AD", "\uDB40\uDC41\uDB40\uDC42", " \n\u200B ").forEach { assertNull(SharedText.of(it)) }
+    val f = fixture()
+    mount(f)
+    share(f, "Una fra\u200Bse con sorprese")
+    rule.onNodeWithText(SHARED_HIDDEN).assertIsDisplayed()
+  }
+
+  /** Quello che si manda si sa ricomporre: le parole da una parte, il testo dall'altra. */
+  @Test fun theMessageCanBeTakenApart() {
+    for (text in listOf("Una riga", "Prima\n\n> già citata\nultima", "  rientrata\n\nfine")) for (words in listOf("", "Che cosa vuol dire?\nIn breve")) {
+      val quote = SharedText.of(text)!!
+      assertEquals(quote, SharedText.from(quote.under(words), words))
+      assertEquals(quote.copy(cut = true), SharedText.from(quote.copy(cut = true).under(words), words))
+    }
+    assertNull("righe fuori dalla citazione", SharedText.from("Domanda\n\n> sì\nno", "Domanda"))
+    assertNull(SharedText.from("Altro", "Domanda"))
+    val both = SharedText("uno", cut = true) + SharedText("due")
+    assertEquals("> uno\n>\n> […]\n>\n> due", both.under(""))
+  }
+
   /** Il testo non può uscire dalla citazione e passare per parole della persona, con nessun tipo di a capo. */
   @Test fun everyLineStaysInTheQuote() {
     val sneaky = "uno\ndue\r\ntre\rquattro\u2028cinque\u2029sei\u0085sette"
     assertEquals(listOf("uno", "due", "tre", "quattro", "cinque", "sei", "sette").joinToString("\n") { "> $it" }, SharedText.of(sneaky)!!.under(""))
   }
 
-  /** L'ingresso: una chat nuova, poi il testo; i file ricordano la provenienza per conto loro. */
-  @Test fun theEntryOpensANewChatWithTheText() {
+  /** L'ingresso consegna testo e file insieme, una volta: dove metterli lo decide la chat. */
+  @Test fun theEntryHandsEverythingOver() {
     val events = mutableListOf<String>()
     rule.setContent {
       EntryRequestEffect(
         entry = EntryRequest(sharedText = italian, stamp = 9L), onConsumed = { events += "usata" }, newConversation = { events += "nuova" },
-        quoteShared = { events += "testo ${it.length}" }, onShareIncoming = { events += "file" }, openConversation = { events += "altra" },
+        receiveShare = { text, files -> events += "testo ${text?.length}, file ${files.size}" }, openConversation = { events += "altra" },
         startVoice = { events += "voce" },
       )
     }
     rule.waitForIdle()
-    assertEquals(listOf("nuova", "testo ${italian.length}", "usata"), events)
+    assertEquals(listOf("testo ${italian.length}, file 0", "usata"), events)
   }
 }

@@ -50,7 +50,7 @@ class EarlierMessages(
   val attached: Boolean = false,
   /** Vero se una domanda in vista era un testo condiviso e non confermato. */
   val shared: Boolean = false,
-  /** Le domande della persona e le pagine lette: gli indirizzi scritti li' sono gia' comparsi. */
+  /** Le parole della persona e le pagine lette: gli indirizzi scritti li' sono gia' comparsi. */
   val texts: List<String> = emptyList(),
   /** Le pagine web fonti delle risposte. */
   val addresses: List<String> = emptyList(),
@@ -114,7 +114,10 @@ class PampaiToolContext private constructor(
   val webSearchViaProvider: Boolean,
   /** Che build e' questa: nella PampAI di prova le scritture locali verso app vere sono spente (PA-24). */
   val variant: PampaiVariant,
-  /** Testo della domanda dell'utente in questo turno, per le regole esplicite della memoria (`AiMemoryTurn`). */
+  /**
+   * Quello che ha scritto la persona in questo turno, senza il testo di altri che cita (`AssistantRequest.words`): da qui si
+   * decide che cosa ha chiesto lei. Vuoto se non ha scritto niente.
+   */
   val userQuestion: String,
   /** Telefono bloccato: nessuna lettura o scrittura di memoria. */
   val locked: Boolean,

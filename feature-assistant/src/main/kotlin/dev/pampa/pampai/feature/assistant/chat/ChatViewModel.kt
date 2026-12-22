@@ -92,6 +92,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
@@ -326,10 +327,63 @@ class ChatViewModel @Inject constructor(
   private val sharedText = MutableStateFlow<SharedText?>(null)
   internal val shared: StateFlow<SharedText?> = sharedText
 
-  /** Un testo condiviso o selezionato in un'altra app: aspetta, e parte solo con un tocco della persona. */
-  internal fun quoteShared(text: String) {
-    sharedText.value = SharedText.of(text)
+  /** Quello che è arrivato mentre qui c'era qualcosa da perdere: aspetta la scelta della persona. Solo in memoria. */
+  private val incomingShare = MutableStateFlow<IncomingShare?>(null)
+  internal val incoming: StateFlow<IncomingShare?> = incomingShare
+
+  /**
+   * Un testo o dei file da un'altra app («Condividi con Aria», «Chiedi ad Aria»). Vanno in una chat nuova; se nel campo c'è
+   * qualcosa di non inviato, o la chat aperta è temporanea e sparirebbe, prima si chiede ([addIncoming], [openIncoming]).
+   */
+  internal fun receiveShare(text: String?, files: List<Uri>) {
+    val quote = text?.let(SharedText::of)
+    if (quote == null && files.isEmpty()) {
+      notices.tryEmit(SHARED_NOTHING)
+      return
+    }
+    val unsent = unsentHere()
+    val temporary = state.value.temporary && !state.value.isBlank
+    val share = IncomingShare(quote, files, unsent = unsent, temporary = temporary)
+    if (unsent || temporary) incomingShare.value = share else openInNewChat(share)
   }
+
+  /** Vero se nel campo c'è qualcosa che una chat nuova farebbe perdere. */
+  private fun unsentHere(): Boolean = field?.let { it.text.isNotBlank() || it.editing != null } == true ||
+    pendingAttachments.value.isNotEmpty() || sharedText.value != null || handoffDraft.value != null
+
+  /** «Aggiungi qui»: quello che c'era resta, e quello che arriva si mette accanto. */
+  internal fun addIncoming() {
+    val share = incomingShare.getAndUpdate { null } ?: return
+    share.text?.let { sharedText.value = sharedText.value?.plus(it) ?: it }
+    attachShared(share.files)
+  }
+
+  /** «Apri una chat nuova»: la persona ha letto che cosa si perde. */
+  internal fun openIncoming() {
+    incomingShare.getAndUpdate { null }?.let(::openInNewChat)
+  }
+
+  /** Il foglio si chiude senza scegliere: qui non cambia niente, e quello che era arrivato si scarta. */
+  internal fun discardIncoming() {
+    incomingShare.value = null
+  }
+
+  private fun openInNewChat(share: IncomingShare) {
+    newConversation()
+    sharedText.value = share.text
+    attachShared(share.files)
+  }
+
+  /** Il testo citato porta con sé la sua provenienza, i file no: per loro la ricorda la bozza. */
+  private fun attachShared(files: List<Uri>) {
+    files.forEach(::attach)
+    if (files.isNotEmpty()) markNextShare()
+  }
+
+  /** Vero se [message] porta il testo di un'altra app: chi lo corregge ha davanti anche parole non sue. */
+  internal fun fromAnotherApp(message: Message): Boolean =
+    SharedMessageProvenance(context).isShared(message.conversationId, message.id) ||
+      (state.value.conversation?.source == SOURCE_SHARE && message.parentId == null)
 
   internal fun removeShared() {
     sharedText.value = null
@@ -1331,6 +1385,8 @@ class ChatViewModel @Inject constructor(
       return false
     }
     val question = quoted?.under(text) ?: text
+    // Nel campo ci sono solo parole della persona, tranne quando vi è tornato un messaggio con un testo di altri.
+    val words = if (sourceOverride == SOURCE_SHARE) "" else text
     val capturedConversation = runtime.activeConversationId.value
     val capturedPlugin = plugin.value
     val capturedTemporary = temporaryNext.value
@@ -1343,7 +1399,7 @@ class ChatViewModel @Inject constructor(
     val request = AssistantRequest(
       capturedConversation, question, AskMode.TEXT, attachments, Surface.APP,
       plugin = capturedPlugin, deep = capturedDeep, temporary = capturedTemporary, modelPolicy = policy,
-      source = capturedSource, shareConfirmed = false, forceWebSearch = capturedWebSearch,
+      source = capturedSource, shareConfirmed = false, forceWebSearch = capturedWebSearch, words = words,
     )
     try { if (!SendAdmission(engine::preflight).admit(request) {
         epoch == textPreparationGeneration && capturedConversation == runtime.activeConversationId.value &&
@@ -1416,8 +1472,16 @@ class ChatViewModel @Inject constructor(
   /** Verifica prima del supporto visivo e di nuovo all'invio. Un ritaglio o una rimozione invalidano i vecchi byte. */
   private fun stillInTray(files: List<PendingAttachment>) = pendingAttachments.value.containsAll(files)
 
-  /** Quelle che [text] contiene intere. Null: il campo non c'è ancora, e valgono tutte. */
-  private fun takenBack(text: String?) = taken.filter { text == null || "\n\n${it.request.question}\n\n" in "\n\n$text\n\n" }
+  /** Quelle ancora intere: le parole dentro [text], e il testo che citavano sopra il campo. Null: il campo non c'è ancora, e valgono tutte. */
+  private fun takenBack(text: String?) = taken.filter {
+    val quote = quoteOf(it.request)
+    val own = if (quote == null) it.request.question else it.request.words
+    text == null || (own.isBlank() || "\n\n$own\n\n" in "\n\n$text\n\n") && (quote == null || quote.text in sharedText.value?.text.orEmpty())
+  }
+
+  /** Il testo di un'altra app che [request] cita sotto le parole della persona; null se non si sa separare. */
+  private fun quoteOf(request: AssistantRequest): SharedText? =
+    if (!request.quotes || request.anchor is Anchor.Edit && request.words.isEmpty()) null else SharedText.from(request.question, request.words)
 
   /** La cancellazione dal cassetto può precedere il cambio di pagina. Controlla anche prima di ogni invio. */
   private fun discardForgotten() {
@@ -1458,7 +1522,10 @@ class ChatViewModel @Inject constructor(
     taken += item
     // Una modifica torna come modifica: le sue foto sono quelle della domanda di prima, e le ricopia il motore.
     val edit = (request.anchor as? Anchor.Edit)?.let { ComposerState.Edit(checkNotNull(request.conversationId), it.replacing) }
-    composer.fill(request.question, request.source, edit)
+    // Le parole tornano nel campo, il testo citato sopra. Se non si sa separare, nel campo ci sono anche parole di altri.
+    val quote = quoteOf(request)
+    composer.fill(if (quote == null) request.question else request.words,
+      if (request.quotes && quote == null) SOURCE_SHARE else SOURCE_APP, edit)
     fillTray(request)
   }
 
@@ -1468,8 +1535,10 @@ class ChatViewModel @Inject constructor(
     request.plugin?.let { plugin.value = it }
     if (request.deep) deepNext.value = true
     if (request.forceWebSearch) webSearchNext.value = true
-    // C11: una domanda condivisa che torna nel campo resta condivisa.
-    if (request.source == SOURCE_SHARE) draftSource = SOURCE_SHARE
+    val quote = quoteOf(request)
+    if (quote != null) sharedText.value = sharedText.value?.plus(quote) ?: quote
+    // C11: una domanda condivisa che torna nel campo resta condivisa. Il testo citato lo dice già da sé.
+    if (request.source == SOURCE_SHARE && (quote == null || request.attachments.isNotEmpty())) draftSource = SOURCE_SHARE
   }
 
   /**
@@ -1897,6 +1966,7 @@ class ChatViewModel @Inject constructor(
     savedStateHandle[KEY_COMPOSER_EPOCH] = composerEpoch.value
     pendingAttachments.value = emptyList()
     sharedText.value = null
+    incomingShare.value = null
     handoffDraft.value = null
     handoffPolicy = null
     draftSource = SOURCE_APP
@@ -2161,7 +2231,9 @@ class ChatViewModel @Inject constructor(
     retryClock.cancel()
     val epoch = textPreparationGeneration
     if (message.conversationId != runtime.activeConversationId.value) return false
-    if (newText.isBlank()) return false
+    // Un testo di un'altra app aggiunto durante la modifica parte con lei.
+    val quoted = sharedText.value
+    if (newText.isBlank() && quoted == null) return false
     if (state.value.blockedByConsent) {
       notices.tryEmit("Aria è spenta: accendila nelle impostazioni.")
       return false
@@ -2180,14 +2252,17 @@ class ChatViewModel @Inject constructor(
       notices.tryEmit("Al massimo $MAX_ATTACHMENTS allegati per messaggio, compresi quelli che la domanda ha già.")
       return false
     }
-    val request = AssistantRequest(message.conversationId, newText, AskMode.TEXT, added, anchor = Anchor.Edit(message.id), modelPolicy = policy, forceWebSearch = capturedWebSearch)
+    val others = withContext(Dispatchers.IO) { fromAnotherApp(message) }
+    val request = AssistantRequest(message.conversationId, quoted?.under(newText) ?: newText, AskMode.TEXT, added, anchor = Anchor.Edit(message.id),
+      modelPolicy = policy, source = if (quoted != null || others) SOURCE_SHARE else SOURCE_APP, forceWebSearch = capturedWebSearch, words = if (others) "" else newText)
     try { if (!SendAdmission(engine::preflight).admit(request) {
         epoch == textPreparationGeneration && message.conversationId == runtime.activeConversationId.value &&
-          stillInTray(tray) && !state.value.blockedByConsent
+          stillInTray(tray) && !state.value.blockedByConsent && sharedText.value === quoted
       }) return false }
     catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: Exception) { notices.emit(e.message ?: "Bozza conservata"); return false }
     if (!submitPrepared(request, epoch, sending, onStarted, tray)) return false
+    if (quoted != null) sharedText.value = null
     emitHaptic(FluidHapticEvent.Confirm)
     if (capturedWebSearch) webSearchNext.value = false
     silenceReading("domanda")

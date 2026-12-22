@@ -394,6 +394,8 @@ class EarlierReadings(
   val interruptedSources: List<String> = emptyList(),
   /** Vero se una di quelle domande era un testo condiviso e non confermato. */
   val shared: Boolean = false,
+  /** Le domande scritte tutte dalla persona. */
+  val ownQuestions: List<String> = emptyList(),
 )
 
 @Serializable
@@ -1237,12 +1239,14 @@ class ConversationsRepository internal constructor(
   suspend fun earlierReadings(conversationId: Long, questionId: Long?): EarlierReadings {
     val path = pathExchanges(conversationId, questionId)
     val runs = path.flatMap { it.runs }.filter { it.outcome != dev.pampa.pampai.core.assistant.runtime.LOCAL_OUTCOME }.map { it.toModel() }
+    val (others, own) = path.partition { isSharedQuestion(conversationId, it.questionId) }
     return EarlierReadings(
       tools = runs.flatMap { it.tools },
       addresses = runs.flatMap { run -> run.sources.web.map { it.url } },
       interruptedOthers = path.lastOrNull { it.othersSource != null }?.othersSource,
       interruptedSources = path.mapNotNull { it.readSource }.reversed(),
-      shared = withContext(Dispatchers.IO) { path.any { shareProvenance.isShared(conversationId, it.questionId) } },
+      shared = others.isNotEmpty(),
+      ownQuestions = own.map { it.exchange.question },
     )
   }
 
@@ -1700,6 +1704,14 @@ class ConversationsRepository internal constructor(
       true
     }
   }
+
+  /**
+   * Vero se la domanda [messageId] porta il testo di un'altra app: lo dice il suo segno, o, se non si e' fatto in tempo a
+   * scriverlo, l'essere la prima di una chat nata da una condivisione.
+   */
+  suspend fun isSharedQuestion(conversationId: Long, messageId: Long): Boolean =
+    withContext(Dispatchers.IO) { shareProvenance.isShared(conversationId, messageId) } ||
+      (conversationDao.get(conversationId)?.source == "share" && isFirstUserMessage(conversationId, messageId))
 
   /** R11: vero se [messageId] e' la prima domanda utente (radice) della conversazione [conversationId]. */
   suspend fun isFirstUserMessage(conversationId: Long, messageId: Long): Boolean {

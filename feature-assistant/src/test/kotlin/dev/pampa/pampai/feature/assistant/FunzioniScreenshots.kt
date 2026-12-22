@@ -35,6 +35,7 @@ import dev.pampa.pampai.feature.assistant.chat.ChatRoute
 import dev.pampa.pampai.feature.assistant.chat.ChatVmFixture
 import dev.pampa.pampai.feature.assistant.chat.FoundPassage
 import dev.pampa.pampai.feature.assistant.chat.SearchDestination
+import dev.pampa.pampai.feature.assistant.chat.quoteShared
 import dev.pampa.pampai.feature.assistant.chat.rememberChatBackdrops
 import dev.pampa.pampai.feature.assistant.chat.simulateKeyboard
 import dev.pampa.pampai.feature.assistant.session.PampaiSessionOverlay
@@ -97,6 +98,29 @@ class FunzioniScreenshots {
   @Test @Config(qualifiers = "it-rIT-w360dp-h740dp-xhdpi") fun file360() = fileChat("360", 280)
   @Test fun file412() = fileChat("412", 300)
   @Test @Config(qualifiers = "it-rIT-w800dp-h1280dp-xhdpi") fun fileTablet() = fileChat("tablet", 420)
+
+  @Test @Config(qualifiers = "it-rIT-w360dp-h740dp-xhdpi") fun incoming360() = incoming("360", 280)
+  @Test fun incoming412() = incoming("412", 300)
+  @Test @Config(qualifiers = "it-rIT-w800dp-h1280dp-xhdpi") fun incomingTablet() = incoming("tablet", 420)
+
+  /** La scelta quando nel campo c'era già qualcosa, dopo «Aggiungi qui», e un testo con caratteri nascosti. */
+  private fun incoming(size: String, keyboard: Int) {
+    show()
+    variants { variant ->
+      page = fixture(1L, talk(3))
+      tick(20)
+      rule.onNode(hasSetTextAction()).performTextReplacement("Una domanda che stavo scrivendo")
+      page!!.vm.receiveShare(selected, emptyList())
+      shoot("foglio-$size-$variant")
+      page!!.vm.addIncoming()
+      shoot("aggiunto-$size-$variant")
+      rule.runOnUiThread { rule.activity.simulateKeyboard(keyboard) }
+      shoot("aggiunto-tastiera-$size-$variant")
+      rule.runOnUiThread { rule.activity.simulateKeyboard(0) }
+      page = fixture(null).also { it.vm.quoteShared(selected.replace("giovedì", "gio\u200Bvedì")) }
+      shoot("testo-ripulito-$size-$variant")
+    }
+  }
 
   private fun fixture(id: Long?, messages: List<Message> = emptyList(), ai: Boolean = true) = ChatVmFixture(
     context, conversationId = id, pampai = PampaiSettings(composerActionsHintSeen = true),

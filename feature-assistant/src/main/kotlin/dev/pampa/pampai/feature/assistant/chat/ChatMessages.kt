@@ -13,7 +13,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.padding
@@ -135,8 +142,6 @@ internal fun LazyItemScope.EmptyGreeting(
   hasLastChat: Boolean = false,
   onResumeLast: () -> Unit = {},
   hasRecent: Boolean = false,
-  /** Falso quando sopra il campo c'è già una proposta più vicina a quello che la persona vuole fare. */
-  showSuggestions: Boolean = true,
   onSuggestion: (String) -> Unit = {},
 ) {
   val greeting = remember(hour) { Greetings.greeting(hour = hour, pick = Random.nextLong()) }
@@ -156,7 +161,7 @@ internal fun LazyItemScope.EmptyGreeting(
       )
       // I chip del saluto R36 hanno una sola riga. Prima di inviare al tocco si deve
       // poter leggere la frase completa anche con caratteri grandi o in finestra stretta.
-      if (showSuggestions) FlowRow(
+      FlowRow(
         modifier = Modifier.padding(horizontal = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -180,6 +185,28 @@ internal fun LazyItemScope.EmptyGreeting(
           )
         }
       }
+    }
+  }
+}
+
+/**
+ * La pagina vuota mentre un testo di un'altra app aspetta sopra il campo: solo il saluto, al centro dello spazio che resta fra la
+ * barra in alto e il campo, tastiera compresa. Se non ci sta intero non si vede: mai tagliato a metà.
+ */
+@Composable
+internal fun LazyItemScope.LoneGreeting(hour: Int = remember { LocalTime.now().hour }) {
+  val greeting = remember(hour) { Greetings.greeting(hour = hour, pick = Random.nextLong()) }
+  Box(
+    Modifier.fillMaxWidth().fillParentMaxHeight()
+      .windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom))
+      .testTag(EMPTY_GREETING_TAG),
+    contentAlignment = Alignment.Center,
+  ) {
+    Box(Modifier.layout { measurable, constraints ->
+      val whole = measurable.measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+      if (whole.height > constraints.maxHeight) layout(whole.width, 0) {} else layout(whole.width, whole.height) { whole.place(0, 0) }
+    }) {
+      FluidEmptyGreeting(title = "Aria", greeting = greeting, suggestions = emptyList(), onSuggestion = {}, mark = { AriaGreetingMark() }, bottomInset = 0.dp)
     }
   }
 }

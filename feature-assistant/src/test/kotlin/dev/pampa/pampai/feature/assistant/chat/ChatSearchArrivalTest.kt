@@ -25,6 +25,8 @@ import dev.pampa.pampai.core.assistant.db.Message
 import dev.pampa.pampai.core.assistant.db.MessageRole
 import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.core.assistant.db.SearchHit
+import dev.pampa.pampai.core.assistant.runtime.LiveOwner
+import dev.pampa.pampai.core.assistant.tools.Surface
 import dev.pampa.pampai.feature.assistant.history.HistoryViewModel
 import dev.pampa.pampai.feature.assistant.session.SessionModalRoot
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
@@ -33,11 +35,13 @@ import io.mockk.coVerify
 import io.mockk.every
 import java.time.Duration
 import kotlin.math.abs
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -295,6 +299,8 @@ class ChatSearchArrivalTest {
 
     val branch = destination(shown = listOf(10L), highlights = word)
     assertEquals(11L, branch.first?.found?.messageId)
+    assertEquals("la versione mostrata cambia, e si dice", HIT_OTHER_VERSION, branch.first?.notice)
+    coVerify(exactly = 1) { branch.second.engine.invalidateAfterTurn(1L) }
     coVerify(exactly = 1) { branch.second.conversations.activateMessage(11L, any()) }
 
     val busy = destination(shown = listOf(10L), highlights = word, working = true)
@@ -307,6 +313,59 @@ class ChatSearchArrivalTest {
     val title = destination(shown = listOf(10L), highlights = emptyList())
     assertEquals(SearchDestination(1L), title.first)
     coVerify(exactly = 0) { title.second.conversations.activateMessage(any(), any()) }
+  }
+
+  /** Vale l'ultima scelta: il risultato di prima, anche se finisce tardi, non cambia versione e non apre niente. */
+  @Test fun theLastChoiceWins() {
+    for (then in listOf("un altro risultato", "un'altra chat")) {
+      val slow = CompletableDeferred<Unit>()
+      val f = ChatVmFixture(context) { repo ->
+        coEvery { repo.activateMessage(any(), any()) } returns 1L
+      }
+      f.messages.value = listOf(ChatVmFixture.question(10, "Messaggio"))
+      var openings = 0L
+      every { f.runtime.openings } answers { openings }
+      every { f.conversations.observeMessages(1L) } returns flow { slow.await(); emit(f.messages.value) }
+      every { f.conversations.observeMessages(2L) } returns f.messages
+      val history = HistoryViewModel(f.conversations, f.runtime, f.engine)
+      val looper = shadowOf(Looper.getMainLooper())
+      val opened = mutableListOf<SearchDestination>()
+      fun hit(chat: Long, message: Long) = SearchHit(chat, "Prova", message, MessageRole.ASSISTANT, "il viaggio dura", 1L, listOf(3..8))
+      history.openHit(hit(1L, 11L)) { opened += it }
+      looper.idle()
+      if (then == "un'altra chat") openings++ else history.openHit(hit(2L, 22L)) { opened += it }
+      looper.idle()
+      slow.complete(Unit)
+      looper.idle()
+      assertEquals(then, if (then == "un'altra chat") emptyList() else listOf(2L), opened.map { it.conversationId })
+      coVerify(exactly = 0) { f.conversations.activateMessage(11L, any()) }
+    }
+  }
+
+  /** La versione cambiata si dice quando la pagina è arrivata sul messaggio. */
+  @Test fun aChangedVersionIsSaid() {
+    val f = fixture(open = null, history(12))
+    val said = mutableListOf<String>()
+    val page = CoroutineScope(Dispatchers.Main.immediate + Job())
+    page.launch { f.vm.notices.collect { said += it } }
+    mount(f)
+    f.vm.open(SearchDestination(1L, passage(109L, "Risposta storica 4 un paragrafo", "storica"), HIT_OTHER_VERSION))
+    tick(60)
+    page.cancel()
+    assertInSight("Risposta storica 4")
+    assertEquals(listOf(HIT_OTHER_VERSION), said)
+  }
+
+  /** Una chat corta sta tutta sullo schermo anche mentre Aria lavora in un'altra: niente pillola. */
+  @Test fun workElsewhereLeavesNoWayBack() {
+    val f = fixture(open = null, history(2))
+    f.track.value = f.track.value.copy(queued = emptyList(), owner = LiveOwner(Surface.APP, 7L))
+    f.runtimeState.value = AssistantState.Answering("Altrove", "Comincio", ProviderId.GROQ)
+    mount(f)
+    f.vm.open(SearchDestination(1L, passage(101L, "Risposta storica 0 un paragrafo", "storica")))
+    tick(90)
+    assertInSight("Risposta storica 0")
+    assertEquals(0, jump())
   }
 
   @Test fun thePassageIsFoundByItsNeighbours() {

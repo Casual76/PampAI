@@ -15,9 +15,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /**
- * Gli indirizzi già comparsi per intero: nella domanda, nei risultati di ricerca, nelle pagine lette, o confermati con un
- * tocco; anche quelli dei messaggi di prima ancora in vista. [find] torna l'indirizzo com'era scritto lì: si apre sempre
- * quello.
+ * Gli indirizzi già comparsi per intero: nelle parole della persona (mai nel testo di un'altra app che cita), nei risultati di
+ * ricerca, nelle pagine lette, o confermati con un tocco; anche quelli dei messaggi di prima ancora in vista. [find] torna
+ * l'indirizzo com'era scritto lì: si apre sempre quello.
  *
  * La memoria ha un limite, a parte per i collegamenti delle pagine ([addLinks]): una pagina enorme non toglie il posto alla
  * domanda e ai risultati. Quello che non ci sta spegne [complete]: allora non si dice che un indirizzo non c'era.
@@ -167,7 +167,7 @@ internal fun sourceOf(traces: List<PampaiToolTrace>, untrustedInput: Boolean = f
 
 /** Il testo di altri letto in un messaggio precedente e ancora in vista; null se non ce n'è. I dati della persona non contano. */
 internal fun earlierOthersText(ctx: PampaiToolContext): String? =
-  ctx.earlier.readSource?.takeIf { it.isNotBlank() && it != OWN_DATA } ?: "un testo condiviso".takeIf { ctx.earlier.shared }
+  ctx.earlier.readSource?.takeIf { it.isNotBlank() && it != OWN_DATA } ?: PersonalityProvenance.SHARED_TEXT.takeIf { ctx.earlier.shared }
 
 /** Fra più fonti, dalla più recente, la prima che è testo di altri: i dati della persona non la coprono. */
 internal fun firstOfOthers(sources: List<String>): String? = sources.firstOrNull { it != OWN_DATA } ?: sources.firstOrNull()
@@ -203,7 +203,7 @@ internal suspend fun checkAddress(ctx: PampaiToolContext, tool: String, url: Str
     val checked = ctx.addresses.complete
     if (ctx.locked || ctx.surface == Surface.ASSIST) return AddressCheck.Stop(refused(if (checked) NO_TAP_HERE else NO_TAP_UNCHECKED))
     val title = if (host != null) "$verb questa pagina di $host?" else "$verb questo indirizzo?"
-    val why = (if (checked) WHY_ASK else WHY_ASK_UNCHECKED) + if (source.before) "\nPrima avevo letto ${source.label}." else ""
+    val why = (if (!checked) WHY_ASK_UNCHECKED else if (ctx.untrustedInput) WHY_ASK_SHARED else WHY_ASK) + if (source.before) "\nPrima avevo letto ${source.label}." else ""
     // Un no vale per tutta la risposta: anche per gli strumenti partiti insieme sullo stesso indirizzo.
     ctx.addresses.refusal(shown)?.let { return AddressCheck.Stop(it) }
     ctx.confirmTouch(tool, title, "$shown\n$why")?.let { answer ->
@@ -232,6 +232,7 @@ private val HIDDEN_CHARS = Regex("[\\s\\p{Cc}\\p{Cf}]")
 /** Oltre, nel foglio di conferma un indirizzo non si controlla più a occhio. */
 private const val MAX_SHOWN = 500
 private const val WHY_ASK = "Questo indirizzo non era nella tua domanda né nelle pagine che ho letto: controlla che sia quello giusto."
+internal const val WHY_ASK_SHARED = "Questo indirizzo non l'hai scritto tu: può venire dal testo dell'altra app. Controlla che sia quello giusto."
 internal const val WHY_ASK_UNCHECKED =
   "Le pagine che ho letto sono molto grandi e non ho potuto controllarle tutte: non so se questo indirizzo c'era. Controlla che sia quello giusto."
 internal const val UNCLEAR_ADDRESS =

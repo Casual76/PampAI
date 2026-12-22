@@ -112,6 +112,20 @@ class SessionFieldTest {
     sends(1)
   }
 
+  /** Svuotato da fuori a metà parola (la freccia), il campo ricomincia: il testo dopo parte col primo Invio. */
+  @Test fun aClearedFieldForgetsTheWord() {
+    val ic = open()
+    ic.setComposingText("Che temp", 1)
+    advance()
+    rig.controller.draft.value = ""
+    advance()
+    rig.controller.draft.value = "Dettato dopo"
+    advance()
+    rule.runOnUiThread { view.press { realKey(KeyEvent.KEYCODE_ENTER, it) } }
+    advance()
+    sends(1)
+  }
+
   @Test fun theFieldGrowsWithRoomAndScrollsInside() {
     val ic = open()
     ic.commitText((1..20).joinToString("\n") { "Riga $it" }, 1)

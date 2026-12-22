@@ -33,34 +33,58 @@ import dev.antigravity.fluidengine.ui.fluid.FluidChip
 import dev.antigravity.fluidengine.ui.fluid.icons.Close
 import dev.antigravity.fluidengine.ui.fluid.icons.FluidIcons
 import dev.antigravity.fluidengine.ui.theme.FluidCard
+import dev.pampa.pampai.core.assistant.assist.texts.TestoDiAltri
 import dev.pampa.pampai.core.assistant.assist.texts.TextLanguageDetector
+import dev.pampa.pampai.core.assistant.runtime.SHARED_TITLE
 
 /**
  * Un testo arrivato da un'altra app («Condividi con Aria», «Chiedi ad Aria»). L'ha scritto qualcun altro: sta sopra il
  * campo come una citazione, separato da quello che scrive la persona, e parte con la domanda dopo solo con un tocco.
  *
  * Vive in memoria: non finisce mai nello stato salvato dell'app. [cut]: era più lungo di [MAX_CHARS] e se ne tiene l'inizio.
+ * [hidden]: aveva caratteri che non si vedono, e sono stati tolti ([TestoDiAltri]).
  */
 @Immutable
-internal data class SharedText(val text: String, val cut: Boolean = false) {
+internal data class SharedText(val text: String, val cut: Boolean = false, val hidden: Boolean = false) {
 
   /** La domanda [question] su questo testo: prima le parole della persona, poi il testo come citazione, riga per riga. */
   fun under(question: String): String {
-    val lines = text.split(LineBreak) + if (cut) listOf("", "[…]") else emptyList()
+    val lines = text.split(LineBreak) + if (cut) listOf("", CUT_MARK) else emptyList()
     val quote = lines.joinToString("\n") { if (it.isBlank()) ">" else "> $it" }
     return if (question.isBlank()) quote else "${question.trim()}\n\n$quote"
   }
+
+  /** Un altro testo arrivato mentre questo aspettava ancora: restano tutti e due. */
+  operator fun plus(other: SharedText): SharedText =
+    SharedText((if (cut) "$text\n\n$CUT_MARK" else text) + "\n\n" + other.text, other.cut, hidden || other.hidden)
 
   companion object {
     /** Circa otto pagine: di più non entra nella domanda di molti servizi gratuiti. */
     const val MAX_CHARS = 20_000
 
     private val LineBreak = Regex("\\R")
+    private const val CUT_MARK = "[…]"
 
-    /** Il testo com'è arrivato, senza spazi attorno e non più lungo di [MAX_CHARS]; null se non c'è niente da leggere. */
+    /** Il testo come si legge, senza spazi attorno e non più lungo di [MAX_CHARS]; null se non c'è niente da leggere. */
     fun of(raw: String): SharedText? {
-      val text = raw.trim()
-      if (text.isEmpty()) return null
+      val clean = TestoDiAltri.di(raw, spazi = true)
+      return clean.testo.takeIf { it.isNotBlank() }?.let { shorten(it).copy(hidden = clean.nascosti) }
+    }
+
+    /**
+     * Il testo citato nel messaggio [message], che comincia con le parole [words] della persona ([under]); null se il messaggio
+     * non è fatto così.
+     */
+    fun from(message: String, words: String): SharedText? {
+      if (!message.startsWith(words)) return null
+      val lines = message.substring(words.length).trimStart('\n').split('\n')
+      if (lines.any { !it.startsWith('>') }) return null
+      val text = lines.joinToString("\n") { it.removePrefix(">").removePrefix(" ") }
+      val whole = text.removeSuffix("\n\n$CUT_MARK")
+      return SharedText(whole, cut = whole != text)
+    }
+
+    private fun shorten(text: String): SharedText {
       if (text.length <= MAX_CHARS) return SharedText(text)
       // Non a metà di una parola, se uno spazio è vicino; e mai a metà di un'emoji.
       val space = text.lastIndexOfAny(charArrayOf(' ', '\n', '\t'), MAX_CHARS)
@@ -132,8 +156,9 @@ internal fun SharedTextCard(
   val largeText = LocalDensity.current.fontScale >= 1.3f
   if (fit == SharedTextSize.Pill) {
     // Corta: la pillola non lascia posto alla sua X, se il testo la riempie.
+    val note = listOfNotNull(SHARED_START.takeIf { shared.cut }, SHARED_CLEANED.takeIf { shared.hidden }).joinToString(". ")
     val start = "«${preview.take(if (largeText) 10 else 24).trimEnd()}…»"
-    FluidComposerPill(Icons.Rounded.FormatQuote, if (shared.cut) "$SHARED_START: $start" else start, onClick = onRemove,
+    FluidComposerPill(Icons.Rounded.FormatQuote, if (note.isEmpty()) start else if (largeText) note else "$note: $start", onClick = onRemove,
       removeDescription = REMOVE_SHARED, modifier = Modifier.testTag(SHARED_TEXT_TAG))
     return
   }
@@ -153,10 +178,14 @@ internal fun SharedTextCard(
           .padding(start = 14.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
       ) {
-        Text(if (shared.cut && !full) "$SHARED_FROM. $SHARED_START" else SHARED_FROM, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val label = if (full) SHARED_FROM
+          else listOfNotNull(SHARED_FROM, SHARED_START.takeIf { shared.cut }, SHARED_CLEANED.takeIf { shared.hidden }).joinToString(". ")
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(preview, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface,
           maxLines = if (!full) 1 else if (largeText) 2 else 3, overflow = TextOverflow.Ellipsis)
-        if (shared.cut && full) Text(SHARED_CUT, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (full) listOfNotNull(SHARED_CUT.takeIf { shared.cut }, SHARED_HIDDEN.takeIf { shared.hidden }).forEach {
+          Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
       }
       // Il bersaglio di 48 dp sporge nel margine della scheda.
       FluidSmallAction(FluidIcons.Close, REMOVE_SHARED, onRemove, Modifier.offset(x = 12.dp, y = (-12).dp))
@@ -172,10 +201,15 @@ internal fun SharedTextCard(
 }
 
 /** Da dove viene il testo, il suo tasto per toglierlo, e l'avviso di un testo accorciato. */
-internal const val SHARED_FROM = "Testo da un'altra app"
+internal const val SHARED_FROM = SHARED_TITLE
 internal const val REMOVE_SHARED = "Togli il testo"
 internal const val SHARED_START = "Solo l'inizio"
 internal const val SHARED_CUT = "Era troppo lungo: ho tenuto solo l'inizio, circa 8 pagine."
+internal const val SHARED_CLEANED = "Caratteri nascosti tolti"
+internal const val SHARED_HIDDEN = "C'erano caratteri nascosti: li ho tolti."
+
+/** Un testo fatto solo di caratteri che non si vedono: non c'è niente da chiedere. */
+internal const val SHARED_NOTHING = "In quel testo non c'è niente da leggere."
 
 internal const val SHARED_TEXT_TAG = "aria-shared-text"
 internal const val SHARED_ASKS_TAG = "aria-shared-asks"
