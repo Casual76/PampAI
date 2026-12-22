@@ -1203,7 +1203,7 @@ class AssistantEngine @Inject constructor(
       locked = run.locked || run.request.locked || screen.current?.lockscreen == true || deviceLocked(),
       externalReads = readsExternal(tools.toolContext, result),
       attachments = run.request.attachments.isNotEmpty() || history.parts.isNotEmpty(),
-      shareUnconfirmed = othersTextInView(tools.toolContext),
+      shareUnconfirmed = tools.isShareUnconfirmed || tools.toolContext.earlier.shared,
       fromExternalApp = run.request.fromExternalApp,
       privateTurn = history.turnPrivacy.privateTurn,
       done = true,

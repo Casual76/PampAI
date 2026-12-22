@@ -14,6 +14,10 @@ import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.ChipParser
 import dev.antigravity.fluidengine.ai.provider.Message
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.ai.tools.AiTool
+import dev.antigravity.fluidengine.ai.tools.Schema
+import dev.antigravity.fluidengine.ai.tools.ToolOutput
+import dev.antigravity.fluidengine.ai.tools.ToolRegistry
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
 import dev.pampa.pampai.core.assistant.chat.FollowUpPolicy
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
@@ -23,19 +27,28 @@ import dev.pampa.pampai.core.assistant.durable.ProfileItem
 import dev.pampa.pampai.core.assistant.durable.RetrievedProfile
 import dev.pampa.pampai.core.assistant.prompt.AriaChips
 import dev.pampa.pampai.core.assistant.prompt.PromptBuilder
-import dev.pampa.pampai.core.assistant.tools.Surface
+import dev.pampa.pampai.core.assistant.tools.MountedCatalog
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
+import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
+import dev.pampa.pampai.core.assistant.tools.RegistryHolder
+import dev.pampa.pampai.core.assistant.tools.Surface
+import dev.pampa.pampai.core.assistant.tools.TracedTool
+import dev.pampa.pampai.core.assistant.tools.ariaRouter
+import dev.pampa.pampai.core.assistant.tools.summaryOf
 import dev.pampa.pampai.core.assistant.tools.web.ValutaTool
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -63,10 +76,34 @@ class FollowUpsEngineTest {
     if (::db.isInitialized) runCatching { db.close() }
   }
 
-  private fun harness(name: String, http: AiHttp = AiHttp("test")): HistoryHarness {
+  private fun harness(name: String, http: AiHttp = AiHttp("test"), holder: RegistryHolder = RegistryHolder()): HistoryHarness {
     context.deleteDatabase(name)
     db = Room.databaseBuilder(context, PampaiDatabase::class.java, name).build()
-    return HistoryHarness(context, db, scope, http = http)
+    return HistoryHarness(context, db, scope, http = http, holder = holder)
+  }
+
+  /** Una ricerca sul web finta, col nome di quella vera. */
+  private class FakeSearch : AiTool<PampaiToolContext> {
+    override val name = "cerca_web"
+    override val group = PampaiGroup.ARIA
+    override val description = "Ricerca inventata"
+    override val parameters = Schema.obj(emptyMap())
+    override suspend fun run(args: JsonObject, ctx: PampaiToolContext) = ToolOutput("Una pagina inventata sulle nuvole.")
+  }
+
+  private fun searching(): RegistryHolder {
+    val registry = ToolRegistry<PampaiToolContext>(listOf(TracedTool(FakeSearch())), listOf(PampaiGroup.ARIA))
+    return mockk<RegistryHolder>().also {
+      every { it.catalog } returns MutableStateFlow(MountedCatalog(registry, ariaRouter(registry), summaryOf(registry), emptyList(), emptySet()))
+    }
+  }
+
+  /** Quanti suggerimenti restano sotto la risposta a [question], in Room e nel `Done`. */
+  private suspend fun HistoryHarness.suggestions(chat: Long, question: String, configure: (AssistantRequest) -> AssistantRequest = { it }): Int {
+    assertNotNull(question, ask(chat, question, configure).answer)
+    val saved = conversations.observeMessages(chat).first().last { it.role == MessageRole.ASSISTANT }.followUps.size
+    assertEquals(question, saved, published.filterIsInstance<AssistantState.Done>().last().followUps.size)
+    return saved
   }
 
   private val richAnswer = """
@@ -106,6 +143,33 @@ class FollowUpsEngineTest {
     val done = h.published.filterIsInstance<AssistantState.Done>().last()
     assertTrue("Seguiti salvati dopo una lettura web", saved.followUps.isEmpty())
     assertTrue("Seguiti mostrati dopo una lettura web", done.followUps.isEmpty())
+  }
+
+  /** Una ricerca sul web o un allegato tolgono i suggerimenti alla loro risposta, non a quelle dopo. */
+  @Test fun whatWasReadBeforeKeepsTheNextSuggestions() = runBlocking {
+    val h = harness("seguiti-dopo-lettura.db", holder = searching())
+    val web = h.newChat()
+    var round = 0
+    h.streamHandler = {
+      if (round++ == 0) HistoryHarness.toolCall("cerca_web") else listOf(HistoryHarness.text(richAnswer), HistoryHarness.finish())
+    }
+    assertEquals("la ricerca", 0, h.suggestions(web, "Cerca sul web le nuvole"))
+    assertEquals("la ricerca è girata", listOf("cerca_web"), h.askInputs.last().toolContext.traces.map { it.name })
+    assertEquals("dopo la ricerca", FollowUpPolicy.COUNT, h.suggestions(web, "E la pioggia?"))
+    val attached = h.newChat()
+    val doc = PendingAttachment(AttachmentKind.DOCUMENT, "application/pdf", "nota.pdf", "%PDF-1.4\n1 0 obj\nendobj".toByteArray())
+    assertEquals("l'allegato", 0, h.suggestions(attached, "Leggi l'allegato") { it.copy(attachments = listOf(doc)) })
+    assertEquals("dopo l'allegato", FollowUpPolicy.COUNT, h.suggestions(attached, "E la pioggia?"))
+  }
+
+  /** Un testo condiviso li toglie finché è in vista, non solo alla sua risposta. */
+  @Test fun aSharedTextInViewKeepsSuggestionsAway() = runBlocking {
+    val h = harness("seguiti-dopo-condiviso.db")
+    val cid = h.newChat()
+    h.streamHandler = { listOf(HistoryHarness.text(richAnswer), HistoryHarness.finish()) }
+    assertEquals("prima", FollowUpPolicy.COUNT, h.suggestions(cid, "Spiegami le nuvole"))
+    assertEquals("il testo", 0, h.suggestions(cid, "Riassumi\n\n> Un testo inventato.") { it.copy(source = "share", words = "Riassumi") })
+    assertEquals("dopo il testo", 0, h.suggestions(cid, "E la pioggia?"))
   }
 
   private fun assertNoProseSegue(text: String, label: String) {

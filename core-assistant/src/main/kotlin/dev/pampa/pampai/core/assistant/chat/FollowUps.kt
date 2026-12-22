@@ -53,7 +53,10 @@ object FollowUpPolicy {
     val externalReads: Boolean = false,
     /** La domanda aveva degli allegati. */
     val attachments: Boolean = false,
-    /** C'e' in vista un testo di altri non confermato, di questo messaggio o di uno di prima (`othersTextInView`). */
+    /**
+     * C'e' in vista un testo arrivato da «Condividi» e non confermato, di questo messaggio o di uno di prima. Quello che Aria ha
+     * letto prima (web, mail, allegati) non conta: un suggerimento parte solo con un tocco, e le protezioni valgono anche dopo.
+     */
     val shareUnconfirmed: Boolean = false,
     /** La domanda viene da un'altra app. */
     val fromExternalApp: Boolean = false,
