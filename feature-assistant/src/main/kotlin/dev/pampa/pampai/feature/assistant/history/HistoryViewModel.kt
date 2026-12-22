@@ -54,10 +54,13 @@ internal fun ConversationsRepository.chatRows(runtime: AssistantRuntime) =
       }
   }
 
-/** Un risultato può precedere l'ultima emissione di Room, per esempio dopo una cancellazione. */
-internal fun HistorySearch.forExistingChats(items: List<Conversation>): HistorySearch {
+/**
+ * Un risultato può precedere l'ultima emissione di Room, per esempio dopo una cancellazione. [unlisted]: le chat che la lista non
+ * mostra ma la ricerca trova, quelle di soli comandi rapidi.
+ */
+internal fun HistorySearch.forExistingChats(items: List<Conversation>, unlisted: Collection<Long> = emptyList()): HistorySearch {
   if (hits.isEmpty()) return this
-  val live = items.mapTo(hashSetOf()) { it.id }
+  val live = items.mapTo(unlisted.toHashSet()) { it.id }
   return copy(hits = hits.filter { it.conversationId in live })
 }
 
@@ -78,6 +81,10 @@ class HistoryViewModel @Inject constructor(
 
   internal val rows = conversations.chatRows(runtime)
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatRows())
+
+  /** Le chat di soli comandi rapidi: fuori dalla lista, ma la ricerca le trova. */
+  internal val unlisted = conversations.observeUtilityChatIds().survivingDatabaseErrors(emptyList(), "comandi rapidi")
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
   val unread get() = runtime.replies.unread
   val replyNotices get() = runtime.replies.notices
@@ -158,7 +165,8 @@ class HistoryViewModel @Inject constructor(
     } catch (ignored: Exception) {
       null
     } ?: hit.conversationId
-    if (rows.value.saved.any { it.id == id }) open(id)
+    // Cancellata nel frattempo: non si apre una pagina vuota.
+    if (conversations.conversation(id) != null) open(id)
   }
 
   fun delete(id: Long) = viewModelScope.launch {

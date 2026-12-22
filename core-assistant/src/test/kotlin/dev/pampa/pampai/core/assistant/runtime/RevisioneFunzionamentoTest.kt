@@ -64,8 +64,8 @@ class RevisioneFunzionamentoTest {
     assertTrue(h.conversations.observeRuns(cid).first().single().tools.single().ok)
     val inHistory = h.conversations.observeConversations().first().map { it.id }
     // Quello che succede toccando «Nuova chat» o riaprendo l'app.
-    val deleted = h.conversations.deleteAbandonedUtilityChats(emptySet())
-    assertEquals("la chat con la ricetta e' stata cancellata dal disco", emptyList<Long>(), deleted)
+    h.engine.dropTemporary()
+    assertNotNull("la chat con la ricetta e' stata cancellata dal disco", h.conversations.conversation(cid))
     assertEquals("la chat con la ricetta manca dalla cronologia", listOf(cid), inHistory)
   }
 

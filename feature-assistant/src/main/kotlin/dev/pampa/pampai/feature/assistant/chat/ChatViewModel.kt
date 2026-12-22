@@ -101,7 +101,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** La sorgente è observeConversations, che esclude anche le chat UtilityChats. */
+/** La sorgente è observeConversations: le chat di soli comandi rapidi non ci sono. */
 internal fun recentChats(history: List<Conversation>): List<Conversation> =
   history.asSequence().filterNot { it.temporary }
     .sortedWith(compareByDescending<Conversation> { it.pinned }.thenByDescending { it.updatedAtMillis })

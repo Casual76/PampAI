@@ -200,8 +200,8 @@ private const val ABANDONED_DRAFT = "c.`temporary` = 0 AND c.pinned = 0 AND c.fo
  * La cronologia esclude sempre le temporanee (`observeAll`, `latest`, `observeCount`): una chat
  * temporanea esiste solo finche' e' aperta, e chi la sta guardando la chiede per id.
  *
- * Esclude anche le chat «solo comandi rapidi» ([UtilityChats.UTILITY_ONLY]): un timer, la torcia, l'ora. Anche quelle si
- * chiedono per id finche' sono aperte; un turno sostanziale le riporta in cronologia da sole.
+ * Esclude anche le chat «solo comandi rapidi» ([UtilityChats.UTILITY_ONLY]): un timer, la torcia, l'ora. Quelle pero' restano
+ * sul telefono, si trovano con la ricerca, e un turno che contiene altro le riporta in lista.
  */
 @Dao
 interface ConversationDao {
@@ -220,8 +220,8 @@ interface ConversationDao {
   @Query("SELECT COUNT(*) FROM conversations c WHERE $IN_HISTORY")
   fun observeCount(): Flow<Int>
 
-  /** F12.pampai.6a · Le conversazioni che la ricerca indicizza (`PampaiSearchIndex`): mai le temporanee, mai le utility. */
-  @Query("SELECT c.id FROM conversations c WHERE $IN_HISTORY ORDER BY c.id ASC")
+  /** F12.pampai.6a · Le conversazioni che la ricerca indicizza (`PampaiSearchIndex`): tutte quelle con messaggi, mai le temporanee. */
+  @Query("SELECT c.id FROM conversations c WHERE c.`temporary` = 0 AND $HAS_MESSAGES ORDER BY c.id ASC")
   suspend fun searchableIds(): List<Long>
 
   @Query("SELECT c.id FROM conversations c WHERE $ABANDONED_DRAFT")
@@ -234,17 +234,9 @@ interface ConversationDao {
   @Query("SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id = :id AND ${UtilityChats.UTILITY_ONLY})")
   suspend fun isUtilityOnly(id: Long): Boolean
 
-  /** Gli id delle chat «solo comandi rapidi», anche quelle con un turno in corso. */
+  /** Gli id delle chat «solo comandi rapidi»: fuori dalla lista, ma sul telefono e nella ricerca. */
   @Query("SELECT c.id FROM conversations c WHERE ${UtilityChats.UTILITY_ONLY} ORDER BY c.id ASC")
-  suspend fun utilityIds(): List<Long>
-
-  /** Le chat «solo comandi rapidi» senza turni in corso ([UtilityChats.ABANDONED_UTILITY]): quelle che si possono buttare. */
-  @Query("SELECT c.id FROM conversations c WHERE ${UtilityChats.ABANDONED_UTILITY} ORDER BY c.id ASC")
-  suspend fun abandonedUtilityIds(): List<Long>
-
-  /** [abandonedUtilityIds] per una sola: si ricontrolla dentro la transazione che la cancella. */
-  @Query("SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id = :id AND ${UtilityChats.ABANDONED_UTILITY})")
-  suspend fun isAbandonedUtility(id: Long): Boolean
+  fun observeUtilityIds(): Flow<List<Long>>
 
   /** Gli id delle temporanee da buttare: i loro messaggi, allegati e passaggi li toglie il repository. */
   @Query("SELECT id FROM conversations WHERE `temporary` = 1")
@@ -315,13 +307,12 @@ interface MessageDao {
 
   /**
    * F12.pampai.6a · Quanti messaggi la ricerca (`engine-search`, `PampaiSearchIndex`) deve avere nell'indice: quelli
-   * conclusi e non vuoti delle conversazioni che non sono temporanee ne' «solo comandi rapidi» ([UtilityChats]). La
-   * ricerca nel testo non passa piu' di qui (niente `LIKE`): l'indice e' una copia derivata da Room, e questo numero dice
-   * all'avvio se e' rimasto indietro.
+   * conclusi e non vuoti delle conversazioni che non sono temporanee. La ricerca nel testo non passa piu' di qui (niente
+   * `LIKE`): l'indice e' una copia derivata da Room, e questo numero dice all'avvio se e' rimasto indietro.
    */
   @Query(
     "SELECT COUNT(*) FROM messages m INNER JOIN conversations c ON c.id = m.conversationId " +
-      "WHERE c.`temporary` = 0 AND NOT ${UtilityChats.UTILITY_ONLY} AND m.status = :done AND length(m.text) > 0",
+      "WHERE c.`temporary` = 0 AND m.status = :done AND length(m.text) > 0",
   )
   suspend fun countSearchable(done: String): Int
 

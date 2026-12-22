@@ -26,7 +26,9 @@ import dev.pampa.pampai.core.assistant.runtime.TurnQueue
 import dev.pampa.pampai.core.assistant.runtime.closeCancelledTurn
 import dev.pampa.pampai.core.assistant.tools.Surface
 import dev.pampa.pampai.feature.assistant.history.HistoryViewModel
+import dev.pampa.pampai.feature.assistant.history.HistorySearch
 import dev.pampa.pampai.feature.assistant.history.chatRows
+import dev.pampa.pampai.feature.assistant.history.forExistingChats
 import dev.pampa.pampai.feature.assistant.session.DraftHandoff
 import dev.pampa.pampai.feature.assistant.session.DraftHandoffs
 import io.mockk.coEvery
@@ -42,6 +44,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -116,7 +119,6 @@ class TakenBackTest {
     every { f.engine.forget(any()) } answers { runtime.forgetConversation(firstArg()) }
     coEvery { f.engine.dropTemporary(any()) } coAnswers {
       repo.deleteTemporary(firstArg()).forEach { runtime.forgetConversation(it) }
-      repo.deleteAbandonedUtilityChats(runtime.protectedConversationIds() + setOfNotNull(firstArg<Long?>())).forEach { runtime.forgetConversation(it) }
     }
     return f
   }
@@ -156,6 +158,34 @@ class TakenBackTest {
   }
   @Test fun crossThenDeleteChat() = crossThenDelete(false)
   @Test fun crossThenDeleteAll() = crossThenDelete(true)
+
+  /** Una chat di soli comandi rapidi non è nel cassetto, ma cercandola si trova e si apre. Cancellata, non si apre una pagina vuota. */
+  @Test fun searchOpensACommandChat() = withRuntime { runtime, repo, _ ->
+    val id = repo.createConversation("Timer", 1)
+    val turn = repo.startTurn(id, Anchor.Continue, "Timer di 5 minuti per le uova sode", AskMode.TEXT, emptyList(), 2)
+    repo.complete(turn.assistantId, "Fatto", emptyList())
+    repo.addFailedRun(id, turn.assistantId, 3, 4, "local", null, quick = true)
+    val f = vmOn(runtime, repo, null)
+    val history = HistoryViewModel(repo, runtime, f.engine)
+    assertTrue(repo.chatRows(runtime).first().saved.isEmpty())
+    val found = HistorySearch("uova", repo.search("uova"))
+    assertTrue(found.hits.isNotEmpty())
+    assertTrue("senza saperlo sembrerebbe cancellata", found.forExistingChats(emptyList()).hits.isEmpty())
+    var unlisted = emptyList<Long>()
+    coroutineScope {
+      val watching = launch(kotlinx.coroutines.Dispatchers.Default) { history.unlisted.collect { unlisted = it } }
+      kotlinx.coroutines.withTimeout(10_000) { while (id !in unlisted) { idle(); kotlinx.coroutines.delay(2) } }
+      watching.cancelAndJoin()
+    }
+    assertEquals(found.hits, found.forExistingChats(emptyList(), unlisted).hits)
+    val opened = mutableListOf<Long>()
+    suspend fun open() { val job = history.openHit(found.hits.first()) { opened += it }; while (!job.isCompleted) { idle(); kotlinx.coroutines.delay(2) } }
+    open()
+    assertEquals(listOf(id), opened)
+    repo.delete(id)
+    open()
+    assertEquals(listOf(id), opened)
+  }
 
   /** La X in coda in una chat nuova, poi la prima prende l'id e si ferma: la seconda dove torna? */
   @Test fun crossBeforeIdFollowsItsChat() = withRuntime { runtime, repo, _ ->

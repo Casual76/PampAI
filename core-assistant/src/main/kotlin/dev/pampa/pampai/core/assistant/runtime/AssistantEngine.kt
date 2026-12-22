@@ -1563,11 +1563,14 @@ class AssistantEngine @Inject constructor(
     }
     // Un'azione riuscita non passa mai al modello (un secondo timer); una non fatta ci passa, e
     // senza nessun servizio da chiamare si risponde con la frase di ripiego.
+    var answered = true
     val answer = when (val outcome = if (output != null) QuickCommands.outcome(match, output, ZonedDateTime.now(zone)) else QuickCommands.outcome(match, null as String?, ZonedDateTime.now(zone))) {
       is QuickCommands.Outcome.Answer -> outcome.text
-      is QuickCommands.Outcome.NotDone -> if (providers.ordered(ProviderFactory.Kind.CHAT).isEmpty()) outcome.fallback else return null
+      is QuickCommands.Outcome.NotDone -> if (providers.ordered(ProviderFactory.Kind.CHAT).isEmpty()) outcome.fallback.also { answered = false } else return null
     }
-    return answerLocally(request, turn, live, startedAt, answer, listOfNotNull(match.tool), ctx.traces)
+    // Riuscito, e la domanda era tutta li': la chat puo' restare fuori dalla cronologia ([UtilityChats]).
+    val done = output?.result?.outcome in setOf(null, ToolOutcome.COMPLETED, ToolOutcome.ACCEPTED) && answered
+    return answerLocally(request, turn, live, startedAt, answer, listOfNotNull(match.tool), ctx.traces, quick = done)
   }
 
   /** Una risposta scritta qui e non dal modello (comando rapido, kill switch): su disco, in memoria, nello stato. */
@@ -1581,6 +1584,7 @@ class AssistantEngine @Inject constructor(
     traces: List<dev.pampa.pampai.core.assistant.tools.PampaiToolTrace>,
     outcome: String = LOCAL_OUTCOME,
     selectedProvider: ProviderId? = null,
+    quick: Boolean = false,
   ): ExecutionResult {
     val conversationId = turn.conversationId
     val finished = System.currentTimeMillis()
@@ -1588,7 +1592,7 @@ class AssistantEngine @Inject constructor(
     // rapidi» (UtilityChats) lampeggerebbe in cronologia fra le due scritture.
     conversations.atomically {
       conversations.complete(turn.assistantId, answer, emptyList())
-      conversations.addFailedRun(conversationId, turn.assistantId, startedAt, finished, outcome, null, traces)
+      conversations.addFailedRun(conversationId, turn.assistantId, startedAt, finished, outcome, null, traces, quick = quick)
       conversations.touch(conversationId, finished, null)
     }
     // Lo scambio entra anche nella memoria della conversazione: "e allungalo di 5 minuti" deve
@@ -2260,18 +2264,6 @@ class AssistantEngine @Inject constructor(
    */
   suspend fun dropTemporary(keep: Long? = null) {
     runCatching { conversations.deleteTemporary(keep) }.getOrDefault(emptyList()).forEach { forget(it) }
-    dropAbandonedUtility(keep)
-  }
-
-  /**
-   * Le chat «solo comandi rapidi» lasciate ([dev.pampa.pampai.core.assistant.db.UtilityChats]) se ne vanno con le
-   * temporanee: da disco e dalla memoria del processo. Mai quelle aperte adesso (la chat dell'app e quella dell'overlay,
-   * lette qui e non da chi chiama: chi ci sta dentro puo' continuare a scriverci), mai [keep], mai una con un turno in
-   * corso, mai una chat normale. Una riaperta nel frattempo la tiene [AssistantRuntime.releaseChat].
-   */
-  suspend fun dropAbandonedUtility(keep: Long? = null) {
-    val open = runCatching { runtime.protectedConversationIds() }.getOrDefault(emptySet()) + setOfNotNull(keep)
-    runCatching { conversations.deleteAbandonedUtilityChats(open, runtime::releaseChat, runtime::restoreChat) }.getOrDefault(emptyList()).forEach { forget(it) }
   }
 }
 

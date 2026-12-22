@@ -160,7 +160,8 @@ internal fun AriaHistoryContent(
   val active: Long? = if (viewModel != null) viewModel.activeConversationId.collectAsStateWithLifecycle().value else null
   val query: String = if (viewModel != null) viewModel.query.collectAsStateWithLifecycle().value else ""
   val search: HistorySearch = if (viewModel != null) viewModel.results.collectAsStateWithLifecycle().value else HistorySearch()
-  val results = remember(search, items) { search.forExistingChats(items) }
+  val unlisted = if (viewModel != null && !locked) viewModel.unlisted.collectAsStateWithLifecycle().value else emptyList()
+  val results = remember(search, items, unlisted) { search.forExistingChats(items, unlisted) }
   var renaming by remember { mutableStateOf<Conversation?>(null) }
   // Titolo, testo e azione della conferma.
   var deleting by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
