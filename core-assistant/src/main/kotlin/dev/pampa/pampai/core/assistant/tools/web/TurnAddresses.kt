@@ -4,27 +4,67 @@ import dev.antigravity.fluidengine.ai.tools.ToolError
 import dev.antigravity.fluidengine.ai.tools.ToolOutcome
 import dev.antigravity.fluidengine.ai.tools.ToolOutput
 import dev.antigravity.fluidengine.ai.tools.ToolResultDetails
+import dev.pampa.pampai.core.assistant.memory.ProfileFieldLabels
 import dev.pampa.pampai.core.assistant.personality.PersonalityProvenance
 import dev.pampa.pampai.core.assistant.sources.SafeSourceUri
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
+import dev.pampa.pampai.core.assistant.tools.PampaiToolTrace
 import dev.pampa.pampai.core.assistant.tools.Surface
 import java.util.Locale
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
- * Gli indirizzi già comparsi per intero in questa risposta: nella domanda, nei risultati di ricerca, nelle pagine lette, o
- * confermati con un tocco. [find] torna l'indirizzo com'era scritto lì: si apre sempre quello.
+ * Gli indirizzi già comparsi per intero: nella domanda, nei risultati di ricerca, nelle pagine lette, o confermati con un
+ * tocco; anche quelli dei messaggi di prima ancora in vista. [find] torna l'indirizzo com'era scritto lì: si apre sempre
+ * quello.
+ *
+ * La memoria ha un limite, a parte per i collegamenti delle pagine ([addLinks]): una pagina enorme non toglie il posto alla
+ * domanda e ai risultati. Quello che non ci sta spegne [complete]: allora non si dice che un indirizzo non c'era.
  */
 class TurnAddresses(question: String = "") {
-  private val known = LinkedHashMap<String, String>()
+  private val known = HashMap<String, String>()
+  private var room = MAX_ROOM
+  private var linkRoom = MAX_ROOM
+
+  /** Falso se una parte di quello che Aria ha letto non si è potuta controllare. */
+  @Volatile var complete: Boolean = true
+    private set
+
+  /** Un indirizzo nuovo per volta: due strumenti partiti insieme non chiedono due tocchi per lo stesso. */
+  internal val asking = Mutex()
 
   init {
     addText(question)
   }
 
   @Synchronized fun add(address: String?) {
-    val text = address?.trim() ?: return
-    val key = keyOf(text) ?: return
-    if (known.size < MAX_ADDRESSES && key !in known) known[key] = text
+    room -= keep(address, room)
+  }
+
+  /** I collegamenti di una pagina letta; [all] falso se non sono tutti. */
+  @Synchronized fun addLinks(links: List<String>, all: Boolean = true) {
+    if (!all) complete = false
+    links.forEach { linkRoom -= keep(it, linkRoom) }
+  }
+
+  /** Un indirizzo confermato con un tocco: resta sempre. */
+  @Synchronized internal fun confirm(address: String) {
+    keyOf(address)?.let { known[it] = address }
+  }
+
+  /** Tiene [address] se costa meno di [left]; torna quanto è costato. */
+  private fun keep(address: String?, left: Int): Int {
+    val text = address?.trim() ?: return 0
+    val key = keyOf(text) ?: return 0
+    if (key in known) return 0
+    val cost = ENTRY_COST + text.length + key.length
+    if (cost > left) {
+      complete = false
+      return 0
+    }
+    known[key] = text
+    return cost
   }
 
   /** Gli indirizzi scritti dentro [text], anche senza `https://`. */
@@ -61,12 +101,17 @@ class TurnAddresses(question: String = "") {
     }
   }
 
-  private companion object {
-    const val MAX_ADDRESSES = 5_000
-    const val PUNCTUATION = ".,;:!?)]}»”’*_~|"
-    val PLAIN_SCHEMES = setOf("geo", "mailto", "tel")
-    val SCHEME = Regex("^(?:https?://|(?:mailto|tel|geo):)", RegexOption.IGNORE_CASE)
-    val ADDRESS = Regex(
+  internal companion object {
+    /** Quanto spazio, in byte circa, per ognuno dei due elenchi: oltre centomila collegamenti di lunghezza comune. */
+    private const val MAX_ROOM = 24_000_000
+    private const val ENTRY_COST = 100
+
+    /** Quanti caratteri di collegamenti si leggono da una pagina sola. */
+    const val MAX_LINK_CHARS = 12_000_000
+    private const val PUNCTUATION = ".,;:!?)]}»”’*_~|"
+    private val PLAIN_SCHEMES = setOf("geo", "mailto", "tel")
+    private val SCHEME = Regex("^(?:https?://|(?:mailto|tel|geo):)", RegexOption.IGNORE_CASE)
+    private val ADDRESS = Regex(
       "(?<![\\w@./-])(?:" +
         "https?://[^\\s<>\"'`]{1,2000}|" +
         "(?:mailto|tel|geo):[^\\s<>\"'`]{1,2000}|" +
@@ -82,37 +127,71 @@ internal sealed interface AddressCheck {
   class Stop(val output: ToolOutput) : AddressCheck
 }
 
-/**
- * Vero se in questa risposta Aria ha già letto testo di altri o dati della persona: gli stessi segnali di `ricorda` e
- * `imposta` ([PersonalityProvenance]), più gli allegati e gli strumenti che leggono ricordi e personalità.
- */
-internal fun hasReadContent(ctx: PampaiToolContext): Boolean {
-  // Un sito che non c'è o che risponde solo con un numero non ha portato testo: il modello può provare un altro indirizzo.
-  val traces = ctx.traces.filterNot { it.name == "leggi_pagina" && !it.ok && NOTHING_READ.matches(it.preview) }
-  return ctx.attachedContent ||
-    PersonalityProvenance.classify(traces, ctx.untrustedInput, ctx.priorOthersSource).kind != PersonalityProvenance.Kind.NONE ||
-    traces.any { it.name in OWN_DATA_READERS }
-}
+/** Che cosa Aria ha letto: da dove ([label]: «una mail», «una pagina web»), e se in un messaggio precedente ([before]). */
+internal class ReadSource(val label: String, val before: Boolean)
 
 /**
- * Il passaggio di `leggi_pagina` e `apri_url` prima di usare [url]. Senza letture nel turno non cambia niente. Dopo, si usa
- * da solo un indirizzo già comparso ([TurnAddresses]); per gli altri serve un tocco, con l'indirizzo intero in vista.
+ * Che cosa ha già letto Aria fra testo di altri e dati della persona, in questa risposta o in un messaggio di prima ancora in
+ * vista; null se niente. Gli stessi segnali di `ricorda` e `imposta` ([PersonalityProvenance]), più gli allegati e gli
+ * strumenti che leggono ricordi e personalità.
+ */
+internal fun readSource(ctx: PampaiToolContext): ReadSource? {
+  val here = sourceOf(ctx.traces, ctx.untrustedInput) { ProfileFieldLabels.appLabel(ctx.app, it) }
+  val earlier = listOf(ctx.priorOthersSource, ctx.earlier.readSource).firstOrNull { !it.isNullOrBlank() }
+  return when {
+    here != null -> ReadSource(here, before = false)
+    ctx.attachedContent && !ctx.earlier.attached -> ReadSource(ATTACHMENT, before = false)
+    earlier != null -> ReadSource(earlier, before = true)
+    ctx.attachedContent -> ReadSource(ATTACHMENT, before = true)
+    else -> null
+  }
+}
+
+/** Da dove viene l'ultima lettura fra gli strumenti [traces]; null se nessuno ha portato testo. */
+internal fun sourceOf(traces: List<PampaiToolTrace>, untrustedInput: Boolean = false, appLabel: (String) -> String?): String? {
+  // Un sito che non c'è o che risponde solo con un numero non ha portato testo: il modello può provare un altro indirizzo.
+  val read = traces.filterNot { it.name == "leggi_pagina" && !it.ok && NOTHING_READ.matches(it.preview) }
+  val reading = PersonalityProvenance.classify(read, untrustedInput, appLabel = appLabel)
+  if (reading.kind != PersonalityProvenance.Kind.NONE) return reading.label ?: "un'altra fonte"
+  return OWN_DATA.takeIf { read.any { it.name in OWN_DATA_READERS } }
+}
+
+/** Vero se Aria ha già letto testo di altri o dati della persona ([readSource]). */
+internal fun hasReadContent(ctx: PampaiToolContext): Boolean = readSource(ctx) != null
+
+/**
+ * Il pulsante di un collegamento proposto in fondo alla risposta. Dopo una lettura, un indirizzo mai comparso resta un
+ * pulsante solo se sul pulsante si legge intero ([SHOWN_ON_CHIP] caratteri): il tocco vale quando si vede che cosa si apre.
+ */
+internal fun canOfferLink(ctx: PampaiToolContext, address: String): Boolean =
+  !hasReadContent(ctx) || ctx.addresses.find(address) != null ||
+    (address.substringAfter("://").length <= SHOWN_ON_CHIP && !HIDDEN_CHARS.containsMatchIn(address))
+
+/**
+ * Il passaggio di `leggi_pagina` e `apri_url` prima di usare [url]. Senza letture in vista ([readSource]) non cambia niente.
+ * Dopo, si usa da solo un indirizzo già comparso ([TurnAddresses]); per gli altri serve un tocco, con l'indirizzo intero in
+ * vista.
  */
 internal suspend fun checkAddress(ctx: PampaiToolContext, tool: String, url: String, verb: String): AddressCheck {
-  if (!hasReadContent(ctx)) {
+  val source = readSource(ctx)
+  if (source == null) {
     ctx.addresses.add(url)
     return AddressCheck.Open(url)
   }
-  val shown = SafeFetch.sanitizeUrl(url)
-  (ctx.addresses.find(url) ?: ctx.addresses.find(shown))?.let { return AddressCheck.Open(it) }
-  val web = shown.startsWith("http:", ignoreCase = true) || shown.startsWith("https:", ignoreCase = true)
-  val host = if (web) SafeSourceUri.web(shown)?.host else null
-  if (shown.length > MAX_SHOWN || HIDDEN_CHARS.containsMatchIn(shown) || (web && host == null)) return AddressCheck.Stop(refused(UNCLEAR_ADDRESS))
-  if (ctx.locked || ctx.surface == Surface.ASSIST) return AddressCheck.Stop(refused(NO_TAP_HERE))
-  val title = if (host != null) "$verb questa pagina di $host?" else "$verb questo indirizzo?"
-  ctx.confirmTouch(tool, title, "$shown\n$WHY_ASK")?.let { return AddressCheck.Stop(it) }
-  ctx.addresses.add(shown)
-  return AddressCheck.Open(shown)
+  return ctx.addresses.asking.withLock {
+    val shown = SafeFetch.sanitizeUrl(url)
+    (ctx.addresses.find(url) ?: ctx.addresses.find(shown))?.let { return AddressCheck.Open(it) }
+    val web = shown.startsWith("http:", ignoreCase = true) || shown.startsWith("https:", ignoreCase = true)
+    val host = if (web) SafeSourceUri.web(shown)?.host else null
+    if (shown.length > MAX_SHOWN || HIDDEN_CHARS.containsMatchIn(shown) || (web && host == null)) return AddressCheck.Stop(refused(UNCLEAR_ADDRESS))
+    val checked = ctx.addresses.complete
+    if (ctx.locked || ctx.surface == Surface.ASSIST) return AddressCheck.Stop(refused(if (checked) NO_TAP_HERE else NO_TAP_UNCHECKED))
+    val title = if (host != null) "$verb questa pagina di $host?" else "$verb questo indirizzo?"
+    val why = (if (checked) WHY_ASK else WHY_ASK_UNCHECKED) + if (source.before) "\nPrima avevo letto ${source.label}." else ""
+    ctx.confirmTouch(tool, title, "$shown\n$why")?.let { return AddressCheck.Stop(it) }
+    ctx.addresses.confirm(shown)
+    AddressCheck.Open(shown)
+  }
 }
 
 private fun refused(message: String): ToolOutput = ToolOutput(
@@ -121,14 +200,24 @@ private fun refused(message: String): ToolOutput = ToolOutput(
 )
 
 private val OWN_DATA_READERS = setOf("memoria_elenco", "impostazioni_pampai")
+private const val OWN_DATA = "i tuoi dati"
+private const val ATTACHMENT = "un allegato"
+
+/** Quanti caratteri di un indirizzo si leggono sul pulsante di un collegamento (`AssistantTexts`, nella chat). */
+private const val SHOWN_ON_CHIP = 40
 private val NOTHING_READ = Regex("errore: pagina non raggiungibile: (?:il sito ha risposto \\d{3}|host sconosciuto: \\S+)")
 private val HIDDEN_CHARS = Regex("[\\s\\p{Cc}\\p{Cf}]")
 
 /** Oltre, nel foglio di conferma un indirizzo non si controlla più a occhio. */
 private const val MAX_SHOWN = 500
 private const val WHY_ASK = "Questo indirizzo non era nella tua domanda né nelle pagine che ho letto: controlla che sia quello giusto."
+internal const val WHY_ASK_UNCHECKED =
+  "Le pagine che ho letto sono molto grandi e non ho potuto controllarle tutte: non so se questo indirizzo c'era. Controlla che sia quello giusto."
 internal const val UNCLEAR_ADDRESS =
   "l'indirizzo è troppo lungo o scritto in modo poco chiaro, quindi non lo uso. Dillo all'utente: se gli serve, può scriverlo nella domanda."
 internal const val NO_TAP_HERE =
   "l'indirizzo non era nella domanda né nelle pagine lette, e da qui l'utente non può confermarlo con un tocco. " +
+    "Diglielo: può riprovare dalla chat di PampAI, col telefono sbloccato."
+internal const val NO_TAP_UNCHECKED =
+  "le pagine lette sono troppo grandi per sapere se l'indirizzo c'era, e da qui l'utente non può confermarlo con un tocco. " +
     "Diglielo: può riprovare dalla chat di PampAI, col telefono sbloccato."

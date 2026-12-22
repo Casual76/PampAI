@@ -357,12 +357,6 @@ private data class GroupsJson(
   /** Facoltativo (giro 1 di correzioni, nota 7): [Run.dayLimitedBefore], gli id dei servizi. */
   val dayLimitedBefore: List<String> = emptyList(),
   /**
-   * Facoltativo: un turno del modello che ha chiamato solo strumenti usa-e-getta del telefono ([UtilityChats.isEphemeralTurn]),
-   * con domanda e risposta senza niente da ritrovare ([UtilityChats.THROWAWAY_TEXT]).
-   * La cronologia lo legge in SQL ([UtilityChats.EPHEMERAL_RUN]); nessuna colonna nuova.
-   */
-  @kotlinx.serialization.SerialName(UtilityChats.RUN_MARKER_KEY) val phoneUtility: Boolean = false,
-  /**
    * F12.pampai.7a (B7, P-41) · Le fonti della risposta: pagine web ([WebSource]), app apribili ([AppSourceRef]) e al piu' un
    * luogo ([PlacePin]). Facoltative (le righe vecchie non le hanno) e lette voce per voce: una voce rovinata si perde da
    * sola, mai la riga. Nessuna colonna nuova: Room resta alla v15.
@@ -374,15 +368,27 @@ private data class GroupsJson(
   val interrupted: InterruptedJson? = null,
 )
 
-/** [othersSource]: il turno interrotto aveva letto messaggi di altri («una mail», «le notifiche»); null se no. */
+/** [othersSource]: il turno interrotto aveva letto messaggi di altri («una mail», «le notifiche»); [readSource]: qualunque lettura. */
 @Serializable
-private data class InterruptedJson(val othersSource: String? = null)
+private data class InterruptedJson(val othersSource: String? = null, val readSource: String? = null)
 
 /**
  * Un turno fermato o fallito **non riservato**: la sua domanda puo' tornare al modello anche se restava solo un'azione
- * fatta, senza testo. [othersSource] tiene la fonte dei messaggi di altri letti prima di fermarsi (DC-18, N1).
+ * fatta, senza testo. [othersSource] tiene la fonte dei messaggi di altri letti prima di fermarsi (DC-18, N1); [readSource]
+ * quella dell'ultima lettura, qualunque fosse.
  */
-data class InterruptedTurn(val othersSource: String? = null)
+data class InterruptedTurn(val othersSource: String? = null, val readSource: String? = othersSource)
+
+/** Che cosa avevano letto i turni di un cammino che il modello ha ancora in vista ([ConversationsRepository.earlierReadings]). */
+class EarlierReadings(
+  /** Gli strumenti dei passaggi, nell'ordine: nomi, app, com'e' andata. */
+  val tools: List<PampaiToolTrace> = emptyList(),
+  /** Le pagine web fonti delle risposte. */
+  val addresses: List<String> = emptyList(),
+  /** Le fonti dei turni interrotti ([InterruptedTurn]): dei loro strumenti non resta altro. */
+  val interruptedOthers: String? = null,
+  val interruptedSource: String? = null,
+)
 
 @Serializable
 private data class ContextJson(val measured: Boolean, val model: String? = null)
@@ -939,7 +945,7 @@ class ConversationsRepository internal constructor(
         deepModel = log.models[ModelTier.DEEP],
         tierReached = log.tierReached.name,
         groupsJson = json.encodeToString(GroupsJson(log.groups, log.modelsUsed.map { RunModelJson(it.provider.id, it.tier.name, it.model) }, log.switches.map { it.toJson() }, imageInterpretations = imageInterpretations.map { ImageInterpretationJson(it.provider.id, it.model, it.cached) },
-          context = contextMeasured?.let { ContextJson(it, contextModel) }, phoneUtility = phoneUtilityTurn(messageId, outcome, traces, log),
+          context = contextMeasured?.let { ContextJson(it, contextModel) },
           webSources = sources.web.map { json.encodeToJsonElement(WebSource.serializer(), it) },
           appSources = sources.apps.map { json.encodeToJsonElement(AppSourceRef.serializer(), it) },
           place = sources.place?.let { json.encodeToJsonElement(PlacePin.serializer(), it) })),
@@ -959,27 +965,12 @@ class ConversationsRepository internal constructor(
     )
 
   /**
-   * Un turno del modello riuscito ([outcome] `ok`) che ha chiamato solo strumenti usa-e-getta del telefono
-   * ([UtilityChats.isEphemeralTurn]), tutti riusciti: si controlla l'unione di [traces] e `log.tools` (N-1). Domanda e
-   * risposta, gia' salvate, non devono avere niente da ritrovare: la stessa condizione SQL che poi nasconde la chat.
-   */
-  private suspend fun phoneUtilityTurn(messageId: Long, outcome: String, traces: List<PampaiToolTrace>, log: AiRequestLog): Boolean {
-    if (outcome != "ok") return false
-    if (traces.any { !it.ok } || log.tools.any { !it.ok }) return false
-    val names = (traces.map { it.name } + log.tools.map { it.name }).distinct()
-    return UtilityChats.isEphemeralTurn(names) && messageDao.isThrowawayText(messageId)
-  }
-
-  /**
-   * F12.pampai.6a: un passaggio privato rende privati nell'indice la risposta e la sua domanda. Un passaggio usa-e-getta
-   * (comando rapido, turno del modello solo con strumenti del telefono) puo' far uscire la chat dalla cronologia
-   * ([UtilityChats]): l'indice ricontrolla la risposta, e con lei tutta la conversazione.
+   * F12.pampai.6a: un passaggio privato rende privati nell'indice la risposta e la sua domanda. Un comando rapido puo' far
+   * uscire la chat dalla cronologia ([UtilityChats]): l'indice ricontrolla la risposta, e con lei tutta la conversazione.
    */
   private suspend fun RunDao.insertIndexed(messageId: Long, outcome: String, entity: RunEntity): Long =
     insert(entity).also {
-      val utility = outcome == dev.pampa.pampai.core.assistant.runtime.LOCAL_OUTCOME ||
-        entity.groupsJson?.let { raw -> decodeGroups(raw)?.phoneUtility } == true
-      if (outcome in PRIVATE_OUTCOMES || utility) index { indexMessage(messageId) }
+      if (outcome in PRIVATE_OUTCOMES || outcome == dev.pampa.pampai.core.assistant.runtime.LOCAL_OUTCOME) index { indexMessage(messageId) }
     }
 
   suspend fun addFailedRun(
@@ -1006,7 +997,7 @@ class ConversationsRepository internal constructor(
             switches = switches.map { it.toJson() },
             imageInterpretations = imageInterpretations.map { ImageInterpretationJson(it.provider.id, it.model, it.cached) },
             failure = failure?.let { FailureJson(it.provider?.id, it.reason?.name, it.httpCode, it.message, it.retryAtMillis) },
-            interrupted = interrupted?.let { InterruptedJson(it.othersSource) },
+            interrupted = interrupted?.let { InterruptedJson(it.othersSource, it.readSource) },
           ),
         ),
         promptTokens = null, completionTokens = null, costUsd = null, waitedSeconds = 0,
@@ -1180,7 +1171,34 @@ class ConversationsRepository internal constructor(
       question.id, answer.id,
       lockedAnswer = InterruptedTurns.lockedAnswer(answer.text, answer.status, actions.isNotEmpty()),
       othersSource = others,
+      readSource = if (mark != null) mark.readSource ?: mark.othersSource else UNKNOWN_SOURCE,
     )
+  }
+
+  /**
+   * Le domande interrotte subito sopra [turn], come linee del registro: si risale il cammino finche' le risposte sono
+   * interrotte o la domanda chiedeva solo di continuare ([goesOn]). Con [replacing], anche la domanda che una «Modifica»
+   * sostituisce, se la sua risposta era interrotta. Vuoto se non si era interrotto niente.
+   */
+  suspend fun interruptedBefore(turn: Turn, replacing: Long? = null, goesOn: (String) -> Boolean): Set<String> {
+    val all = messageDao.listByConversation(turn.conversationId)
+    val byId = all.associateBy { it.id }
+    val lineages = LinkedHashSet<String>()
+    var interrupted = false
+    if (replacing != null && all.any { it.parentId == replacing && it.status in InterruptedTurns.STATUSES }) {
+      interrupted = true
+      lineages += replacing.toString()
+    }
+    var answer = turn.historyLeafId?.let { byId[it] }
+    while (answer != null && answer.role == MessageRole.ASSISTANT.name) {
+      val question = answer.parentId?.let { byId[it] } ?: break
+      val cut = answer.status in InterruptedTurns.STATUSES
+      if (!cut && !goesOn(question.text)) break
+      interrupted = interrupted || cut
+      lineages += question.id.toString()
+      answer = question.parentId?.let { byId[it] }
+    }
+    return if (interrupted) lineages else emptySet()
   }
 
   /** Vero se la risposta interrotta [answerId] torna al modello ([interruptedExchange]): la storia in memoria va riletta. */
@@ -1194,7 +1212,25 @@ class ConversationsRepository internal constructor(
    * turni la storia non ha il traffico degli strumenti, quindi il segno si rilegge da qui.
    */
   suspend fun interruptedOthersSource(conversationId: Long, questionId: Long?): String? =
-    pathExchanges(conversationId, questionId).lastOrNull { it.othersSource != null }?.othersSource
+    earlierReadings(conversationId, questionId).interruptedOthers
+
+  /**
+   * Che cosa avevano letto i turni del cammino sopra [questionId] che il modello rilegge ([pathExchanges]): dai passaggi
+   * salvati, anche dopo un riavvio e da telefono bloccato. Un comando rapido non ha letto niente per il modello.
+   */
+  suspend fun earlierReadings(conversationId: Long, questionId: Long?): EarlierReadings {
+    val path = pathExchanges(conversationId, questionId)
+    if (path.isEmpty()) return EarlierReadings()
+    val answers = path.mapTo(HashSet()) { it.answerId }
+    val runs = runDao.listByConversation(conversationId)
+      .filter { it.messageId in answers && it.outcome != dev.pampa.pampai.core.assistant.runtime.LOCAL_OUTCOME }.map { it.toModel() }
+    return EarlierReadings(
+      tools = runs.flatMap { it.tools },
+      addresses = runs.flatMap { run -> run.sources.web.map { it.url } },
+      interruptedOthers = path.lastOrNull { it.othersSource != null }?.othersSource,
+      interruptedSource = path.lastOrNull { it.readSource != null }?.readSource,
+    )
+  }
 
   /** Il riassunto piu' avanzato legato a una risposta di questo cammino, se copre ancora esattamente quegli scambi. */
   private suspend fun branchSummary(answerIds: List<Long>, exchanges: List<Exchange>): HistorySummary? {
@@ -1511,15 +1547,26 @@ class ConversationsRepository internal constructor(
    * corso ([UtilityChats.ABANDONED_UTILITY], ricontrollato nella transazione che cancella). Le chat normali, temporanee,
    * fissate e i rami non si toccano mai.
    *
+   * [keep] e' una fotografia: mentre si cancella una chat si puo' riaprire. Per questo [release] si chiede per ultimo, dentro
+   * la transazione: falso se la chat adesso e' in uso, e allora resta. Dopo un vero chi l'ha detto non la riapre piu'; se poi
+   * la cancellazione non riesce, [restore] la rende di nuovo.
+   *
    * @return solo gli id davvero cancellati, da dimenticare anche dalla memoria del processo.
    */
-  suspend fun deleteAbandonedUtilityChats(keep: Collection<Long> = emptyList()): List<Long> =
+  suspend fun deleteAbandonedUtilityChats(
+    keep: Collection<Long> = emptyList(),
+    release: (Long) -> Boolean = { true },
+    restore: (Long) -> Unit = {},
+  ): List<Long> =
     conversationDao.abandonedUtilityIds().filter { it !in keep }.filter { id ->
+      var released = false
       try {
-        delete(id, guard = { conversationDao.isAbandonedUtility(id) })
+        delete(id, guard = { conversationDao.isAbandonedUtility(id) && release(id).also { released = it } })
       } catch (e: kotlinx.coroutines.CancellationException) {
+        if (released) restore(id)
         throw e
       } catch (e: Exception) {
+        if (released) restore(id)
         false
       }
     }
@@ -1779,12 +1826,13 @@ private class PathExchange(
   val answerId: Long,
   /** Solo per uno scambio interrotto: la risposta da telefono bloccato, senza dire quali azioni. */
   val lockedAnswer: String? = null,
-  /** Solo per uno scambio interrotto: [InterruptedTurn.othersSource]. */
+  /** Solo per uno scambio interrotto: [InterruptedTurn.othersSource] e [InterruptedTurn.readSource]. */
   val othersSource: String? = null,
+  val readSource: String? = null,
 )
 
 /** La fonte di un turno interrotto di cui non si sa che cosa aveva letto. */
-private const val UNKNOWN_SOURCE = "una risposta interrotta"
+private const val UNKNOWN_SOURCE = "qualcosa in una risposta interrotta"
 
 /** I passaggi dei turni privati: fuori dal replay, dal riassunto e dalla storia lunga. */
 internal val PRIVATE_OUTCOMES = setOf("private", dev.pampa.pampai.core.assistant.runtime.RESEARCH_OUTCOME, "privacy_invalidated")

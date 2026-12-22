@@ -313,10 +313,6 @@ interface MessageDao {
   @Query("SELECT * FROM messages WHERE id = :id")
   suspend fun get(id: Long): MessageEntity?
 
-  /** Vero se la risposta [id] e la sua domanda non hanno niente da ritrovare ([UtilityChats.THROWAWAY_TEXT]). */
-  @Query("SELECT EXISTS(SELECT 1 FROM messages x WHERE x.id = :id AND ${UtilityChats.THROWAWAY_TEXT})")
-  suspend fun isThrowawayText(id: Long): Boolean
-
   /**
    * F12.pampai.6a · Quanti messaggi la ricerca (`engine-search`, `PampaiSearchIndex`) deve avere nell'indice: quelli
    * conclusi e non vuoti delle conversazioni che non sono temporanee ne' «solo comandi rapidi» ([UtilityChats]). La

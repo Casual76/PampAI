@@ -10,11 +10,15 @@ import dev.antigravity.fluidengine.ai.memory.AiMemoryTurn
 import dev.antigravity.fluidengine.ai.orchestrator.ProviderSwitch
 import dev.pampa.pampai.core.assistant.bridge.SourceBridgePolicy
 import dev.pampa.pampai.core.assistant.db.RunImageInterpretation
+import dev.pampa.pampai.core.assistant.db.EarlierReadings
 import dev.pampa.pampai.core.assistant.db.FailureDetail
 import dev.pampa.pampai.core.assistant.db.InterruptedTurn
 import dev.pampa.pampai.core.assistant.receipts.OperationLedger
 import dev.pampa.pampai.core.assistant.receipts.ReceiptActions
+import dev.pampa.pampai.core.assistant.receipts.InterruptedBefore
 import dev.pampa.pampai.core.assistant.receipts.LedgerAttempt
+import dev.pampa.pampai.core.assistant.receipts.RepeatDoubt
+import dev.pampa.pampai.core.assistant.receipts.RepeatWish
 import dev.antigravity.fluidengine.ai.provider.ToolCall
 import dev.antigravity.fluidengine.ai.tools.ToolExecution
 import dev.antigravity.fluidengine.ai.tools.ToolOutput
@@ -95,11 +99,16 @@ import dev.pampa.pampai.core.assistant.settings.SettingPorts
 import dev.pampa.pampai.core.assistant.settings.SettingUndoPhrases
 import dev.antigravity.fluidengine.storage.EngineSettingsStore
 import dev.pampa.pampai.core.assistant.tools.Dates
+import dev.pampa.pampai.core.assistant.tools.EarlierMessages
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
+import dev.pampa.pampai.core.assistant.tools.PampaiToolTrace
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.MountedCatalog
 import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.core.assistant.tools.Surface
+import dev.pampa.pampai.core.assistant.tools.web.canOfferLink
+import dev.pampa.pampai.core.assistant.tools.web.readSource
+import dev.pampa.pampai.core.assistant.tools.web.sourceOf
 import dev.pampa.pampai.core.assistant.usage.UsageRepository
 import dev.pampa.pampai.core.assistant.variant.PampaiVariant
 import java.time.ZoneId
@@ -151,6 +160,9 @@ const val STOPPED_OUTCOME = "sospesa"
 const val RESEARCH_OUTCOME = "research"
 
 private const val TAG = "AssistantEngine"
+
+/** Gli strumenti che nei loro risultati riportano indirizzi gia' letti, aperti o confermati. */
+private val ADDRESS_TOOLS = setOf("leggi_pagina", "wikipedia", "apri_url")
 
 /**
  * Com'e' finita una domanda, per la notifica e per chi ha chiamato.
@@ -660,7 +672,6 @@ class AssistantEngine @Inject constructor(
     if (!request.shareConfirmed && ((request.source == "share" && anchor !is Anchor.Regenerate) || editedShared)) {
       withContext(Dispatchers.IO) { shareProvenance.markShared(conversationId, started.questionId) }
     }
-    val toolAttempt = operationLedger.attempt(started.conversationId, started.questionId.toString(), started.assistantId, isWrite = { SourceBridgePolicy.actionFor(it, registry.find(it)?.isAction == true) }, reconcile = receiptActions::reconcile)
     // C8: una modifica o una rigenerazione cambia il ramo attivo: i dopo-turno rimasti sul ramo vecchio si fermano.
     if (anchor is Anchor.Edit || anchor is Anchor.Regenerate) invalidateAfterTurn(conversationId)
     // Rigenera e modifica: la domanda e i suoi allegati sono quelli su disco (per "modifica" gli
@@ -668,6 +679,11 @@ class AssistantEngine @Inject constructor(
     if (anchor is Anchor.Regenerate) conversations.message(started.questionId)?.text?.let { run.question = it }
     val attached = if (anchor !is Anchor.Continue) conversations.pendingAttachmentsOf(started.questionId) else request.attachments
     run.request = request.copy(question = run.question, attachments = attached)
+    // Dopo una risposta interrotta il registro guarda anche le azioni gia' partite li'. Un testo condiviso non e' un ordine.
+    val interrupted = conversations.interruptedBefore(started, (anchor as? Anchor.Edit)?.replacing) { RepeatWishes.of(it) == RepeatWish.CONTINUE }
+      .takeIf { it.isNotEmpty() }
+      ?.let { InterruptedBefore(it, if (request.source == "share" && !request.shareConfirmed) RepeatWish.UNCLEAR else RepeatWishes.of(run.question)) }
+    val toolAttempt = operationLedger.attempt(started.conversationId, started.questionId.toString(), started.assistantId, isWrite = { SourceBridgePolicy.actionFor(it, registry.find(it)?.isAction == true) }, interrupted = interrupted, reconcile = receiptActions::reconcile)
     return BegunTurn(conversationId, sessionGeneration, started, editedShared, toolAttempt)
   }
 
@@ -838,8 +854,8 @@ class AssistantEngine @Inject constructor(
     val priorToolNames = history.conversation.exchanges.flatMap { exchange ->
       exchange.messages.filterIsInstance<dev.antigravity.fluidengine.ai.provider.Message.ToolResult>().map { it.name }
     }
-    val priorOthersSource = PersonalityProvenance.priorOthersLabel(priorToolNames)
-      ?: conversations.interruptedOthersSource(conversationId, started.questionId)
+    val earlier = conversations.earlierReadings(conversationId, started.questionId)
+    val priorOthersSource = PersonalityProvenance.priorOthersLabel(priorToolNames) ?: earlier.interruptedOthers
     val toolContext = PampaiToolContext(
       app = context, zone = history.zone, locale = Locale.getDefault(), now = System::currentTimeMillis,
       surface = request.surface, mode = request.mode, actionsEnabled = settings.actionsEnabled,
@@ -868,6 +884,7 @@ class AssistantEngine @Inject constructor(
       priorOthersSource = priorOthersSource,
       settingChanges = settingChanges.takeUnless { request.fromExternalApp },
       attachedContent = history.parts.isNotEmpty() || history.conversation.exchanges.any { it.attachments.isNotEmpty() },
+      earlier = earlierMessages(history, earlier, priorToolNames),
     )
     run.traced = toolContext
 
@@ -885,6 +902,23 @@ class AssistantEngine @Inject constructor(
       history.conversation.loadedCategories += pluginCategory
     }
     return TurnTools(stored, isShareUnconfirmed, toolContext, pluginCategory, pluginGroups)
+  }
+
+  /**
+   * Quello che i messaggi di prima ancora in vista hanno letto e gli indirizzi che vi sono comparsi. Le letture vengono dai
+   * passaggi salvati; [toolNames] (gli strumenti della storia) copre quelli alleggeriti dalla manutenzione.
+   */
+  private fun earlierMessages(history: TurnHistory, earlier: EarlierReadings, toolNames: List<String>): EarlierMessages {
+    val saved = earlier.tools.mapTo(HashSet()) { it.name }
+    val tools = toolNames.filter { it !in saved }.map { PampaiToolTrace(it, "", 0L, ok = true, chars = 0, preview = "") } + earlier.tools
+    val exchanges = history.conversation.exchanges
+    return EarlierMessages(
+      readSource = sourceOf(tools) { ProfileFieldLabels.appLabel(context, it) } ?: earlier.interruptedSource,
+      attached = history.parts.isEmpty() && exchanges.any { it.attachments.isNotEmpty() },
+      texts = exchanges.map { it.question } +
+        exchanges.flatMap { it.messages }.filterIsInstance<Message.ToolResult>().filter { it.name in ADDRESS_TOOLS }.map { it.content },
+      addresses = earlier.addresses,
+    )
   }
 
   /**
@@ -1052,14 +1086,14 @@ class AssistantEngine @Inject constructor(
       preselectedGroups = groups.preselected,
       routerHint = groups.routerHint,
       deepRequested = deep,
-      chipFilter = { chip -> AriaChips.accepts(chip) },
+      chipFilter = { chip -> AriaChips.accepts(chip) && (chip.id != AriaChips.URL || canOfferLink(tools.toolContext, chip.value.orEmpty())) },
       attachmentFallback = { part -> attachments.fallbackText(part) },
       attachments = history.parts,
       // Il servizio scelto resta quello: si cambia solo con la riserva automatica accesa, e mai
       // quando l'utente l'ha scelto lui per questa domanda ("rigenera con...").
       pinProvider = pinProvider,
       prepareToolExecution = { call ->
-        if (SourceBridgePolicy.actionFor(call.name, registry.find(call.name)?.isAction == true)) toolAttempt.prepare(call)
+        if (SourceBridgePolicy.actionFor(call.name, registry.find(call.name)?.isAction == true)) toolAttempt.prepare(call) { doubt -> confirmRepeat(doubt, tools.toolContext, registry) }
         else ToolExecution(java.util.UUID.randomUUID().toString())
       },
       onToolOutput = { call, execution, output ->
@@ -1074,6 +1108,17 @@ class AssistantEngine @Inject constructor(
       turnContext = turnContextText,
       followUps = followUps,
     ).also { observeAskInput?.invoke(it) }
+  }
+
+  /**
+   * Una ripetizione dubbia dopo una risposta interrotta: decide la persona, anche per un'azione fidata. Se e' solo un'azione
+   * simile e lo strumento chiede gia' lui, basta la sua domanda.
+   */
+  private suspend fun confirmRepeat(doubt: RepeatDoubt, ctx: PampaiToolContext, registry: ToolRegistry<PampaiToolContext>): Boolean {
+    val name = doubt.call.name
+    if (!doubt.same && registry.find(name)?.needsConfirmation == true && name !in pampaiSettings.current().trustedActions) return true
+    val (title, detail) = RepeatWishes.confirmation(doubt)
+    return ctx.confirmSafety(PampaiConfirmationGate.REPEAT, title, detail) == null
   }
 
   /** Il salvataggio della risposta in Room, tutto nella transazione della privacy del turno. */
@@ -1305,12 +1350,9 @@ class AssistantEngine @Inject constructor(
       val preferred = ordered.firstOrNull { it.provider.id == result.provider } ?: ordered.firstOrNull()
       launchAfterTurn(conversationId, messageId, memoryTurn, preferred, history.zone)
     }
-    // Temporary conversations do not need a title in persistent history. Nemmeno una chat «solo comandi rapidi»
-    // (UtilityChats: un timer, la torcia chiesti al modello): e' fuori dalla cronologia, e una chiamata al modello per il
-    // suo titolo sarebbe sprecata. Se un turno sostanziale la porta in cronologia, il titolo arriva allora (`autoTitled`
-    // e' ancora falso).
-    if (!locked && !turnPrivacy.privateTurn && !toolContext.deletesCurrentConversation && stored != null && !stored.autoTitled && !stored.temporary &&
-      !runCatching { conversations.isUtilityOnly(conversationId) }.getOrDefault(false)) {
+    // Temporary conversations do not need a title in persistent history. Una chat «solo comandi rapidi» (UtilityChats) non
+    // passa di qui: il titolo arriva con la prima risposta del modello, che la porta in cronologia.
+    if (!locked && !turnPrivacy.privateTurn && !toolContext.deletesCurrentConversation && stored != null && !stored.autoTitled && !stored.temporary) {
       // Prima chi ha appena risposto: se il primo della lista era al limite per la domanda,
       // lo e' anche per il titolo, e chiederglielo lo stesso vuol dire non avere il titolo.
       val forTitle = ordered.sortedBy { it.provider.id != result.provider }
@@ -1448,7 +1490,7 @@ class AssistantEngine @Inject constructor(
     val reading = PersonalityProvenance.classify(ctx.traces, ctx.untrustedInput, ctx.priorOthersSource) {
       ProfileFieldLabels.appLabel(context, it)
     }
-    return InterruptedTurn(reading.label.takeIf { reading.kind == PersonalityProvenance.Kind.OTHERS_MESSAGES })
+    return InterruptedTurn(reading.label.takeIf { reading.kind == PersonalityProvenance.Kind.OTHERS_MESSAGES }, readSource(ctx)?.label)
   }
 
   /**
@@ -1514,7 +1556,7 @@ class AssistantEngine @Inject constructor(
     val call = tool?.let { ToolCall("quick:${turn.questionId}", it.name, args) }
     var execution: ToolExecution? = null
     val output = if (tool == null || call == null) null else try {
-      execution = toolAttempt.prepare(call)
+      execution = toolAttempt.prepare(call, explicit = true)
       tool.run(args, ctx, execution).also { toolAttempt.onOutput(call, execution, it) }
     } catch (e: CancellationException) {
       if (execution != null && SourceBridgePolicy.actionFor(tool.name, tool.isAction)) withContext(NonCancellable) {
@@ -2233,11 +2275,11 @@ class AssistantEngine @Inject constructor(
    * Le chat «solo comandi rapidi» lasciate ([dev.pampa.pampai.core.assistant.db.UtilityChats]) se ne vanno con le
    * temporanee: da disco e dalla memoria del processo. Mai quelle aperte adesso (la chat dell'app e quella dell'overlay,
    * lette qui e non da chi chiama: chi ci sta dentro puo' continuare a scriverci), mai [keep], mai una con un turno in
-   * corso, mai una chat normale.
+   * corso, mai una chat normale. Una riaperta nel frattempo la tiene [AssistantRuntime.releaseChat].
    */
   suspend fun dropAbandonedUtility(keep: Long? = null) {
     val open = runCatching { runtime.protectedConversationIds() }.getOrDefault(emptySet()) + setOfNotNull(keep)
-    runCatching { conversations.deleteAbandonedUtilityChats(open) }.getOrDefault(emptyList()).forEach { forget(it) }
+    runCatching { conversations.deleteAbandonedUtilityChats(open, runtime::releaseChat, runtime::restoreChat) }.getOrDefault(emptyList()).forEach { forget(it) }
   }
 }
 

@@ -59,8 +59,11 @@ class PampaiConfirmationGate @Inject constructor(
   fun resolve(id: Long, confirmed: Boolean) = gate.resolve(id, confirmed)
 
   companion object {
+    /** Il nome con cui si chiede una ripetizione dubbia dopo una risposta interrotta: non e' uno strumento. */
+    const val REPEAT = "ripeti_azione"
+
     /** I tool che non si possono mai mettere fra le azioni fidate. */
-    val NEVER_TRUSTED: Set<String> = setOf("chiama", "store_installa", "store_aggiorna_tutto", "evento_elimina", "dimentica", "ricorda", "imposta")
+    val NEVER_TRUSTED: Set<String> = setOf("chiama", "store_installa", "store_aggiorna_tutto", "evento_elimina", "dimentica", "ricorda", "imposta", REPEAT)
 
     fun canTrust(tool: String): Boolean =
       tool !in NEVER_TRUSTED && !tool.endsWith("_elimina") && !tool.endsWith("_rimuovi") && !tool.endsWith("_installa")

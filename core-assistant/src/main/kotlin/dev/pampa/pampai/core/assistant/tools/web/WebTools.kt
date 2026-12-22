@@ -189,7 +189,10 @@ class LeggiPaginaTool internal constructor(private val fetch: suspend (String) -
     }
     val doc = catchingNetwork { fetch(url) }
       .getOrElse { return ToolOutput.error(if (it is SafeFetch.Refused) it.message ?: "indirizzo non consentito" else "pagina non raggiungibile: ${it.message ?: "rete"}") }
-    val links = doc.select("a[href]").map { it.absUrl("href") }
+    // Tutti i collegamenti della pagina, prima di togliere menu e piè di pagina, finché ci stanno.
+    var room = TurnAddresses.MAX_LINK_CHARS
+    val links = doc.select("a[href]").asSequence().map { it.absUrl("href") }.takeWhile { link -> room -= link.length; room >= 0 }.toList()
+    val allLinks = room >= 0 && !doc.hasAttr(SafeFetch.CUT)
     doc.select("script, style, nav, footer, header, aside, noscript, iframe, form, svg, [role=navigation], [aria-hidden=true]").remove()
     val main = doc.selectFirst("article") ?: doc.selectFirst("main") ?: doc.body()
     val text = main?.text()?.replace(Regex("\\s{2,}"), " ")?.trim().orEmpty()
@@ -201,7 +204,7 @@ class LeggiPaginaTool internal constructor(private val fetch: suspend (String) -
     ctx.sources.addWeb(listOfNotNull(AnswerSources.web(readAt, doc.title(), null, AnswerSources.PROVIDER_PAGE)))
     ctx.addresses.add(readAt)
     ctx.addresses.addText(chunk)
-    links.forEach(ctx.addresses::add)
+    ctx.addresses.addLinks(links, allLinks)
     return ToolText.output(PAGE_CHARS + 600) {
       line("titolo", doc.title().ifBlank { url })
       line("url", url)
@@ -223,7 +226,8 @@ class WikipediaTool : AiTool<PampaiToolContext> {
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     val query = args.str("voce") ?: return ToolOutput.error("manca la voce")
-    val lang = args.str("lingua")?.lowercase()?.take(2) ?: "it"
+    // La lingua diventa parte dell'host: solo due lettere.
+    val lang = args.str("lingua")?.lowercase()?.take(2)?.takeIf { code -> code.length == 2 && code.all { it in 'a'..'z' } } ?: "it"
     val encoded = URLEncoder.encode(query, "UTF-8")
     val search = catchingNetwork { ctx.http.getJson("https://$lang.wikipedia.org/w/api.php?action=opensearch&limit=1&format=json&search=$encoded", headers).body }
       .getOrElse { return ToolOutput.error("Wikipedia non raggiungibile: ${it.message ?: "rete"}") }
@@ -325,6 +329,9 @@ internal object SafeFetch {
 
   class Refused(message: String) : Exception(message)
 
+  /** Il segno, sul documento, di una pagina scaricata solo fino a [MAX_BODY_BYTES]. */
+  const val CUT = "pampai-tagliata"
+
   /** Una pagina del web pubblico, coi controlli di [resolveAndCheck] e pinning dell'indirizzo a ogni salto. Cancellabile (C13). */
   suspend fun document(url: String): Document = fetchResolved(url) { resolveAndCheck(it) }
 
@@ -354,6 +361,7 @@ internal object SafeFetch {
         }
         hop.status >= 400 || hop.status < 200 -> throw IllegalStateException("il sito ha risposto ${hop.status}")
         else -> return Jsoup.parse(ByteArrayInputStream(hop.body), hop.charset, current)
+          .also { if (hop.body.size >= MAX_BODY_BYTES) it.attr(CUT, "") }
       }
     }
     throw Refused("troppi redirect")

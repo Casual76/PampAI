@@ -6,6 +6,10 @@ import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.provider.ToolCall
 import dev.antigravity.fluidengine.ai.tools.*
 import dev.pampa.pampai.core.assistant.db.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
@@ -142,6 +146,84 @@ class OperationLedgerTest {
       val first = ledger.attempt(1, "q", 2, { true }).prepare(call())
       val changed = ToolCall("different", "timer_crea", buildJsonObject { put("durata", "dieci minuti") })
       assertEquals(first.operationId, blocked { ledger.attempt(1, "q", 3, { true }).prepare(changed) }.previous.operationId)
+    } finally { db.close() }
+  }
+
+  /** Dopo una risposta interrotta (revisione del 22/12): la tabella delle ripetizioni, sul registro. */
+  @Test fun interruptedWritesAreCheckedByWish() = runBlocking {
+    val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+    try {
+      val ledger = OperationLedger(db)
+      suspend fun before(lineage: String, output: ToolOutput?) {
+        val attempt = ledger.attempt(1, lineage, 2, { true })
+        val execution = attempt.prepare(call())
+        output?.let { attempt.onOutput(call(), execution, it) }
+      }
+      val done = ToolOutput("fatto", result = ToolResultDetails(ToolOutcome.COMPLETED))
+      before("fatta", done)
+      before("respinta", ToolOutput("no", result = ToolResultDetails(ToolOutcome.ERROR, error = ToolError("confirmation_not_granted", "no"))))
+      before("sospesa", null)
+      var asked = 0
+      var turn = 100
+      suspend fun next(lineage: String, wish: RepeatWish, yes: Boolean = false, explicit: Boolean = false, call: ToolCall = call()): Boolean {
+        asked = 0
+        val attempt = ledger.attempt(1, "dopo-${++turn}", turn.toLong(), { true }, InterruptedBefore(setOf(lineage), wish))
+        return try { attempt.prepare(call, explicit) { asked++; yes }; true } catch (_: PreviousOperationRequiresDecision) { false }
+      }
+      assertFalse("continua: la ricevuta", next("fatta", RepeatWish.CONTINUE)); assertEquals(0, asked)
+      assertTrue("di nuovo: riparte", next("fatta", RepeatWish.AGAIN)); assertEquals(0, asked)
+      assertFalse("dubbio, no", next("fatta", RepeatWish.UNCLEAR)); assertEquals(1, asked)
+      assertTrue("dubbio, si'", next("fatta", RepeatWish.UNCLEAR, yes = true)); assertEquals(1, asked)
+      assertTrue("un comando rapido e' un ordine", next("fatta", RepeatWish.CONTINUE, explicit = true)); assertEquals(0, asked)
+      assertTrue("respinta: non era partita", next("respinta", RepeatWish.CONTINUE)); assertEquals(0, asked)
+      assertFalse("sospesa: si chiede", next("sospesa", RepeatWish.CONTINUE)); assertEquals(1, asked)
+      assertTrue("un'altra domanda non c'entra", next("mai-vista", RepeatWish.CONTINUE)); assertEquals(0, asked)
+      val other = ToolCall("altro", "evento_crea", buildJsonObject { put("titolo", "Un altro") })
+      assertTrue("argomenti diversi in una richiesta nuova", next("fatta", RepeatWish.UNCLEAR, call = other)); assertEquals(0, asked)
+      val spelled = ToolCall("scritto", "evento_crea", buildJsonObject { put("titolo", " PROVA "); put("note", "") })
+      assertFalse("la stessa scritta diversa", next("fatta", RepeatWish.CONTINUE, call = spelled)); assertEquals(0, asked)
+
+      // Con due azioni diverse «di nuovo» non dice quale: si chiede.
+      ledger.attempt(1, "fatta-bis", 3, { true }).let { it.onOutput(other, it.prepare(other), done) }
+      val two = ledger.attempt(1, "dopo-due", 300, { true }, InterruptedBefore(setOf("fatta", "fatta-bis"), RepeatWish.AGAIN))
+      asked = 0
+      two.prepare(call()) { asked++; true }
+      assertEquals(1, asked)
+      // Confermata una volta, la seconda chiamata uguale nello stesso turno la ferma la regola di sempre, senza richiedere.
+      blocked { two.prepare(call("ancora")) { asked++; true } }
+      assertEquals(1, asked)
+    } finally { db.close() }
+  }
+
+  /** Due chiamate uguali partite insieme: una domanda, un'azione. */
+  @Test fun parallelRepeatsAskOnceAndRunOnce() = runBlocking {
+    val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+    try {
+      val ledger = OperationLedger(db)
+      ledger.attempt(1, "prima", 2, { true }).prepare(call())
+      val attempt = ledger.attempt(1, "dopo", 4, { true }, InterruptedBefore(setOf("prima"), RepeatWish.UNCLEAR))
+      val asked = java.util.concurrent.atomic.AtomicInteger()
+      val sent = (1..4).map { n ->
+        async(Dispatchers.IO) { runCatching { attempt.prepare(call("insieme-$n")) { asked.incrementAndGet(); delay(50); true } }.isSuccess }
+      }.awaitAll()
+      assertEquals(1, asked.get())
+      assertEquals(1, sent.count { it })
+      assertEquals(1, db.operations().writesOf(1).count { it.lineageId == "dopo" })
+    } finally { db.close() }
+  }
+
+  /** Un esito incerto che si riesce a rileggere e' concluso: niente domanda. */
+  @Test fun interruptedUncertainWriteIsReadBackFirst() = runBlocking {
+    val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+    try {
+      val ledger = OperationLedger(db)
+      ledger.attempt(1, "prima", 2, { true }).prepare(call())
+      val attempt = ledger.attempt(1, "dopo", 4, { true }, InterruptedBefore(setOf("prima"), RepeatWish.CONTINUE)) {
+        ToolOutput("riletto", result = ToolResultDetails(ToolOutcome.COMPLETED))
+      }
+      val e = blocked { attempt.prepare(call("continua")) { fail("non si chiede"); true } }
+      assertEquals(ToolOutcome.COMPLETED, e.previous.toReceipt().result.outcome)
+      assertFalse(e.message!!, e.message!!.contains("Prova"))
     } finally { db.close() }
   }
 

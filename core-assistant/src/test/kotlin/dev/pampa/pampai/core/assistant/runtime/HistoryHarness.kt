@@ -39,6 +39,7 @@ import dev.pampa.pampai.core.assistant.memory.MemoryVault
 import dev.pampa.pampai.core.assistant.music.FluidifyClient
 import dev.pampa.pampai.core.assistant.permissions.PermissionGate
 import dev.pampa.pampai.core.assistant.receipts.OperationLedger
+import dev.pampa.pampai.core.assistant.receipts.ReceiptActions
 import dev.pampa.pampai.core.assistant.reminders.ReminderRepository
 import dev.pampa.pampai.core.assistant.remote.RemoteSwitches
 import dev.pampa.pampai.core.assistant.research.ResearchClock
@@ -116,6 +117,9 @@ internal class HistoryHarness(
   @Volatile var turnPrivacy: (String) -> TurnPrivacy = { q -> publicTurn(q) }
   @Volatile var webSearchHandler: (suspend (ChatRequest) -> ChatTurn)? = null
 
+  /** Il cancello delle conferme della chat: le prove rispondono da qui. */
+  val confirmations = AiConfirmationGate()
+
   val remote: RemoteSwitches = mockk(relaxed = true)
   val mockFoundation: DurableFoundation = mockk(relaxed = true)
   val engine: AssistantEngine
@@ -124,7 +128,7 @@ internal class HistoryHarness(
     val appSettings = mockk<PampaiSettingsStore>()
     coEvery { appSettings.current() } answers { pampai }
     every { appSettings.settings } answers { MutableStateFlow(pampai) }
-    val gate = PampaiConfirmationGate(AiConfirmationGate(), appSettings)
+    val gate = PampaiConfirmationGate(confirmations, appSettings)
     val runtime = liveRuntime ?: mockk<AssistantRuntime>(relaxed = true).also { rt ->
       val selection = mockk<ModelSelection>(relaxed = true)
       every { selection.state } returns MutableStateFlow(ModelPickerState())
@@ -176,7 +180,9 @@ internal class HistoryHarness(
       attachmentReader, gate,
       AiDiagnosticsLog(capacity = 30), usage, http, ScreenContextStore(), PermissionGate(context),
       ReminderRepository(context, db.reminders()), FluidifyClient(context), remote,
-      mockk(relaxed = true), OperationLedger(db), mockk(relaxed = true), budgets, research,
+      mockk(relaxed = true), OperationLedger(db),
+      // Nessuna fonte da rileggere: un esito incerto resta incerto.
+      mockk<ReceiptActions>(relaxed = true) { coEvery { reconcile(any()) } returns null }, budgets, research,
       freeOnly, PampaiVariant.Release, MemoryExtractorFactory(factory, settingsStore, freeOnly, usage),
     ).also { built -> built.observeAskInput = { askInputs += it } }
   }

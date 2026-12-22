@@ -111,7 +111,7 @@ class ImpostaSafetyBeltsTest {
       val ctx = world.ctx(question = "Leggimi le notifiche", priorOthersSource = "WhatsApp")
       val out = world.impose(ctx, "cancella_ricordi")
       assertTrue(out.notConfirmed())
-      assertTrue(world.asked.single().second!!.contains("Dopo aver letto"))
+      assertTrue(world.asked.single().second!!.contains("Prima avevo letto WhatsApp."))
       assertEquals(0, world.ports.forgotAll)
     }
   }

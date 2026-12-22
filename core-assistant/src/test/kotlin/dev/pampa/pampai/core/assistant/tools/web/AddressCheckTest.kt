@@ -24,6 +24,7 @@ import dev.pampa.pampai.core.assistant.runtime.HistoryHarness
 import dev.pampa.pampai.core.assistant.runtime.PampaiConfirmationGate
 import dev.pampa.pampai.core.assistant.settings.SettingWorld
 import dev.pampa.pampai.core.assistant.settings.notConfirmed
+import dev.pampa.pampai.core.assistant.tools.EarlierMessages
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import dev.pampa.pampai.core.assistant.tools.Surface
 import dev.pampa.pampai.core.assistant.tools.TracedTool
@@ -210,6 +211,165 @@ class AddressCheckTest {
     } finally {
       scope.cancel()
       db.close()
+    }
+  }
+
+  // ── Pagine grandi (revisione del 22/12) ───────────────────────────────────────────────────────────────────────────
+
+  @Test fun addressFromAHugePageIsFree() = runBlocking {
+    val ctx = w.ctx(question = "Leggi il catalogo e l'ultima scheda")
+    page("https://catalogo.invalid/", "Catalogo. " + (1..100_000).joinToString("") { """<a href="/p/$it">x</a>""" })
+    page("https://catalogo.invalid/p/100000")
+    page("https://catalogo.invalid/altra")
+    assertFalse(read.go(ctx, "https://catalogo.invalid/").isError)
+    assertFalse(read.go(ctx, "https://catalogo.invalid/p/100000").isError)
+    assertTrue("indirizzo presente nel catalogo", w.asked.isEmpty())
+    // Tutto controllato: di uno che manca si dice che non c'era.
+    assertFalse(read.go(ctx, "https://catalogo.invalid/altra").isError)
+    assertTrue(w.asked.single().second!!.contains("non era nella tua domanda"))
+    assertTrue(ctx.addresses.complete)
+  }
+
+  /** Oltre il limite non si sa se l'indirizzo c'era: si chiede dicendo questo, e una volta sola. */
+  @Test fun beyondTheLimitItSaysSo() = runBlocking {
+    val ctx = w.ctx(question = "Leggi il catalogo e poi https://domanda.invalid/a")
+    val deep = "https://uno.invalid/" + "cartella/".repeat(200)
+    listOf("https://domanda.invalid/a", "https://trovata.invalid/b").forEach(::page)
+    ctx.addresses.addLinks((1..9_000).map { "$deep$it" })
+    ctx.trace(w.read("leggi_pagina"))
+    assertFalse(ctx.addresses.complete)
+    // La domanda e i risultati di una ricerca fatta dopo hanno il loro posto.
+    val search = TracedTool(CercaWebTool { results("https://trovata.invalid/b") })
+    assertFalse(search.run(args("domanda" to "la scheda di prova"), ctx).isError)
+    listOf("https://domanda.invalid/a", "https://trovata.invalid/b").forEach { assertFalse(read.go(ctx, it).isError) }
+    assertTrue(w.asked.isEmpty())
+    // Pieno anche il loro: un indirizzo confermato resta comunque.
+    (1..9_000).forEach { ctx.addresses.add("https://due.invalid/" + "cartella/".repeat(200) + it) }
+    page("https://nuovo.invalid/a")
+    repeat(3) { assertFalse(read.go(ctx, "https://nuovo.invalid/a").isError) }
+    val detail = w.asked.single().second!!
+    assertTrue(detail, detail.contains("https://nuovo.invalid/a") && detail.contains(WHY_ASK_UNCHECKED) && !detail.contains("non era nella tua domanda"))
+    // Dove il tocco non c'e', il motivo e' lo stesso.
+    val locked = w.ctx(locked = true).also { it.trace(w.read("leggi_pagina")); it.addresses.addLinks(emptyList(), all = false) }
+    assertTrue(read.go(locked, "https://nuovo.invalid/b").text.contains(NO_TAP_UNCHECKED))
+  }
+
+  /** Una pagina scaricata solo in parte: i collegamenti del resto non si sono visti. */
+  @Test fun cutPageIsNotFullyChecked() = runBlocking {
+    val cut = TracedTool(LeggiPaginaTool { url -> Jsoup.parse("<p>Testo</p><a href='/a'>a</a>", url).also { it.attr(SafeFetch.CUT, "") } })
+    val ctx = no.ctx(question = "Leggi il sito di prova")
+    assertFalse(cut.go(ctx, "https://lungo.invalid/").isError)
+    assertTrue(read.go(ctx, "https://lungo.invalid/zzz").notConfirmed())
+    assertTrue(no.asked.single().second!!.contains(WHY_ASK_UNCHECKED))
+  }
+
+  /** Due strumenti partiti insieme sullo stesso indirizzo nuovo: un tocco solo. */
+  @Test fun parallelToolsAskOnce() = runBlocking {
+    browser()
+    page("https://nuovo.invalid/a")
+    val gate = PampaiConfirmationGate(AiConfirmationGate(), w.pampai)
+    val turn = gate.forTurn()
+    val ctx = w.ctx(gate = gate).also { it.trace(w.read("notifiche_recenti")) }
+    val both = listOf(read, open).map { tool -> async(Dispatchers.IO) { withContext(turn) { tool.go(ctx, "https://nuovo.invalid/a") } } }
+    val pending = withTimeout(5_000) { turn.gate.current.filterNotNull().first() }
+    turn.gate.resolve(pending.id, true)
+    withTimeout(5_000) { both.forEach { assertFalse(it.await().isError) } }
+    assertNull(turn.gate.current.value)
+  }
+
+  // ── Quello che si era letto prima (revisione del 22/12) ───────────────────────────────────────────────────────────
+
+  /** Una pagina letta nel messaggio precedente e ancora in vista vale come una letta adesso, e la conferma lo dice. */
+  @Test fun earlierReadingAsksAndSaysSo() = runBlocking {
+    page("https://nuovo.invalid/a")
+    listOf(
+      "una mail" to no.ctx(priorOthersSource = "una mail"),
+      "una pagina web" to no.ctx(earlier = EarlierMessages(readSource = "una pagina web")),
+      "un allegato" to no.ctx(attached = true, earlier = EarlierMessages(attached = true)),
+    ).forEach { (source, ctx) ->
+      no.asked.clear()
+      assertTrue(source, read.go(ctx, "https://nuovo.invalid/a").notConfirmed())
+      val detail = no.asked.single().second!!
+      assertTrue(detail, detail.endsWith("Prima avevo letto $source."))
+    }
+    no.asked.clear()
+    val now = no.ctx(priorOthersSource = "una mail").also { it.trace(no.read("leggi_pagina")) }
+    assertTrue(read.go(now, "https://nuovo.invalid/a").notConfirmed())
+    assertFalse("letta in questo messaggio", no.asked.single().second!!.contains("Prima avevo letto"))
+    assertTrue(fetched.isEmpty())
+  }
+
+  /** Dal motore vero: si cerca, e nel messaggio dopo si apre un risultato (libero) o un indirizzo nuovo (col tocco). */
+  @Test fun engineRemembersTheWebPageOfTheLastMessage() = runBlocking {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    w.app.deleteDatabase("indirizzi-prima.db")
+    val db = Room.databaseBuilder(w.app, PampaiDatabase::class.java, "indirizzi-prima.db").build()
+    try {
+      page("https://pagina.invalid/", "Orari su orari.invalid/linea6.")
+      val holder = run {
+        val tools = listOf(read, TracedTool(CercaWebTool { results("https://trovata.invalid/a") }))
+        val registry = dev.antigravity.fluidengine.ai.tools.ToolRegistry<PampaiToolContext>(tools, listOf(dev.pampa.pampai.core.assistant.tools.PampaiGroup.WEB))
+        val catalog = dev.pampa.pampai.core.assistant.tools.MountedCatalog(registry, dev.pampa.pampai.core.assistant.tools.ariaRouter(registry),
+          dev.pampa.pampai.core.assistant.tools.summaryOf(registry), emptyList(), emptySet())
+        mockk<dev.pampa.pampai.core.assistant.tools.RegistryHolder>().also { every { it.catalog } returns kotlinx.coroutines.flow.MutableStateFlow(catalog) }
+      }
+      val h = HistoryHarness(w.app, db, scope, holder = holder)
+      val chat = h.newChat()
+      fun calls(vararg steps: Pair<String, String>) {
+        val left = ArrayDeque(steps.toList())
+        h.streamHandler = {
+          left.removeFirstOrNull()?.let { (tool, args) -> HistoryHarness.toolCall(tool, args, "c-${left.size}-$tool") }
+            ?: listOf(HistoryHarness.text("Fatto."), HistoryHarness.finish())
+        }
+      }
+      h.ask(chat, "Ciao")
+      assertNull("senza letture non cambia niente", readSource(h.askInputs.last().toolContext))
+      calls("cerca_web" to """{"domanda":"orari di prova"}""", "leggi_pagina" to """{"url":"https://trovata.invalid/a"}""", "leggi_pagina" to """{"url":"https://pagina.invalid/"}""")
+      page("https://trovata.invalid/a")
+      h.ask(chat, "Cerca gli orari e leggi https://pagina.invalid/")
+      calls()
+      suspend fun check(engine: HistoryHarness) {
+        engine.ask(chat, "Apri gli orari")
+        val ctx = engine.askInputs.last().toolContext
+        val source = readSource(ctx)!!
+        assertTrue(source.before)
+        assertEquals("una pagina web", source.label)
+        listOf("https://trovata.invalid/a", "https://pagina.invalid/", "https://orari.invalid/linea6").forEach { assertEquals(it, ctx.addresses.find(it)) }
+        assertNull(ctx.addresses.find("https://nuovo.invalid/a"))
+      }
+      check(h)
+      check(HistoryHarness(w.app, db, scope, holder = holder))
+      // Un comando rapido o una risposta senza strumenti non contano come letture; una chat nuova riparte da zero.
+      val fresh = h.newChat()
+      h.ask(fresh, "Ciao")
+      h.ask(fresh, "E poi?")
+      assertNull(readSource(h.askInputs.last().toolContext))
+    } finally {
+      scope.cancel()
+      db.close()
+    }
+  }
+
+  /** Il pulsante di un collegamento: dopo una lettura un indirizzo nuovo ci sta solo se si legge tutto. */
+  @Test fun linkButtonsShowTheWholeAddress() {
+    val long = "https://nuovo.invalid/pagina?nota=" + "abc".repeat(30)
+    assertTrue(canOfferLink(w.ctx(), long))
+    val ctx = w.afterNotices("Leggi le notifiche")
+    assertFalse(canOfferLink(ctx, long))
+    assertTrue(canOfferLink(ctx, "https://nuovo.invalid/a"))
+    ctx.addresses.add(long)
+    assertTrue(canOfferLink(ctx, long))
+  }
+
+  /** La lingua di Wikipedia diventa parte dell'host: solo due lettere. */
+  @Test fun wikipediaLanguageIsTwoLetters() = runBlocking {
+    val hosts = mutableListOf<String>()
+    val http = mockk<dev.antigravity.fluidengine.ai.net.AiHttp>()
+    coEvery { http.getJson(any(), any()) } answers { hosts += firstArg<String>().substringBefore("/w/"); error("ferma") }
+    val ctx = mockk<PampaiToolContext>().also { every { it.http } returns http }
+    listOf("en" to "en", "x/" to "it", "e." to "it", "e" to "it", "Francese" to "fr").forEach { (asked, host) ->
+      WikipediaTool().run(args("voce" to "prova", "lingua" to asked), ctx)
+      assertEquals("https://$host.wikipedia.org", hosts.last())
     }
   }
 

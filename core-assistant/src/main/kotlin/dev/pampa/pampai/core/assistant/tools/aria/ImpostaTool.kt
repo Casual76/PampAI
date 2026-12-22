@@ -89,6 +89,9 @@ class ImpostaTool : AiTool<PampaiToolContext> {
       ProfileFieldLabels.appLabel(ctx.app, pkg)
     }
     val source = reading.label?.takeIf { reading.kind != PersonalityProvenance.Kind.NONE }
+    // La fonte di un messaggio di prima conta solo se in questo non ci sono messaggi di altri (stesso ordine di `classify`).
+    val sourceBefore = reading.kind == PersonalityProvenance.Kind.OTHERS_MESSAGES &&
+      PersonalityProvenance.classify(ctx.traces, ctx.untrustedInput).kind != PersonalityProvenance.Kind.OTHERS_MESSAGES
     val explicit = PersonalityProvenance.userExplicitlyRequestedPersonalityChange(ctx.userQuestion)
     if (key == "come_risponde" && action != "annulla" && reading.kind == PersonalityProvenance.Kind.OTHERS_MESSAGES && !explicit) {
       return refused(OTHERS_MESSAGES)
@@ -96,7 +99,7 @@ class ImpostaTool : AiTool<PampaiToolContext> {
     val request = SettingRequest(
       key = key, value = raw(args, "valore"), scope = raw(args, "ambito"), action = action, reason = raw(args, "motivo"),
       conversationId = ctx.conversationId, messageId = ctx.messageId, sourceLabel = source, surface = ctx.surface, zone = ctx.zone,
-      afterReading = source != null || ctx.attachedContent,
+      afterReading = source != null || ctx.attachedContent, sourceBefore = sourceBefore,
     )
 
     // 2-3. Un lucchetto per turno: chiamate parallele nello stesso giro non superano mai i tre cambi (incluso `annulla`, B-1).
@@ -169,7 +172,8 @@ class ImpostaTool : AiTool<PampaiToolContext> {
   /** Il foglio di conferma, con la fonte letta; per i cambi di DC-20 vale solo il tocco. Null se si può procedere. */
   private suspend fun ask(ctx: PampaiToolContext, confirm: SettingConfirm, request: SettingRequest): ToolOutput? {
     val source = request.sourceLabel ?: "un allegato".takeIf { confirm.touchOnly }
-    val detail = confirm.detail + (source?.let { "\nDopo aver letto $it." } ?: "")
+    val before = if (request.sourceLabel != null) request.sourceBefore else ctx.earlier.attached
+    val detail = confirm.detail + (source?.let { if (before) "\nPrima avevo letto $it." else "\nDopo aver letto $it." } ?: "")
     return if (confirm.touchOnly) ctx.confirmTouch(NAME, confirm.title, detail) else ctx.confirmSafety(NAME, confirm.title, detail)
   }
 

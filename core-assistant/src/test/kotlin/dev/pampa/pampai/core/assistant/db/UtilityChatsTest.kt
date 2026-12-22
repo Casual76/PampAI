@@ -36,6 +36,10 @@ import org.robolectric.annotation.Config
  * Le chat «solo comandi rapidi» ([UtilityChats]) sul repository vero, con Room in memoria e la ricerca vera: fuori dalla
  * cronologia, dall'ultima chat, dalla ricerca e dal conteggio; dentro di nuovo, con tutta la storia, appena un turno e'
  * sostanziale; cancellate solo quando sono state lasciate. Lo schema resta quello della v15.
+ *
+ * Fino al 21/12/2026 era usa e getta anche un turno del modello coi soli strumenti del telefono, prima qualunque (scelta del
+ * 14/12), poi coi soli testi brevi. Cosi' si perdevano risposte brevi ma vere («Il codice del portone e' 4821»). Dal 22/12
+ * lo e' solo un comando rapido `local`: le prove che volevano il contrario sono state girate.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -128,19 +132,21 @@ class UtilityChatsTest {
     assertEquals(2, repo.observeMessages(timer).first().size)
   }
 
-  @Test fun modelEphemeralToolChatIsHidden() = runBlocking {
+  /** Al contrario del 14/12: una risposta del modello resta, qualunque strumento abbia chiamato. */
+  @Test fun modelAnswerIsNeverThrowaway() = runBlocking {
     val torch = chat("puoi accendere la torcia?")
-    model(torch, "puoi accendere un attimo la torcia?", listOf("torcia"))
+    model(torch, "puoi accendere un attimo la torcia?", listOf("torcia"), "Fatto.")
     val timer = chat("mettimi un timer")
     model(timer, "mettimi un timer per la pasta di 8 minuti per favore", listOf("apri_categoria", "timer_crea"))
     val volume = chat("alza il volume")
     model(volume, "alza un po' il volume dei media", listOf("volume", "musica_volume"))
 
-    assertTrue(listed().isEmpty())
-    assertNull(repo.latest())
-    listOf(torch, timer, volume).forEach { assertTrue("$it", repo.isUtilityOnly(it)); assertTrue(indexedMessages(it).isEmpty()) }
-    assertTrue(found("torcia").isEmpty())
-    assertTrue(found("pasta").isEmpty())
+    assertEquals(setOf(torch, timer, volume), listed().toSet())
+    assertEquals(volume, repo.latest()?.id)
+    listOf(torch, timer, volume).forEach { assertFalse("$it", repo.isUtilityOnly(it)); assertEquals(2, indexedMessages(it).size) }
+    assertEquals(setOf(torch), found("torcia"))
+    assertEquals(setOf(timer), found("pasta"))
+    assertTrue(repo.deleteAbandonedUtilityChats().isEmpty())
   }
 
   @Test fun substantiveToolsKeepChatVisible() = runBlocking {
@@ -210,7 +216,7 @@ class UtilityChatsTest {
 
   @Test fun settingCardOnTorchTurnIsVisible() = runBlocking {
     val cid = chat("torcia e tema")
-    val turn = model(cid, "accendi la torcia", listOf("torcia"))
+    val turn = quick(cid, "accendi la torcia")
     assertTrue(listed().isEmpty())
     val card = PersistedMemoryNotice(id = "setting-c2", kind = PersistedMemoryNotice.KIND_SETTING_CHANGED, text = "Ho messo il tema scuro",
       atMillis = clock, settingChangeId = "c2")
@@ -237,7 +243,7 @@ class UtilityChatsTest {
     val photo = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", "foto.jpg", byteArrayOf(1, 2, 3))
     model(attached, "accendi la torcia, ti mando la foto", listOf("torcia"), attachments = listOf(photo))
     val remembered = chat("sveglia per l'esame")
-    val turn = model(remembered, "mettimi la sveglia alle 7 che domani ho l'esame di guida", listOf("sveglia_crea"))
+    val turn = quick(remembered, "svegliami alle 7")
     assertEquals(listOf(attached), listed())
     val notice = PersistedMemoryNotice(id = "n1", kind = "SAVED", memoryId = "m1", text = "Domani ha l'esame di guida", atMillis = clock)
     assertTrue(repo.appendMemoryNotices(turn.assistantId, listOf(notice)))
@@ -299,7 +305,9 @@ class UtilityChatsTest {
     val active = chat("torcia aperta")
     quick(active, "accendi la torcia")
     val overlay = chat("volume dall'overlay")
-    model(overlay, "alza il volume", listOf("volume"))
+    quick(overlay, "alza il volume")
+    val torch = chat("torcia chiesta al modello")
+    model(torch, "mi accendi un attimo la torcia?", listOf("torcia"), "Fatto.")
     val streaming = chat("timer e poi")
     quick(streaming, "timer di 1 minuto")
     val second = repo.startTurn(streaming, Anchor.Continue, "e che ore sono a Tokyo?", AskMode.TEXT, emptyList(), tick())
@@ -318,23 +326,12 @@ class UtilityChatsTest {
     assertNull(repo.conversation(abandoned))
     assertTrue(db.messages().listByConversation(abandoned).isEmpty())
     assertTrue(db.runs().listByConversation(abandoned).isEmpty())
-    listOf(active, overlay, streaming, normal, pinned, temporary).forEach { assertTrue("$it", repo.conversation(it) != null) }
+    listOf(active, overlay, streaming, normal, pinned, temporary, torch).forEach { assertTrue("$it", repo.conversation(it) != null) }
     // Lasciata anche quella aperta (e finita la risposta in corso), la pulizia successiva le prende.
     repo.complete(second.assistantId, "A Tokyo sono le 3.", emptyList())
     repo.addFailedRun(streaming, second.assistantId, clock, tick(), LOCAL_OUTCOME, null)
     assertEquals(listOf(active, streaming), repo.deleteAbandonedUtilityChats(keep = listOf(overlay)))
-    assertEquals(listOf(normal, pinned).toSet(), listed().toSet())
-  }
-
-  @Test fun runMarkerOnlyForEphemeralToolTurns() {
-    assertTrue(UtilityChats.isEphemeralTurn(listOf("timer_crea")))
-    assertTrue(UtilityChats.isEphemeralTurn(listOf("apri_categoria", "torcia", "volume")))
-    assertFalse(UtilityChats.isEphemeralTurn(emptyList()))
-    assertFalse(UtilityChats.isEphemeralTurn(listOf("apri_categoria")))
-    listOf("promemoria_crea", "eventi_calendario", "cerca_web", "ricorda", "meteo_adesso", "cv_voti_media", "musica_riproduci",
-      "musica_recenti", "notifiche_recenti", "contatto_cerca", "calcola", "posizione", "conversazioni_cerca").forEach {
-      assertFalse(it, UtilityChats.isEphemeralTurn(listOf("timer_crea", it)))
-    }
+    assertEquals(listOf(normal, pinned, torch).toSet(), listed().toSet())
   }
 
   /** R-2 (parte 1) · Se il 2o turno su una chat utility fallisce o viene fermato, entra in cronologia e nella ricerca. */
@@ -394,93 +391,76 @@ class UtilityChatsTest {
     assertEquals(listOf(cid), listed())
   }
 
-  // ── una risposta vera non e' un gesto usa-e-getta (revisione del 21/12) ───────────────────────────────────────────
+  // ── una risposta del modello non e' mai usa e getta (revisione del 22/12) ─────────────────────────────────────────
 
-  private val recipe = "Hai l'80% di batteria. Per la carbonara rosola il guanciale, poi " + "manteca fuori dal fuoco. ".repeat(12)
-
-  /** Il segno com'era scritto dalla versione di prima: guardava solo gli strumenti, mai il testo. */
+  /** Il segno com'era scritto dalle versioni installate fino al 21/12, nello stesso posto del JSON. */
   private suspend fun markedByOldVersion(turn: Turn) {
     val run = db.runs().listByConversation(turn.conversationId).single { it.messageId == turn.assistantId }
-    val raw = run.groupsJson!!
-    db.runs().updateGroups(run.id, raw.replace("\"${UtilityChats.RUN_MARKER_KEY}\":false", "\"${UtilityChats.RUN_MARKER_KEY}\":true"))
-    assertTrue("\"${UtilityChats.RUN_MARKER_KEY}\":true" in db.runs().listByConversation(turn.conversationId).single { it.id == run.id }.groupsJson!!)
+    db.runs().updateGroups(run.id, run.groupsJson!!.replaceFirst("{", "{\"phoneUtility\":true,"))
+    assertTrue("\"phoneUtility\":true" in db.runs().listByConversation(turn.conversationId).single { it.id == run.id }.groupsJson!!)
   }
 
-  @Test fun oldMarkerWithRealAnswerIsKept() = runBlocking {
-    val long = chat("batteria e carbonara")
-    markedByOldVersion(model(long, "quanta batteria ho? e scrivimi la ricetta della carbonara", listOf("batteria"), recipe))
-    val short = chat("batteria")
-    markedByOldVersion(model(short, "quanta batteria ho?", listOf("batteria"), "Hai l'80% di batteria."))
+  private val short = listOf(
+    "Accendi la torcia e ricordami il codice del portone" to "Il codice del portone è 4821",
+    "Metti un timer e dimmi se posso prenderli insieme" to "Sì, puoi prenderli insieme",
+    "quanta batteria ho?" to "Hai l'80% di batteria.",
+    "accendi la torcia" to "Fatto.",
+  )
 
-    // Quello che fa la prima apertura della versione nuova: solo la chat breve se ne va.
-    assertEquals(listOf(long), listed())
-    assertEquals(long, repo.latest()?.id)
-    assertEquals(1, repo.observeTotals().first().conversations)
-    assertEquals(listOf(long), db.conversations().searchableIds())
+  /** Risposte brevi ma vere, col segno delle versioni di prima e senza: restano dappertutto, e la pulizia non le tocca. */
+  @Test fun shortRealAnswersAreKept() = runBlocking {
+    val old = short.map { (question, answer) -> chat(question).also { markedByOldVersion(model(it, question, listOf("torcia"), answer)) } }
+    val new = short.map { (question, answer) -> chat(question).also { model(it, question, listOf("timer_crea"), answer) } }
     search.syncAll()
-    assertEquals(setOf(long), found("carbonara"))
-    assertEquals(listOf(short), repo.deleteAbandonedUtilityChats())
-    assertEquals(2, repo.observeMessages(long).first().size)
-    assertNull(repo.conversation(short))
+    assertEquals((old + new).toSet(), listed().toSet())
+    assertEquals(new.last(), repo.latest()?.id)
+    assertEquals(setOf(old[0], new[0]), found("portone"))
+    assertEquals(emptyList<Long>(), repo.deleteAbandonedUtilityChats())
+    (old + new).forEach { assertEquals(2, repo.observeMessages(it).first().size) }
   }
 
-  @Test fun contentInAnswerOrQuestionKeepsChat() = runBlocking {
-    val kept = listOf(
-      "lunga" to recipe,
-      "elenco" to "Fatto.\n- latte\n- uova",
-      "elenco in riga" to "Torcia accesa. Ti servono: farina, uova.",
-      "tre voci" to "Torcia accesa. Prendi farina, uova, zucchero.",
-      "numeri" to "Torcia accesa. 1. Farina 2. Uova",
-      "codice" to "Torcia accesa. Il comando e' `ls -la`.",
-      "tabella" to "| A | B |",
-      "collegamento" to "Torcia accesa. Guarda https://example.org/ricetta",
-      "sito" to "Torcia accesa. Guarda ricette.example.org",
-      "collegamento Markdown" to "Torcia accesa. [ricetta](pagina)",
-      "carattere nullo" to "Torcia accesa.\u0000" + "x".repeat(400),
-    ).map { (name, answer) -> chat(name).also { markedByOldVersion(model(it, "accendi la torcia", listOf("torcia"), answer)) } }
-    // Anche la domanda e' della persona: un testo lungo, piu' righe o una seconda domanda non si buttano.
-    val asked = listOf(
-      "accendi la torcia. " + "Oggi ho pensato che il progetto va rifatto. ".repeat(6),
-      "accendi la torcia\nidee per il regalo",
-      "quanta batteria ho? e chi ha scritto i Promessi sposi?",
-    ).map { question -> chat("domanda").also { markedByOldVersion(model(it, question, listOf("torcia"), "Fatto.")) } }
-    val thrown = listOf(
-      "Torcia accesa.", "La batteria e' all'80%.", "Fatto! Il timer di 8 minuti e' partito, buon appetito.",
-      "Ho messo la sveglia alle 7:30 di domani.", "Il volume e' al 50%. Va bene cosi'?",
-    ).map { answer -> chat("breve").also { markedByOldVersion(model(it, "puoi accendere la torcia?", listOf("torcia"), answer)) } }
-
-    kept.forEach { assertFalse(repo.conversation(it)!!.title, repo.isUtilityOnly(it)) }
-    asked.forEach { assertFalse(repo.message(db.messages().listByConversation(it).first().id)!!.text, repo.isUtilityOnly(it)) }
-    thrown.forEach { assertTrue(db.messages().listByConversation(it).last().text, repo.isUtilityOnly(it)) }
-    assertEquals(thrown, repo.deleteAbandonedUtilityChats())
-    assertEquals((kept + asked).toSet(), listed().toSet())
+  /**
+   * L'aggiornamento: la versione di prima teneva fuori dall'indice le chat segnate. All'avvio di questa tornano in cronologia e
+   * si trovano, senza chiedere una ricostruzione a mano.
+   */
+  @Test fun chatsHiddenByOldVersionComeBack() = runBlocking {
+    val visible = chat("Fotosintesi")
+    model(visible, "spiegami la fotosintesi", emptyList())
+    val hidden = chat("portone")
+    markedByOldVersion(model(hidden, short[0].first, listOf("torcia"), short[0].second))
+    search.syncAll()
+    val index = backends.open(PampaiSearchCorpus.Conversations)
+    index.delete(index.ids(PampaiSearchKinds.Chat, mapOf(PampaiSearchAttributes.ConversationId to setOf(hidden.toString()))))
+    val restarted = ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(),
+      Json { ignoreUnknownKeys = true; encodeDefaults = true }, db, { PampaiSearchIndex({ db }, backends) })
+    assertEquals(setOf(hidden, visible), restarted.observeConversations().first().map { it.id }.toSet())
+    assertEquals(hidden, restarted.latest()?.id)
+    assertEquals(setOf(hidden), restarted.search("portone").map { it.conversationId }.toSet())
+    // Il passaggio col segno si legge come prima: strumenti, servizio, gruppi.
+    assertEquals(listOf("torcia"), restarted.observeRuns(hidden).first().single().tools.map { it.name })
+    assertTrue(restarted.deleteAbandonedUtilityChats().isEmpty())
   }
 
-  /** Il segno nuovo gia' tiene conto del testo: una versione che guardasse solo quello non butterebbe la chat. */
-  @Test fun newMarkerLooksAtText() = runBlocking {
-    suspend fun marked(answer: String): Boolean {
-      val turn = model(chat("segno"), "quanta batteria ho?", listOf("batteria"), answer)
-      return "\"${UtilityChats.RUN_MARKER_KEY}\":true" in db.runs().listByConversation(turn.conversationId).single().groupsJson!!
-    }
-    assertFalse(marked(recipe))
-    assertTrue(marked("Hai l'80% di batteria."))
+  @Test fun markerIsNoLongerWritten() = runBlocking {
+    val cid = chat("segno")
+    model(cid, "accendi la torcia", listOf("torcia"), "Fatto.")
+    assertFalse("phoneUtility" in db.runs().listByConversation(cid).single().groupsJson!!)
   }
 
   @Test fun mixedTurnsKeepWholeChat() = runBlocking {
     val cid = chat("piu' turni")
     quick(cid, "timer di 5 minuti")
-    model(cid, "quanta batteria ho?", listOf("batteria"), "Hai l'80% di batteria.")
     assertTrue(repo.isUtilityOnly(cid))
-    val rich = model(cid, "quanta batteria ho? e la carbonara?", listOf("batteria"), recipe)
+    val answer = model(cid, "quanta batteria ho?", listOf("batteria"), "Hai l'80% di batteria.")
     quick(cid, "accendi la torcia")
     assertFalse(repo.isUtilityOnly(cid))
     assertTrue(repo.deleteAbandonedUtilityChats().isEmpty())
     assertEquals(cid, repo.latest()?.id)
-    assertEquals(8, indexedMessages(cid).size)
-    // Anche se la risposta vera sta su un'altra versione, fuori dal ramo mostrato.
-    val again = repo.startTurn(cid, Anchor.Regenerate(rich.assistantId), "", AskMode.TEXT, emptyList(), tick())
-    repo.complete(again.assistantId, "Hai l'80% di batteria.", emptyList())
-    repo.addRun(cid, again.assistantId, log("batteria"), tick(), "ok", null, listOf(trace("batteria")), null, null)
+    assertEquals(6, indexedMessages(cid).size)
+    // Anche se la risposta del modello sta su un'altra versione, fuori dal ramo mostrato.
+    val again = repo.startTurn(cid, Anchor.Edit(answer.questionId), "che ore sono", AskMode.TEXT, emptyList(), tick())
+    repo.complete(again.assistantId, "Sono le 10.", emptyList())
+    repo.addFailedRun(cid, again.assistantId, clock, tick(), LOCAL_OUTCOME, null)
     assertFalse(repo.isUtilityOnly(cid))
     assertTrue(repo.deleteAbandonedUtilityChats().isEmpty())
   }
@@ -491,5 +471,40 @@ class UtilityChatsTest {
     quick(cid, "che ore sono?", "Sono le 10:00.\nOggi e' lunedi', 21 dicembre, " + "festa. ".repeat(40))
     assertTrue(repo.isUtilityOnly(cid))
     assertEquals(listOf(cid), repo.deleteAbandonedUtilityChats())
+  }
+
+  /** Mille comandi rapidi e una risposta vera: elenco, ultima chat e pulizia guardano la chat giusta. */
+  @Test fun largeHistoryIsSortedOut() = runBlocking {
+    val quick = (1..1005).map { chat("orologio $it").also { id -> quick(id, "timer") } }
+    val kept = chat("breve")
+    markedByOldVersion(model(kept, short[1].first, listOf("batteria"), short[1].second))
+    assertEquals(listOf(kept), listed())
+    assertEquals(kept, repo.latest()?.id)
+    assertEquals(quick, db.conversations().abandonedUtilityIds())
+  }
+
+  // ── la pulizia e una chat riaperta nel frattempo ─────────────────────────────────────────────────────────────────
+
+  @Test fun releaseIsAskedLastAndRespected() = runBlocking {
+    val reopened = chat("riaperta")
+    quick(reopened, "timer di 3 minuti")
+    val gone = chat("lasciata")
+    quick(gone, "accendi la torcia")
+    val asked = mutableListOf<Long>()
+    val deleted = repo.deleteAbandonedUtilityChats(release = { id -> asked += id; id != reopened }, restore = { asked += -it })
+    assertEquals(listOf(gone), deleted)
+    assertEquals("nessuna resa: una non presa, l'altra cancellata", listOf(reopened, gone), asked)
+    assertEquals(2, repo.observeMessages(reopened).first().size)
+  }
+
+  /** Se la cancellazione non riesce la chat, gia' consegnata, si rende. */
+  @Test fun failedDeletionGivesTheChatBack() = runBlocking {
+    val cid = chat("non si cancella")
+    quick(cid, "timer di 3 minuti")
+    db.openHelper.writableDatabase.execSQL("CREATE TRIGGER fermo BEFORE DELETE ON conversations BEGIN SELECT RAISE(ABORT, 'prova'); END")
+    val restored = mutableListOf<Long>()
+    assertTrue(repo.deleteAbandonedUtilityChats(restore = { restored += it }).isEmpty())
+    assertEquals(listOf(cid), restored)
+    assertEquals("la transazione e' tornata indietro", 2, repo.observeMessages(cid).first().size)
   }
 }

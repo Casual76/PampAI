@@ -417,13 +417,44 @@ internal class EntryHolderViewModel(
 
     /** C'è finché la richiesta della prima apertura non è stata usata dalle pagine. */
     const val WAITING_KEY = "pampai.entry.waiting"
+
+    /** Dove porta la richiesta in attesa ([destinationOf]), finché le pagine non l'hanno usata. */
+    const val DESTINATION_KEY = "pampai.entry.destination"
+    const val CHAT = "chat:"
+    const val HOME = "home"
+    const val LAST = "last"
+    const val NEW = "new"
+
+    /**
+     * La destinazione di [request] da tenere nello stato salvato: una chat, l'ultima, una nuova o la home. Mai il microfono,
+     * un testo o dei file condivisi, una bozza, né la chat aperta col biglietto di un'altra app: quelli valgono una volta sola,
+     * in questo processo.
+     */
+    fun destinationOf(request: EntryRequest): String? = when {
+      request.assistChatId != null || request.assistApp != null -> null
+      request.conversationId != null -> CHAT + request.conversationId
+      request.sharedText != null || request.sharedUris.isNotEmpty() || request.handoffToken != null -> null
+      request.last -> LAST
+      request.home -> HOME
+      request.newChat -> NEW
+      else -> null
+    }
+
+    /** La richiesta di una destinazione salvata. Le chiavi negative delle chat valgono solo nel processo che le ha date. */
+    fun requestFor(destination: String?, sameProcess: Boolean): EntryRequest? = when (destination) {
+      HOME -> EntryRequest(home = true)
+      LAST -> EntryRequest(last = true)
+      NEW -> EntryRequest(newChat = true)
+      else -> destination?.takeIf { it.startsWith(CHAT) }?.removePrefix(CHAT)?.toLongOrNull()
+        ?.takeIf { it > 0 || sameProcess }?.let { EntryRequest(conversationId = it) }
+    }
   }
   private var created = false
 
   /**
    * La prima `onCreate` di questa Activity. Un intent già servito ([replayed], o uno stato lasciato da un altro processo) non
    * si serve di nuovo. Se invece la sua richiesta non era mai arrivata alle pagine si serve adesso, ma senza riaprire il
-   * microfono da solo.
+   * microfono da solo. Lo stesso per un ingresso arrivato dopo e mai usato (un avviso appena toccato): si va dove portava.
    */
   fun created(request: EntryRequest?, replayed: Boolean = false) {
     if (created) return
@@ -433,15 +464,17 @@ internal class EntryHolderViewModel(
     val fresh = when {
       !replayed && (previous == null || previous == process) -> request
       saved.contains(WAITING_KEY) -> request?.takeUnless { it.voice }
-      else -> null
+      else -> requestFor(saved.get<String>(DESTINATION_KEY), sameProcess = previous == process)
     }
     if (fresh != null || previous != process) accept(fresh ?: EntryRequest(newChat = true))
-    if (fresh != null) saved[WAITING_KEY] = process
+    // Solo per l'intent di questa Activity: una destinazione salvata non rimette in gioco quello vecchio.
+    if (fresh != null && fresh === request) saved[WAITING_KEY] = process
   }
 
   fun accept(request: EntryRequest?) {
     if (request != null && request.stamp != consumedStamp) {
       saved.remove<String>(WAITING_KEY)
+      saved[DESTINATION_KEY] = destinationOf(request)
       _pending.value = request
     }
   }
@@ -450,6 +483,7 @@ internal class EntryHolderViewModel(
     consumedStamp = stamp
     if (_pending.value?.stamp == stamp) {
       saved.remove<String>(WAITING_KEY)
+      saved.remove<String>(DESTINATION_KEY)
       _pending.value = null
     }
   }
