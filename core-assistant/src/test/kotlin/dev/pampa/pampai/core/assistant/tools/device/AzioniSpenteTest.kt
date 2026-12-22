@@ -9,11 +9,18 @@ import android.telephony.TelephonyManager
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.tools.AiTool
 import dev.antigravity.fluidengine.ai.tools.Schema
+import dev.antigravity.fluidengine.ai.tools.ToolExecution
 import dev.antigravity.fluidengine.ai.tools.ToolOutput
+import dev.pampa.pampai.core.assistant.assist.CALLER
+import dev.pampa.pampai.core.assistant.assist.CALLER_AUTH
+import dev.pampa.pampai.core.assistant.assist.CALLER_LABEL
+import dev.pampa.pampai.core.assistant.assist.FakeBridge
+import dev.pampa.pampai.core.assistant.assist.appSet
 import dev.pampa.pampai.core.assistant.db.ReminderEntity
 import dev.pampa.pampai.core.assistant.music.MusicItem
 import dev.pampa.pampai.core.assistant.music.NowPlaying
 import dev.pampa.pampai.core.assistant.permissions.PermissionGate
+import dev.pampa.pampai.core.assistant.prompt.QuickCommands
 import dev.pampa.pampai.core.assistant.reminders.ReminderRepository
 import dev.pampa.pampai.core.assistant.tools.ACTIONS_OFF
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
@@ -78,8 +85,10 @@ class AzioniSpenteTest {
     "media_sistema" to args("azione" to "pausa"), "torcia" to args("stato" to "on"), "volume" to args("livello" to "50"),
     "modalita_suoneria" to args("modo" to "normale"), "luminosita" to args("livello" to "50"), "rotazione" to args("modo" to "auto"),
     "non_disturbare" to args("stato" to "on"), "apri_app" to args("nome" to "orologio"), "apri_url" to args("url" to "https://example.org"),
-    "apri_impostazioni" to args("pagina" to "wifi"), "dimentica" to args("testo" to "prova"), "musica_riproduci" to args("cerca" to "prova"),
+    "apri_impostazioni" to args("sezione" to "wifi"), "dimentica" to args("testo" to "prova"), "musica_riproduci" to args("cosa" to "prova"),
     "musica_controllo" to args("azione" to "pausa"), "musica_shuffle_ripeti" to args("shuffle" to "true"), "musica_volume" to args("livello" to "50"),
+    // Questi agiscono anche senza argomenti.
+    "sveglia_posticipa" to args("minuti" to 5), "timer_elimina" to args(), "musica_radio" to args(), "musica_salva" to args(), "musica_apri" to args(),
   )
 
   /** Gli strumenti che agiscono anche con l'interruttore spento, e perche'. Aggiungerne uno e' una scelta di Alessio. */
@@ -101,8 +110,40 @@ class AzioniSpenteTest {
   @Test fun everyActionObeysTheSwitch() {
     val tools = RegistryHolder().catalog.value.rawLocal
     assertTrue("l'elenco degli strumenti non e' vuoto", tools.count { it.isAction } > 20)
+    val actions = tools.filter { it.isAction && it.name !in exceptions }
+    assertEquals("uno strumento nuovo va provato con argomenti veri", emptySet<String>(), actions.map { it.name }.toSet() - working.keys)
+    actions.forEach { tool ->
+      val known = (tool.parameters["properties"] as JsonObject).keys
+      assertEquals("${tool.name}: argomenti che non esistono", emptySet<String>(), working.getValue(tool.name).keys - known)
+    }
     assertEquals("strumenti che ignorano «Azioni di Aria»", emptyList<String>(), ignoring(tools))
     assertEquals("eccezioni che non esistono piu'", emptySet<String>(), exceptions.keys - tools.filter { it.isAction }.map { it.name }.toSet())
+  }
+
+  /** Gli strumenti delle app collegate: l'azione non deve nemmeno arrivare all'altra app. */
+  @Test fun connectedAppsObeyTheSwitchToo() = runBlocking {
+    val bridge = FakeBridge()
+    val tools = appSet(CALLER, CALLER_AUTH, "meteo", CALLER_LABEL, bridge).tools.filter { it.isAction }
+    assertTrue(tools.isNotEmpty())
+    tools.forEach { tool ->
+      tool.run(JsonObject(emptyMap()), context(actions = false), ToolExecution("op-${tool.name}"))
+      assertEquals(tool.name, emptyList<Any>(), bridge.runs.toList())
+      tool.run(JsonObject(emptyMap()), context(actions = true), ToolExecution("op2-${tool.name}"))
+      assertEquals("con le azioni accese invece parte", 1, bridge.runs.size)
+      bridge.runs.clear()
+    }
+  }
+
+  @Test fun quickCommandsObeyTheSwitchToo() = runBlocking {
+    val tools = RegistryHolder().catalog.value.rawLocal.associateBy { it.name }
+    val phrases = listOf("timer di 10 minuti", "svegliami alle 7 di mattina", "accendi la torcia", "alza il volume", "metti il silenzioso", "attiva non disturbare", "apri il calendario", "metti in pausa la musica")
+    for (phrase in phrases) {
+      val match = checkNotNull(QuickCommands.match(phrase, java.time.LocalTime.of(9, 0))) { phrase }
+      assertTrue(phrase, match.acts)
+      val out = tools.getValue(match.tool!!).run(JsonObject(match.args.mapValues { JsonPrimitive(it.value) }), context(actions = false))
+      assertEquals(phrase, ACTIONS_OFF, out.text)
+      assertNull(phrase, shadowOf(app).nextStartedActivity)
+    }
   }
 
   @Test fun aNewActionThatForgetsTheSwitchIsCaught() {
@@ -185,6 +226,18 @@ class AzioniSpenteTest {
     assertEquals("un altro Paese resta com'e'", "447400000000", number("+44 7400 000000"))
     assertEquals("447400000000", number("0044 7400 000000"))
     assertNull("un numero breve non e' di nessun Paese", number("4040"))
+    // Dalla revisione: meglio nessun destinatario di uno sbagliato.
+    assertNull("+0039 non e' un prefisso", number("+0039 333 000 0000"))
+    assertEquals("393331234567", number("0-039 333 123 4567"))
+    assertEquals("393331234567", number("0 039 333 1234567"))
+    assertNull("300 non e' un cellulare italiano: prima partiva 1234567", number("0 039 300 1234567"))
+    assertNull("un prefisso che non esiste", number("+999 000 0000"))
+    assertNull(number("+39 12"))
+    assertNull(number("00"))
+    assertEquals("l'interno non conta", "393330000000", number("+39 333 000 0000 ext 12"))
+    assertEquals("393330000000", number("39 333 000 0000"))
+    assertEquals("442079460958", number("+44 (0)20 7946 0958"))
+    assertEquals("393330000000", number("(+39) 333 000 0000"))
     countries("", "fr")
     assertEquals("senza SIM, la rete", "33600000000", number("06 00 00 00 00", Locale.ITALY))
     countries("", "")
