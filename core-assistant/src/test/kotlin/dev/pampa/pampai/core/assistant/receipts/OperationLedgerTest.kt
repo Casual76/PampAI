@@ -169,16 +169,15 @@ class OperationLedgerTest {
       before("sospesa", null)
       var asked = 0
       var turn = 100
-      suspend fun next(lineage: String, wish: RepeatWish, yes: Boolean = false, explicit: Boolean = false, call: ToolCall = call()): Boolean {
+      suspend fun next(lineage: String, wish: RepeatWish, yes: Boolean = false, call: ToolCall = call()): Boolean {
         asked = 0
         val attempt = ledger.attempt(1, "dopo-${++turn}", turn.toLong(), { true }, InterruptedBefore(setOf(lineage), wish))
-        return try { attempt.prepare(call, explicit) { asked++; yes }; true } catch (_: PreviousOperationRequiresDecision) { false }
+        return try { attempt.prepare(call) { asked++; yes }; true } catch (_: PreviousOperationRequiresDecision) { false }
       }
       assertFalse("continua: la ricevuta", next("fatta", RepeatWish.CONTINUE)); assertEquals(0, asked)
       assertTrue("di nuovo: riparte", next("fatta", RepeatWish.AGAIN)); assertEquals(0, asked)
       assertFalse("dubbio, no", next("fatta", RepeatWish.UNCLEAR)); assertEquals(1, asked)
       assertTrue("dubbio, si'", next("fatta", RepeatWish.UNCLEAR, yes = true)); assertEquals(1, asked)
-      assertTrue("un comando rapido e' un ordine", next("fatta", RepeatWish.CONTINUE, explicit = true)); assertEquals(0, asked)
       assertTrue("respinta: non era partita", next("respinta", RepeatWish.CONTINUE)); assertEquals(0, asked)
       assertFalse("sospesa: non riparte", next("sospesa", RepeatWish.CONTINUE)); assertEquals(0, asked)
       assertFalse("sospesa: negli altri casi si chiede", next("sospesa", RepeatWish.UNCLEAR)); assertEquals(1, asked)
@@ -209,6 +208,44 @@ class OperationLedgerTest {
       // Confermata una volta, la seconda chiamata uguale nello stesso turno la ferma la regola di sempre, senza richiedere.
       blocked { two.prepare(call("ancora")) { asked++; true } }
       assertEquals(1, asked)
+    } finally { db.close() }
+  }
+
+  /** Un si' vale per la sua azione: due diverse partono tutte e due, la stessa due volte no. «Rigenera» non ne fa ripartire nessuna. */
+  @Test fun everyYesStartsItsOwnAction() = runBlocking {
+    val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+    try {
+      val ledger = OperationLedger(db)
+      ledger.attempt(1, "prima", 2, { true }).prepare(call())
+      fun timer(minutes: Int, id: String = "t-$minutes") = ToolCall(id, "evento_crea", buildJsonObject { put("durata", "$minutes minuti") })
+      var asked = 0
+      fun attempt(message: Long) = ledger.attempt(1, "dopo", message, { true }, InterruptedBefore(setOf("prima"), RepeatWish.UNCLEAR))
+      val answer = attempt(4)
+      for (minutes in listOf(3, 7)) answer.prepare(timer(minutes)) { asked++; true }.let { answer.onOutput(timer(minutes), it, ClockReceipts.timer(minutes * 60, null)) }
+      assertEquals(2, asked)
+      blocked { answer.prepare(timer(3, "ancora")) { asked++; true } }
+      assertEquals("la stessa non si richiede", 2, asked)
+      val again = attempt(5)
+      for (minutes in listOf(3, 7)) blocked { again.prepare(timer(minutes)) { asked++; true } }
+      assertEquals(2, asked)
+      // Una terza, nuova: chiede, e col suo si' parte anche in un altro tentativo.
+      again.prepare(timer(9)) { asked++; true }
+      assertEquals(3, asked)
+      assertEquals(3, db.operations().writesOf(1).count { it.lineageId == "dopo" })
+    } finally { db.close() }
+  }
+
+  /** «Era gia' partito» solo se si sa: una scrittura senza esito forse non e' mai partita. */
+  @Test fun anUnknownStartIsSaidAsAMaybe() = runBlocking {
+    val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+    try {
+      val ledger = OperationLedger(db)
+      suspend fun refused(lineage: String): String =
+        blocked { ledger.attempt(1, "dopo-$lineage", 9, { true }, InterruptedBefore(setOf(lineage), RepeatWish.UNCLEAR)).prepare(call("dopo")) { false } }.message!!
+      ledger.attempt(1, "sospesa", 2, { true }).prepare(call())
+      ledger.attempt(1, "inviata", 3, { true }).let { it.onOutput(call(), it.prepare(call()), ClockReceipts.timer(60, null)) }
+      assertTrue(refused("sospesa"), refused("sospesa").contains("forse era gia' partito"))
+      assertTrue(refused("inviata"), refused("inviata").contains("era gia' partito") && !refused("inviata").contains("forse"))
     } finally { db.close() }
   }
 

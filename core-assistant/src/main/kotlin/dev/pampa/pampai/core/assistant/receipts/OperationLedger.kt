@@ -41,7 +41,13 @@ enum class RepeatWish {
 class InterruptedBefore(val lineages: Set<String>, val wish: RepeatWish)
 
 /** Una scrittura che decide la persona: [call] partirebbe adesso, [before] sono quelle dello stesso strumento gia' partite. */
-class RepeatDoubt(val call: ToolCall, val before: List<OperationEntity>)
+class RepeatDoubt(val call: ToolCall, val before: List<OperationEntity>) {
+  /** Falso se di nessuna si sa com'e' finita: allora «era gia' partito» sarebbe troppo. */
+  val certain: Boolean get() = before.any { it.certain }
+
+  /** Perche' ci si ferma, per il modello. */
+  internal val why: String get() = "prima che la risposta si fermasse lo stesso strumento ${if (certain) "" else "forse "}era gia' partito"
+}
 
 /** L'azione non parte. [output]: che cosa riceve il modello al posto del suo risultato. */
 class PreviousOperationRequiresDecision(val previous: OperationEntity, val output: ToolOutput) : IllegalStateException(output.text)
@@ -66,6 +72,9 @@ internal fun receiptOf(previous: OperationEntity): ToolOutput {
 /** Una riga solo `DISPATCHED` non ha ancora un esito: e' incerta. */
 internal val OperationEntity.outcome: ToolOutcome get() = ToolOutcome.entries.firstOrNull { it.name == state } ?: ToolOutcome.UNCERTAIN
 
+/** Vero se e' partita di sicuro: con un esito incerto, o senza, forse no. */
+internal val OperationEntity.certain: Boolean get() = outcome in setOf(ToolOutcome.COMPLETED, ToolOutcome.ACCEPTED, ToolOutcome.PARTIAL)
+
 class LedgerAttempt internal constructor(
   private val db: PampaiDatabase, private val conversationId: Long, private val lineage: String,
   private val messageId: Long, private val isWrite: (String) -> Boolean,
@@ -87,8 +96,8 @@ class LedgerAttempt internal constructor(
   /** Vero se prima di questa domanda c'e' una risposta interrotta. */
   val afterInterruption: Boolean get() = interrupted != null
 
-  /** [explicit]: un comando rapido, cioe' un ordine riconosciuto dall'app. [confirm] chiede alla persona una ripetizione. */
-  suspend fun prepare(call: ToolCall, explicit: Boolean = false, confirm: suspend (RepeatDoubt) -> Boolean = { false }): ToolExecution {
+  /** Vale per il modello e per i comandi rapidi. [confirm] chiede alla persona una ripetizione. */
+  suspend fun prepare(call: ToolCall, confirm: suspend (RepeatDoubt) -> Boolean = { false }): ToolExecution {
     // A hook invoked twice for a call must not invent a second occurrence.
     synchronized(this) { preparedCalls[call.id] }?.let { throw IllegalStateException("Chiamata gia' preparata: ${it.operationId}") }
     val canonical = canonical(call.arguments).toString()
@@ -96,7 +105,7 @@ class LedgerAttempt internal constructor(
     val write = isWrite(call.name)
     // Reads are always safe to refresh; writes share identity across retry/regeneration only.
     val key = if (write) fingerprint else UUID.randomUUID().toString()
-    if (write && !explicit) checkInterrupted(call, key, confirm)
+    val confirmed = write && checkInterrupted(call, key, confirm)
     val now = System.currentTimeMillis()
     val row = OperationEntity(UUID.randomUUID().toString(), conversationId, lineage, messageId, attemptId, key,
       call.name, canonical, write, "DISPATCHED", now, now)
@@ -104,12 +113,13 @@ class LedgerAttempt internal constructor(
     val previous = db.withTransaction {
       // Different argument spellings or changed model calls during regeneration cannot bypass
       // recovery. A fresh attempt with prior writes requires a deliberate new USER request.
-      val prior = if (write) dao.priorWrite(conversationId, lineage, attemptId, call.name) else null
+      // Un si' appena dato e' una richiesta della persona: due azioni diverse, due si', partono tutte e due.
+      val prior = if (write && !confirmed) dao.priorWrite(conversationId, lineage, attemptId, call.name) else null
       prior ?: if (dao.reserve(row) == -1L) requireNotNull(dao.equivalent(conversationId, lineage, key)) else null
     }
     if (previous != null) {
       val known = if (previous.isWrite) readBack(previous) else requireNotNull(dao.get(previous.operationId))
-      throw PreviousOperationRequiresDecision(known, if (known.equivalence == key) receiptOf(known) else notStarted(ANOTHER))
+      throw PreviousOperationRequiresDecision(known, if (known.equivalence == key) receiptOf(known) else notStarted(another(known)))
     }
     return ToolExecution(row.operationId).also { synchronized(this) { preparedCalls[call.id] = it } }
   }
@@ -119,24 +129,28 @@ class LedgerAttempt internal constructor(
    * secondi» non si confrontano), decide la persona con [confirm]. Due sole eccezioni ([RepeatWish]): a chi chiede solo di
    * continuare la stessa azione, con gli stessi argomenti, non riparte e torna la ricevuta; chi chiede di rifare lo ottiene
    * subito, una volta, se di azioni ce n'era una sola. Una scrittura respinta (`ERROR`) non conta: non era partita.
+   * @return vero se la persona ha detto di si' adesso, a questa azione.
    */
-  private suspend fun checkInterrupted(call: ToolCall, key: String, confirm: suspend (RepeatDoubt) -> Boolean) {
-    val before = interrupted ?: return
-    doubts.withLock {
+  private suspend fun checkInterrupted(call: ToolCall, key: String, confirm: suspend (RepeatDoubt) -> Boolean): Boolean {
+    val before = interrupted ?: return false
+    return doubts.withLock {
       // Gia' mandata, o confermata, in questo turno: alla seconda ci pensa la regola di sempre, in [prepare].
-      if (answers[key] == true || dao.equivalent(conversationId, lineage, key) != null) return
+      if (answers[key] == true || dao.equivalent(conversationId, lineage, key) != null) return@withLock false
       val all = started ?: dao.writesOf(conversationId).filter { it.lineageId in before.lineages && it.outcome != ToolOutcome.ERROR }.also { started = it }
       val same = all.filter { it.toolName == call.name }
         .map { if (it.outcome == ToolOutcome.UNCERTAIN) readBack(it) else it }.filter { it.outcome != ToolOutcome.ERROR }
-      val last = same.lastOrNull() ?: return
-      if (answers[key] == false) throw PreviousOperationRequiresDecision(last, notStarted(DECLINED))
+      val last = same.lastOrNull() ?: return@withLock false
+      val doubt = RepeatDoubt(call, same)
+      fun declined() = PreviousOperationRequiresDecision(last, notStarted("${doubt.why}, e l'utente non ha confermato quest'altra. Non riproporla in questa risposta."))
+      if (answers[key] == false) throw declined()
       if (before.wish == RepeatWish.CONTINUE) same.lastOrNull { sameArguments(it.argumentsJson, call.arguments) }
         ?.let { throw PreviousOperationRequiresDecision(it, receiptOf(it)) }
       val again = before.wish == RepeatWish.AGAIN && all.size == 1 && !redone
       if (again) redone = true
-      val granted = again || confirm(RepeatDoubt(call, same))
+      val granted = again || confirm(doubt)
       answers[key] = granted
-      if (!granted) throw PreviousOperationRequiresDecision(last, notStarted(DECLINED))
+      if (!granted) throw declined()
+      !again
     }
   }
 
@@ -159,10 +173,9 @@ class LedgerAttempt internal constructor(
     dao.finish(id, result.outcome.name, output.text, ReceiptCodec.encode(result).toString(), System.currentTimeMillis())
   }
 
-  private companion object {
-    const val DECLINED = "prima che la risposta si fermasse lo stesso strumento era gia' partito, e l'utente non ha confermato quest'altra. " +
-      "Non riproporla in questa risposta."
-    const val ANOTHER = "per questa domanda un'azione era gia' partita, e da sola non ne parte un'altra. Dillo all'utente: serve un suo nuovo comando esplicito."
+  private fun another(previous: OperationEntity): String {
+    val how = if (previous.outcome == ToolOutcome.ERROR) "era gia' stata tentata" else (if (previous.certain) "" else "forse ") + "era gia' partita"
+    return "per questa domanda un'azione $how, e da sola non ne parte un'altra. Dillo all'utente: serve un suo nuovo comando esplicito."
   }
 }
 

@@ -246,7 +246,7 @@ class InterruptedHistoryTest {
     assertEquals(1, light.runs.get())
     assertEquals(3, calls)
     assertEquals("Fare di nuovo questa azione?", title)
-    assertTrue(detail, detail!!.contains("era già partito:\n• luce finta (CAMERA-FINTA), già fatto") && detail.contains("Adesso partirebbe:\n• luce finta (CAMERA-FINTA)"))
+    assertTrue(detail, detail!!.contains("era già partito:\n• luce finta, già fatto") && detail.endsWith("Adesso partirebbe:\n• luce finta"))
 
     val other = FakeLight()
     val (h2, cid2) = storyStopped("dubbio-si.db", other)
@@ -266,9 +266,8 @@ class InterruptedHistoryTest {
     answering.cancel()
     assertEquals(listOf("""{"titolo":"pane"}""", """{"titolo":"uova"}"""), reminder.calls.toList())
     assertEquals(2, sheets.size)
-    listOf("pane", "uova").forEachIndexed { n, item ->
-      assertTrue(sheets[n], sheets[n].contains("un promemoria (latte), già fatto") && sheets[n].endsWith("Adesso partirebbe:\n• un promemoria ($item)"))
-    }
+    // Il testo di un promemoria e' libero: sul foglio non c'e'.
+    sheets.forEach { assertTrue(it, it.contains("• un promemoria, già fatto") && it.endsWith("Adesso partirebbe:\n• un promemoria")) }
     val told = h.streamRequests.last().messages.filterIsInstance<Message.ToolResult>().map { it.content }
     assertTrue("$told", told.first().startsWith("[esito: fatto]") && told.first().contains("gia' fatta"))
   }
@@ -329,7 +328,7 @@ class InterruptedHistoryTest {
     assertTrue(h.told(), h.told().startsWith("[esito incerto") && h.told().contains("non si sa com'e' finita"))
     h.asksForLight()
     val (_, detail) = h.askAndAnswer(cid, "Accendila", yes = true)
-    assertTrue(detail, detail!!.contains("non so com'è finito"))
+    assertTrue(detail, detail!!.contains("forse era già partito:\n• luce finta, ma non so com'è finito"))
     assertEquals(2, stuck.runs.get())
   }
 
@@ -387,7 +386,8 @@ class InterruptedHistoryTest {
       val (title, detail) = h.askAndAnswer(cid, question, yes)
       assertEquals(question, if (yes) 1 else 0, timer.calls.size)
       assertEquals("Fare di nuovo questa azione?", title)
-      assertTrue(detail, detail!!.contains("un timer (10 minuti), già inviato") && detail.contains("un timer ($duration)"))
+      val shown = if (duration == "5 minuti") duration else "10 minuti"
+      assertTrue(detail, detail!!.contains("un timer (10 minuti), già inviato") && detail.endsWith("Adesso partirebbe:\n• un timer ($shown)"))
       assertEquals(question, yes, h.told().contains("esito inventato"))
       if (!yes) assertTrue(h.told(), h.told().contains("non partita") && h.told().contains("non ha confermato"))
     }
@@ -431,7 +431,7 @@ class InterruptedHistoryTest {
       answering.cancel()
       val (title, detail) = sheets.single()
       assertEquals("Creare l'evento?", title)
-      assertTrue(detail, detail!!.startsWith("Domani alle 9\nPrima che la risposta si fermasse era già partito:") && detail.contains("(Dentista), già fatto"))
+      assertTrue(detail, detail!!.startsWith("Domani alle 9\nPrima che la risposta si fermasse era già partito:") && detail.endsWith("• un evento nel calendario, già fatto"))
       assertEquals(1, event.calls.size)
       // Nella domanda dopo tutto torna come prima: il foglio di sempre, o nessuno per un'azione fidata.
       sheets.clear()
@@ -507,6 +507,93 @@ class InterruptedHistoryTest {
     h.confirmations.resolve(shown.id, false)
     job.join()
     assertEquals(1, light.runs.get())
+  }
+
+  // ── il comando rapido, «Rigenera» e due si' (terza revisione del 22/12) ─────────────────────────────────────────────
+
+  /** Fa [action] rispondendo [yes] a ogni foglio, e torna i fogli mostrati. */
+  private suspend fun HistoryHarness.sheetsWhile(yes: Boolean, action: suspend () -> Unit): List<String> = coroutineScope {
+    val sheets = java.util.concurrent.CopyOnWriteArrayList<String>()
+    val answering = launch(Dispatchers.IO) { confirmations.current.filterNotNull().collect { sheets += it.detail.orEmpty(); confirmations.resolve(it.id, yes) } }
+    try { withTimeout(30_000) { action() } } finally { answering.cancelAndJoin() }
+    sheets.toList()
+  }
+
+  private val quickTimer = "Metti un timer di 10 minuti"
+
+  /** Il comando rapido dopo uno stop segue la regola del modello: un foglio, e senza un si' non parte. Mai una chiamata all'IA. */
+  @Test fun quickCommandAfterAStopAsks() = runBlocking {
+    for (yes in listOf(false, true)) {
+      val timer = FakeAction("timer_crea")
+      val (h, cid) = stoppedAfter("rapido-$yes.db", timer, ten)
+      h.pampai = h.pampai.copy(quickCommands = true)
+      var answer: String? = null
+      val sheets = h.sheetsWhile(yes) { answer = h.ask(cid, quickTimer).answer }
+      assertEquals(listOf("Prima che la risposta si fermasse era già partito:\n• un timer (10 minuti), già inviato\nAdesso partirebbe:\n• un timer (10 minuti)"), sheets)
+      assertEquals(if (yes) 1 else 0, timer.calls.size)
+      if (!yes) assertTrue(answer, answer!!.startsWith("Non è partito"))
+      assertTrue(h.streamRequests.isEmpty())
+      // Da qui e' tutto come sempre: la risposta e' finita, e il comando dopo parte da solo.
+      assertTrue(h.sheetsWhile(yes = false) { assertNotNull(h.ask(cid, "Metti un timer di 5 minuti").answer) }.isEmpty())
+      assertEquals(if (yes) 2 else 1, timer.calls.size)
+    }
+  }
+
+  /** A voce, da bloccato e da un'altra app il foglio non c'e': risponde l'app, dice che non e' partito e perche'. */
+  @Test fun quickCommandWithoutASheetIsToldByTheApp() = runBlocking {
+    val places = listOf<(AssistantRequest) -> AssistantRequest>(
+      { it.copy(mode = AskMode.VOICE) },
+      { it.copy(surface = dev.pampa.pampai.core.assistant.tools.Surface.SESSION, locked = true) },
+      { it.copy(fromExternalApp = true) },
+    )
+    places.forEachIndexed { n, configure ->
+      val timer = FakeAction("timer_crea")
+      val (h, cid) = stoppedAfter("rapido-voce-$n.db", timer, ten)
+      h.pampai = h.pampai.copy(quickCommands = true)
+      var answer: String? = null
+      assertTrue(h.sheetsWhile(yes = true) { answer = h.ask(cid, quickTimer, configure).answer }.isEmpty())
+      assertEquals(0, timer.calls.size)
+      assertTrue(answer, answer!!.startsWith("Non è partito niente.") && answer!!.contains("era già partito questo comando: un timer (10 minuti)") && answer!!.contains("chiedimelo di nuovo"))
+      assertEquals("e' scritto in chat", answer, h.conversations.observeMessages(cid).first().last().text)
+      // Chiederlo di nuovo e' un ordine chiaro.
+      assertTrue(h.sheetsWhile(yes = true) { assertNotNull(h.ask(cid, quickTimer, configure).answer) }.isEmpty())
+      assertEquals(1, timer.calls.size)
+      assertTrue(h.streamRequests.isEmpty())
+    }
+  }
+
+  /** Senza uno stop, o se lo stop aveva lasciato un'altra azione, il comando rapido parte come sempre. */
+  @Test fun quickCommandWithoutAStopIsFree() = runBlocking {
+    val timer = FakeAction("timer_crea")
+    val (h, cid) = stoppedAfter("rapido-altro.db", timer, Triple("torcia", ToolOutcome.COMPLETED.name, """{"stato":"on"}"""))
+    h.pampai = h.pampai.copy(quickCommands = true)
+    val fresh = h.newChat()
+    assertTrue(h.sheetsWhile(yes = false) { listOf(cid, fresh, fresh).forEach { assertNotNull(h.ask(it, quickTimer).answer) } }.isEmpty())
+    assertEquals(3, timer.calls.size)
+    assertTrue(h.streamRequests.isEmpty())
+  }
+
+  /** Un timer per un altro momento non parte adesso: la frase intera arriva al modello. */
+  @Test fun aScheduledTimerGoesToTheModel() = runBlocking {
+    val timer = FakeAction("timer_crea")
+    val h = HistoryHarness(context, database("programmato.db"), scope, holder = holderOf(timer))
+    h.pampai = h.pampai.copy(quickCommands = true)
+    val cases = listOf("Imposta un timer di 10 minuti per lunedì", "Metti un timer di 5 minuti per le sette", "Imposta un timer di 15 minuti per sabato", "Metti un timer di 10 minuti per domani")
+    cases.forEach { assertNotNull(h.ask(h.newChat(), it).answer) }
+    val sent = h.streamRequests.flatMap { request -> request.messages.filterIsInstance<Message.User>().map { it.text } }
+    assertTrue("$sent", cases.all { question -> sent.any { question in it } })
+    assertTrue(timer.calls.isEmpty())
+  }
+
+  /** Due azioni diverse, due si': partono tutte e due. La stessa due volte no. */
+  @Test fun twoConfirmedTimersBothStart() = runBlocking {
+    val timer = FakeAction("timer_crea")
+    val (h, cid) = stoppedAfter("due-si.db", timer, ten)
+    h.asksFor(timer, """{"durata":"3 minuti"}""", """{"durata":"7 minuti"}""", """{"durata":"3 minuti"}""")
+    val sheets = h.sheetsWhile(yes = true) { assertNotNull(h.ask(cid, "Mettine due, uno di tre minuti e uno di sette").answer) }
+    assertEquals(2, sheets.size)
+    assertEquals(listOf("""{"durata":"3 minuti"}""", """{"durata":"7 minuti"}"""), timer.calls.toList())
+    assertTrue(h.told(), h.told().contains("gia' inviata"))
   }
 
   /** Dopo una risposta finita bene non cambia niente: la stessa richiesta riparte da sola, come prima. */
