@@ -46,6 +46,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -83,7 +84,7 @@ class UsagePerAppTest {
         every { repo.observeSince(any()) } returns MutableStateFlow(listOf(row, row.copy(kind = "CHAT")))
         val vm = UsageViewModel(repo)
         store.put("usage", vm)
-        val summary = withTimeout(5_000) { vm.summary.filterNotNull().first() }
+        val summary = withTimeout(5_000) { vm.load.mapNotNull { it.summary }.first() }
         assertEquals(0.003, summary.paidUsd, 1e-6)
         assertEquals(0.003, summary.apps.single().billedUsd, 1e-6)
       }
@@ -112,7 +113,7 @@ class UsagePerAppTest {
 
         val vm = UsageViewModel(repo)
         store.put("usage", vm)
-        val summary = withTimeout(5_000L) { vm.summary.filterNotNull().first { it.requests == 4 } }
+        val summary = withTimeout(5_000L) { vm.load.mapNotNull { it.summary }.first { it.requests == 4 } }
 
         assertEquals(3, summary.apps.size)
         val byCaller = summary.apps.associateBy { it.callerApp }
@@ -244,7 +245,8 @@ class UsagePerAppTest {
 
         val err = withTimeout(3_000L) { vm.actionError.filterNotNull().first() }
         assertNotNull(err)
-        assertTrue(err.contains("SQLiteException"))
+        // Parole per la persona, mai il nome tecnico dell'errore.
+        assertEquals("Non sono riuscita ad aggiornare il tetto giornaliero. Il limite precedente resta attivo.", err)
       }
     } finally {
       store.clear()
@@ -314,14 +316,14 @@ class UsagePerAppTest {
         )
         store.put("usage-tz", vm)
 
-        val before = withTimeout(3_000L) { vm.summary.filterNotNull().first { it.requests == 1 } }
+        val before = withTimeout(3_000L) { vm.load.mapNotNull { it.summary }.first { it.requests == 1 } }
         assertEquals(1, before.requests)
 
         // Cambio fuso da UTC (23:30) a UTC+1 (00:30 del giorno dopo) senza aspettare la vecchia mezzanotte.
         zone.set(ZoneId.of("UTC+1"))
         vm.refreshTimeWindow()
 
-        val after = withTimeout(3_000L) { vm.summary.filterNotNull().first { it.requests == 0 } }
+        val after = withTimeout(3_000L) { vm.load.mapNotNull { it.summary }.first { it.requests == 0 } }
         assertEquals(0, after.requests)
       }
     } finally {

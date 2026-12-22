@@ -312,7 +312,7 @@ internal const val SUGGESTION_TAG = "chat-suggestion"
 /** Cosa si legge sotto una domanda rimasta nella chat senza partire: cos'è successo, e il motivo se è fallita. */
 internal fun unsentLine(question: QueuedQuestion): String {
   val edit = question.request?.anchor is dev.pampa.pampai.core.assistant.db.Anchor.Edit
-  if (question.ended is AssistantState.Cancelled) return if (edit) "Modifica fermata." else "Fermata."
+  if (question.ended is AssistantState.Cancelled) return if (edit) "Modifica fermata" else "Fermata"
   val why = (question.ended as? AssistantState.Failed)?.let { " " + AssistantTexts.failure(AriaFailures.classify(it), inChat = true) }
   return (if (edit) "La modifica non è partita." else "Non è partita.") + why.orEmpty()
 }
@@ -533,6 +533,7 @@ internal fun AssistantMessage(
           onUse = { provider -> actions.onRegenerateWith(message, provider) },
           onKeys = actions.onOpenKeys,
           onCancel = actions.onCancelAutoRetry,
+          onModels = actions.onOpenModels,
         )
       }
       // Solo l'altezza della riga si muove. Un'azione richiusa non resta toccabile durante l'uscita.
@@ -552,7 +553,7 @@ internal fun AssistantMessage(
           retry = retry,
           answering = answering,
           open = !expandable || actionsOpen,
-          onDetails = { actions.onDetails(failureReportOf(message, run, live)) },
+          onDetails = { actions.onDetails(failureReportOf(message, run, live).withMeaning()) },
           actions = actions,
          )
         }
@@ -662,9 +663,12 @@ internal fun FailureActionRow(
   onUse: (ProviderId) -> Unit,
   onKeys: () -> Unit,
   onCancel: () -> Unit,
+  /** Apre la scelta del modello di questa chat, quando la frase dice «scegline un altro». */
+  onModels: (() -> Unit)? = null,
 ) {
   val keys = failure?.offersKeys == true
-  if (autoRetry == null && alternative == null && !keys) return
+  val models = onModels?.takeIf { failure?.kind == dev.antigravity.fluidengine.ai.orchestrator.FailureKind.MODEL_UNAVAILABLE }
+  if (autoRetry == null && alternative == null && !keys && models == null) return
   FlowRow(
     modifier = Modifier.fillMaxWidth().testTag(FAILURE_ACTIONS_TAG),
     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -697,6 +701,7 @@ internal fun FailureActionRow(
     }
     if (alternative != null) FluidPillAction(Icons.Rounded.SwapHoriz, "Usa ${alternative.label}", onClick = { onUse(alternative) }, enabled = enabled)
     if (keys) FluidPillAction(Icons.Rounded.Key, "Apri le chiavi", onClick = onKeys)
+    if (models != null) FluidPillAction(Icons.Rounded.SwapHoriz, "Scegli il modello", onClick = models)
   }
 }
 

@@ -184,7 +184,9 @@ internal class ChatVmFixture(
 
   /** F12.pampai.6d · La richiesta delle notifiche, sullo stesso archivio finto delle impostazioni. */
   val alerts = dev.pampa.pampai.core.assistant.service.AlertsOffer(context, pampaiStore)
-  private val remote = mockk<RemoteSwitches>(relaxed = true).also { r -> every { r.status } returns MutableStateFlow(RemoteStatus()) }
+  /** Il file di controllo remoto finto: l'avviso in cima alla chat. */
+  val remoteStatus = MutableStateFlow(RemoteStatus())
+  private val remote = mockk<RemoteSwitches>(relaxed = true).also { r -> every { r.status } returns remoteStatus }
 
   /** Il lettore degli allegati: le immagini restano coi loro byte (giro 3, N-F). */
   val reader = mockk<dev.pampa.pampai.core.assistant.attachments.AttachmentReader>(relaxed = true).also { r ->

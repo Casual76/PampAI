@@ -1,7 +1,9 @@
 package dev.pampa.pampai.core.assistant.tools.device
 
+import android.content.ContentProviderOperation
 import android.content.ContentUris
 import android.content.ContentValues
+import android.content.OperationApplicationException
 import android.database.sqlite.SQLiteException
 import android.provider.CalendarContract
 import android.provider.CalendarContract.Events
@@ -45,12 +47,48 @@ internal data class EventRow(
   val syncId: String? = null,
   val originalSyncId: String? = null,
   val accountType: String? = null,
+  /** La riga intera com'era nella stessa lettura: chi scrive la mette come condizione. */
+  val state: RowState,
 ) {
   val repeats: Boolean get() = rrule != null || rdate != null
 
   /** Quanto dura, da DTEND o da DURATION (Android ammette l'uno o l'altra); `null` se non si capisce. */
   val length: Long? get() = end?.let { it - start } ?: duration?.let { CalendarSeries.durationMillis(it) }
 }
+
+/**
+ * Una riga del calendario in un momento preciso. Fra la lettura e la scrittura puo' arrivare una sincronizzazione, o la persona
+ * puo' cambiarla in un'altra app: [selection] vale solo se la riga e' **ancora** questa, e la controlla Android nella stessa
+ * transazione della scrittura.
+ */
+internal data class RowState(val id: Long, private val values: Map<String, String?>) {
+  val selection: String = (listOf("${Events._ID} = ?", "${Events.DELETED} = 0") + values.map { (key, value) -> if (value == null) "$key IS NULL" else "$key = ?" }).joinToString(" AND ")
+  val args: Array<String> get() = (listOf(id.toString()) + values.values.filterNotNull()).toTypedArray()
+  val synced: Boolean get() = !values[Events._SYNC_ID].isNullOrBlank()
+
+  /** La riga dopo aver scritto [written]: se non e' piu' cosi', l'ha toccata qualcun altro. */
+  fun after(written: ContentValues): RowState = RowState(id, values.mapValues { (key, value) -> if (key in written.keySet()) written.getAsString(key) else value })
+
+  /** Vero se la riga porta quello che c'e' in [written] (la durata no: in una data sola Android la cambia in una fine). */
+  fun carries(written: ContentValues): Boolean = written.keySet().all { it !in values || it == Events.DURATION || values[it] == written.getAsString(it) }
+
+  companion object {
+    val COLUMNS = arrayOf(
+      Events.TITLE, Events.EVENT_LOCATION, Events.DESCRIPTION, Events.DTSTART, Events.DTEND, Events.DURATION, Events.ALL_DAY, Events.EVENT_TIMEZONE, Events.STATUS,
+      Events.RRULE, Events.RDATE, Events.EXDATE, Events.EXRULE, Events._SYNC_ID, Events.ORIGINAL_ID, Events.ORIGINAL_SYNC_ID, Events.ORIGINAL_INSTANCE_TIME,
+    )
+
+    suspend fun of(ctx: PampaiToolContext, id: Long): RowState? = withContext(Dispatchers.IO) {
+      runCatching {
+        ctx.app.contentResolver.query(ContentUris.withAppendedId(Events.CONTENT_URI, id), COLUMNS, null, null, null)
+          ?.use { c -> if (c.moveToFirst()) RowState(id, COLUMNS.withIndex().associate { (i, key) -> key to c.getString(i) }) else null }
+      }.getOrNull()
+    }
+  }
+}
+
+/** Da quando a quando va una serie: [last] e' la fine dell'ultima data, `null` se non finisce mai. */
+internal data class SeriesExtent(val exists: Boolean, val first: Long, val last: Long?)
 
 /** Come si scrive su una data sola. */
 internal enum class OneDateWay {
@@ -76,10 +114,21 @@ internal sealed interface CalendarTarget {
   data class Series(val row: EventRow) : CalendarTarget
 }
 
+/** Che cosa si tocca, in una parola: se dopo la conferma e' un'altra cosa, la conferma non vale piu'. */
+internal val CalendarTarget.key: String get() = when (this) {
+  is CalendarTarget.Refused -> "niente"
+  is CalendarTarget.Single -> "evento ${row.id} ${row.start} ${row.allDay}"
+  is CalendarTarget.Occurrence -> "data ${row.id} $begin ${row.allDay} $way"
+  is CalendarTarget.Series -> "serie ${row.id}"
+}
+
 /** L'esito della richiesta di cambiare una data sola. */
 internal sealed interface ExceptionWrite {
   data class Created(val id: Long) : ExceptionWrite
   data object Rejected : ExceptionWrite
+
+  /** La serie e' cambiata un attimo prima: non e' stato scritto niente. */
+  data object Changed : ExceptionWrite
   data object Unknown : ExceptionWrite
 }
 
@@ -87,10 +136,7 @@ internal object CalendarSeries {
   const val REJECTED = "il calendario non ha accettato di cambiare solo quella data: non ho toccato niente, nemmeno le altre date"
 
   suspend fun row(ctx: PampaiToolContext, id: Long): EventRow? = withContext(Dispatchers.IO) {
-    val columns = arrayOf(
-      Events.TITLE, Events.DTSTART, Events.DTEND, Events.ALL_DAY, Events.EVENT_TIMEZONE, Events.STATUS, Events.RRULE, Events.RDATE,
-      Events.EXDATE, Events.EXRULE, Events.ORIGINAL_ID, Events.DELETED, Events.DURATION, Events._SYNC_ID, Events.ORIGINAL_SYNC_ID, Events.ACCOUNT_TYPE,
-    )
+    val columns = RowState.COLUMNS + arrayOf(Events.DELETED, Events.ACCOUNT_TYPE)
     runCatching {
       ctx.app.contentResolver.query(ContentUris.withAppendedId(Events.CONTENT_URI, id), columns, null, null, null)?.use { c ->
         if (!c.moveToFirst()) return@use null
@@ -103,6 +149,7 @@ internal object CalendarSeries {
           status = text(Events.STATUS)?.toIntOrNull(), rrule = text(Events.RRULE), rdate = text(Events.RDATE), exdate = text(Events.EXDATE),
           exrule = text(Events.EXRULE), originalId = text(Events.ORIGINAL_ID)?.toLongOrNull(),
           duration = text(Events.DURATION), syncId = text(Events._SYNC_ID), originalSyncId = text(Events.ORIGINAL_SYNC_ID), accountType = text(Events.ACCOUNT_TYPE),
+          state = RowState(id, RowState.COLUMNS.associateWith { c.getString(columns.indexOf(it)) }),
         )
       }
     }.getOrNull()
@@ -168,13 +215,28 @@ internal object CalendarSeries {
     }.getOrNull()
   }
 
-  /** Chiede ad Android di cambiare una data sola. Un rifiuto non ripiega mai sulla serie. */
-  suspend fun writeException(ctx: PampaiToolContext, seriesId: Long, values: ContentValues): ExceptionWrite = withContext(Dispatchers.IO) {
+  /** Da quando a quando va la serie; `null` se il calendario non risponde. */
+  suspend fun extent(ctx: PampaiToolContext, id: Long): SeriesExtent? = withContext(Dispatchers.IO) {
+    runCatching {
+      ctx.app.contentResolver.query(ContentUris.withAppendedId(Events.CONTENT_URI, id), arrayOf(Events.DTSTART, Events.LAST_DATE, Events.DELETED), null, null, null)?.use { c ->
+        if (!c.moveToFirst() || c.isNull(0) || c.getString(2) == "1") SeriesExtent(false, 0L, null) else SeriesExtent(true, c.getLong(0), if (c.isNull(1)) null else c.getLong(1))
+      }
+    }.getOrNull()
+  }
+
+  /** Chiede ad Android di cambiare una data sola, se la serie e' ancora [state]. Un rifiuto non ripiega mai sulla serie. */
+  suspend fun writeException(ctx: PampaiToolContext, state: RowState, values: ContentValues): ExceptionWrite = withContext(Dispatchers.IO) {
+    val operations = arrayListOf(
+      ContentProviderOperation.newAssertQuery(Events.CONTENT_URI).withSelection(state.selection, state.args).withExpectedCount(1).build(),
+      ContentProviderOperation.newInsert(ContentUris.withAppendedId(Events.CONTENT_EXCEPTION_URI, state.id)).withValues(values).build(),
+    )
     try {
-      val id = ctx.app.contentResolver.insert(ContentUris.withAppendedId(Events.CONTENT_EXCEPTION_URI, seriesId), values)?.let { ContentUris.parseId(it) }
+      val id = ctx.app.contentResolver.applyBatch(CalendarContract.AUTHORITY, operations).getOrNull(1)?.uri?.let { ContentUris.parseId(it) }
       if (id == null || id <= 0L) ExceptionWrite.Rejected else ExceptionWrite.Created(id)
     } catch (e: CancellationException) {
       throw e
+    } catch (e: OperationApplicationException) {
+      if (RowState.of(ctx, state.id) == state) ExceptionWrite.Rejected else ExceptionWrite.Changed
     } catch (e: IllegalArgumentException) {
       ExceptionWrite.Rejected
     } catch (e: UnsupportedOperationException) {
@@ -232,7 +294,9 @@ internal object CalendarSeries {
    */
   fun withExdate(old: String?, begin: Long): String {
     val token = Instant.ofEpochMilli(begin).atZone(ZoneOffset.UTC).format(COMPACT) + "Z"
-    return if (old.isNullOrBlank()) token else "$old,$token"
+    // Un a capo o una virgola in fondo lascerebbero una riga che comincia con la virgola, e Android non leggerebbe piu' niente.
+    val kept = old.orEmpty().lines().map { it.trim().trim(',') }.filter { it.isNotEmpty() }.joinToString("\n")
+    return if (kept.isEmpty()) token else "$kept,$token"
   }
 
   /** `P3600S`, `PT1H`, `P1DT2H`, `P2W`: le durate di Android, in millisecondi. */
@@ -260,7 +324,8 @@ internal object CalendarSeries {
     "solo la data ${Dates.label(date(millis, zoneOf(allDay, ctx)))}, le altre restano"
 
   const val DAY = 86_400_000L
-  const val NOT_SYNCED = "questo evento non e' ancora sincronizzato e adesso non si puo' cambiare una data sola: non ho toccato niente, riprova fra poco"
+  const val CHANGED = "l'evento e' cambiato proprio adesso (una sincronizzazione o un'altra app): non ho toccato niente. Rileggilo con eventi_calendario e richiedi"
+  const val NOT_SYNCED = "questo evento non e' ancora sincronizzato e adesso non si puo' cambiare una data sola: non ho toccato niente, riprova fra poco; se resta cosi', si fa dall'app Calendario"
   const val DETACHED_LOCAL = "questa serie sta solo sul telefono e ha gia' date cambiate a parte: da qui si rovinerebbero le altre. Non ho toccato niente: si cambia dall'app Calendario"
   private val COMPACT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss")
 }

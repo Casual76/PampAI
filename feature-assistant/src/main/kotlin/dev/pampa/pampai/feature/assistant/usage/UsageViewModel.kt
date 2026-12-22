@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -71,6 +72,12 @@ data class ProviderUsage(
   val models: List<ModelUsage>,
   val amounts: UsageCostTotals? = null,
 )
+
+/** Che cosa si sa dei consumi di [period]: i numeri, un errore di lettura ([failed]) o, se mancano tutti e due, si sta leggendo. */
+data class UsageLoad(val period: UsagePeriod, val summary: UsageSummary? = null, val failed: Boolean = false)
+
+/** Lo stesso per il tetto, che non dipende dal periodo. */
+data class SpendCapLoad(val status: SpendCapStatus? = null, val failed: Boolean = false)
 
 /** Consumi aggregati per app chiamante (`callerApp == null` indica le richieste interne di PampAI). */
 data class AppUsage(
@@ -177,13 +184,10 @@ class UsageViewModel internal constructor(
     dayRolloverFlow().map { seq -> tick to seq }
   }
 
-  private val events = combine(period, dayTrigger) { p, _ ->
-    p to start(p, clock(), zoneProvider()).toInstant().toEpochMilli()
-  }
+  private fun events(p: UsagePeriod): Flow<List<UsageEvent>> = dayTrigger
+    .map { start(p, clock(), zoneProvider()).toInstant().toEpochMilli() }
     .distinctUntilChanged()
-    .flatMapLatest { (p, since) ->
-      usage.observeSince(since).map { p to it }
-    }
+    .flatMapLatest { since -> usage.observeSince(since) }
 
   private val todayEvents = dayTrigger
     .map {
@@ -195,22 +199,44 @@ class UsageViewModel internal constructor(
       usage.observeSince(todayStart)
     }
 
-  private val spendCapFlow = spendCap?.observeStatus()
-    ?.survivingDatabaseErrors(SpendCapStatus.None, "uso-tetto")
-    ?: flowOf(SpendCapStatus.None)
+  /** Sale a ogni «Riprova»: le letture ripartono da capo. */
+  private val attempt = MutableStateFlow(0)
 
-  /** Null finche' il database non ha risposto: la pagina mostra i trattini, non degli zeri che sembrano veri. */
-  val summary: StateFlow<UsageSummary?> = combine(events, todayEvents, spendCapFlow) { (p, list), today, capStatus ->
-    summarize(p, list, today.count { it.provider == ProviderId.GEMINI }, capStatus)
-  }
-    .flowOn(Dispatchers.IO)
-    // Senza risposta dal database restano i trattini: l'avviso e' alla radice.
-    .survivingDatabaseErrors(null, "uso")
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+  /**
+   * I consumi, sempre insieme al periodo di cui sono: la pagina li mostra solo se e' quello scelto. Un errore di lettura e'
+   * un errore, non un caricamento che non finisce.
+   */
+  val load: StateFlow<UsageLoad> = combine(period, attempt) { p, _ -> p }
+    .flatMapLatest { p ->
+      combine(events(p), todayEvents) { list, today -> summarize(p, list, today.count { it.provider == ProviderId.GEMINI }) }
+        .flowOn(Dispatchers.IO)
+        .map { UsageLoad(p, it) }
+        .survivingDatabaseErrors(UsageLoad(p, failed = true), "uso")
+        .onStart { if (readFailed()) emit(UsageLoad(p)) }
+    }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UsageLoad(UsagePeriod.DAY))
+
+  /** Il tetto, letto a parte: se non si legge lo si dice, e non diventa «nessun limite». */
+  val cap: StateFlow<SpendCapLoad> = attempt
+    .flatMapLatest {
+      (spendCap?.observeStatus() ?: flowOf(SpendCapStatus.None))
+        .flowOn(Dispatchers.IO)
+        .map { SpendCapLoad(it) }
+        .survivingDatabaseErrors(SpendCapLoad(failed = true), "uso-tetto")
+        .onStart { if (capFailed()) emit(SpendCapLoad()) }
+    }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SpendCapLoad())
 
   fun setPeriod(p: UsagePeriod) {
     period.value = p
   }
+
+  // Dopo un errore «Riprova» torna a dire che sta leggendo; altrimenti i numeri di prima restano finche' arrivano i nuovi.
+  private fun readFailed() = load.value.failed
+  private fun capFailed() = cap.value.failed
+
+  /** «Riprova» dopo un errore di lettura. */
+  fun retry() = attempt.update { it + 1 }
 
   fun clearActionError() {
     _actionError.value = null
@@ -224,9 +250,9 @@ class UsageViewModel internal constructor(
       } catch (e: CancellationException) {
         throw e
       } catch (_: SpendCapSyncFailure) {
-        _actionError.value = "Non sono riuscito ad aggiornare il tetto giornaliero e il salvataggio non è allineato. Riprova a impostare il limite."
+        _actionError.value = "Non sono riuscita ad aggiornare il tetto giornaliero e il salvataggio non è allineato. Riprova a impostare il limite."
       } catch (e: Throwable) {
-        _actionError.value = "Non sono riuscito ad aggiornare il tetto giornaliero (${e::class.java.simpleName}). Il limite precedente resta attivo."
+        _actionError.value = "Non sono riuscita ad aggiornare il tetto giornaliero. Il limite precedente resta attivo."
       }
     }
   }
@@ -239,7 +265,7 @@ class UsageViewModel internal constructor(
       } catch (e: CancellationException) {
         throw e
       } catch (e: Throwable) {
-        _actionError.value = "Non sono riuscito ad azzerare i consumi (${e::class.java.simpleName})."
+        _actionError.value = "Non sono riuscita ad azzerare i consumi. Riprova."
       }
     }
   }
@@ -255,7 +281,6 @@ class UsageViewModel internal constructor(
     period: UsagePeriod,
     list: List<UsageEvent>,
     geminiToday: Int,
-    capStatus: SpendCapStatus,
   ): UsageSummary {
     val zone = zoneProvider()
     val totalAmounts = aggregateUsageCosts(list)
@@ -322,7 +347,6 @@ class UsageViewModel internal constructor(
       rateLimited = list.count { it.rateLimited },
       providers = providers,
       apps = apps,
-      spendCap = capStatus,
       series = series.toList(),
       seriesLabel = if (period == UsagePeriod.DAY) "token per ora" else "token per giorno",
       geminiToday = geminiToday,

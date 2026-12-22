@@ -162,26 +162,26 @@ class FromAppsViewModel internal constructor(
   }
 
   fun deleteEntry(requestId: String) {
-    runAction("Non sono riuscito a eliminare questa voce") {
+    runAction("Non sono riuscita a eliminare questa voce") {
       historyStore.delete(requestId)
     }
   }
 
   /** F12.pampai.4b: toglie una chat dei file, i suoi turni e subito la copia del file (L7: durevole, su IO). */
   fun deleteFileChat(chatId: String) {
-    runAction("Non sono riuscito a eliminare questa chat") {
+    runAction("Non sono riuscita a eliminare questa chat") {
       deleteChat(chatId)
     }
   }
 
   fun deleteApp(app: String) {
-    runAction("Non sono riuscito a togliere le voci dell'app") {
+    runAction("Non sono riuscita a togliere le voci dell'app") {
       revocations.clearAppHistory(app)
     }
   }
 
   fun clearAll() {
-    runAction("Non sono riuscito a svuotare «Dalle app»") {
+    runAction("Non sono riuscita a svuotare «Dalle app»") {
       // L7 (K6): durevole, su IO: finisce anche se la pagina si chiude a meta'.
       // F12.pampai.19: la guardia globale parte PRIMA di `historyStore.clear()` e resta attiva fino alla fine di
       // `deleteAllChats()`, cosi' nessun filo importato viene confermato in mezzo e poi cancellato subito dopo.
@@ -206,7 +206,7 @@ class FromAppsViewModel internal constructor(
       } catch (e: CancellationException) {
         throw e
       } catch (e: Throwable) {
-        _actionError.value = "$fallbackMessage (${e::class.java.simpleName})."
+        _actionError.value = "$fallbackMessage. Riprova."
       }
     }
   }

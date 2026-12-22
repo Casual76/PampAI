@@ -4,13 +4,18 @@ import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -20,6 +25,7 @@ import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
 import dev.antigravity.fluidengine.ui.theme.FluidListDivider
 import dev.antigravity.fluidengine.ui.theme.FluidListGroup
 import dev.antigravity.fluidengine.ui.theme.FluidListRow
+import dev.pampa.pampai.feature.assistant.history.LargeTextScale
 
 /** Cosa il sistema dice del ruolo di assistente: tenuto da PampAI, da un'altra app, o da nessuno. */
 object AssistantRole {
@@ -68,25 +74,15 @@ fun AssistantRoleCard() {
   val context = LocalContext.current
   val held = rememberAssistantRoleHeld()
   FluidListGroup(glass = true) {
-    FluidListRow(
+    RowWithButton(
       title = "Assistente predefinito",
       subtitle = if (held) {
         "PampAI risponde al tasto di accensione: tienilo premuto e parla."
       } else {
         "Imposta PampAI come app assistente digitale: la trovi in Impostazioni > App > App predefinite > Assistente digitale."
       },
-      badge = if (held) {
-        null
-      } else {
-        {
-          FluidButton(
-            text = "Imposta",
-            style = FluidButtonStyle.Tinted,
-            size = FluidButtonSize.Small,
-            onClick = { AssistantRole.openSettings(context) },
-          )
-        }
-      },
+      button = "Imposta".takeUnless { held },
+      onClick = { AssistantRole.openSettings(context) },
     )
     FluidListDivider()
     FluidListRow(
@@ -95,4 +91,18 @@ fun AssistantRoleCard() {
       onClick = { AssistantRole.openSettings(context) },
     )
   }
+}
+
+/**
+ * Una riga con il suo tasto a destra; dal testo grande ([LargeTextScale]) il tasto va sotto, cosi' la frase ha tutta la
+ * larghezza invece di una colonna sottile. Senza [button] resta la riga.
+ */
+@Composable
+internal fun RowWithButton(title: String, subtitle: String, button: String?, onClick: () -> Unit) {
+  val below = LocalDensity.current.fontScale >= LargeTextScale
+  val tap: @Composable () -> Unit = {
+    FluidButton(text = button.orEmpty(), style = FluidButtonStyle.Tinted, size = FluidButtonSize.Small, onClick = onClick)
+  }
+  FluidListRow(title = title, subtitle = subtitle, badge = tap.takeIf { button != null && !below })
+  if (button != null && below) Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) { tap() }
 }

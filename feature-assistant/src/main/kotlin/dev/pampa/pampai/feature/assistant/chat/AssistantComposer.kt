@@ -91,6 +91,8 @@ internal fun AssistantComposer(
   voiceActive: Boolean = action == FluidComposerAction.StopListening,
   preparing: Boolean = false,
   inlineField: Boolean = false,
+  /** Falso: [FluidComposerAction.Send] si vede ma e' spento. Per i campi senza microfono, dove col campo vuoto resta Invio. */
+  sendEnabled: Boolean = true,
   /**
    * F6b1, giro 3, punto 2 · L'altezza delle pillole sopra il campo, col loro margine, in pixel; zero quando non ci sono. La
    * chat la toglie dallo spazio sotto il velo della barra, prima di contare le righe del campo.
@@ -160,7 +162,7 @@ internal fun AssistantComposer(
       FluidComposerAction.Send -> FluidGlassRoundButton(Icons.Rounded.ArrowUpward, strings.send, buttons, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary, onClick = onSend)
     }
   }
-  val ready = action == FluidComposerAction.Send || action == FluidComposerAction.StopAndQueue
+  val ready = action == FluidComposerAction.Send && sendEnabled || action == FluidComposerAction.StopAndQueue
   val accent = MaterialTheme.colorScheme.primary
   val tintAmount = animateFloatAsState(
     if (inlineField && ready) .16f else 0f,
@@ -206,7 +208,8 @@ internal fun AssistantComposer(
       // Finché P-70 non è disponibile. Rimane un solo campo anche mentre si apre la tastiera.
       ChatInputRow(
         surface = listening.then(surface), focused = focused.value,
-        action = action, ready = ready, backdrop = backdrop, controlBackdrop = controlBackdrop,
+        action = action, ready = ready, enabled = action != FluidComposerAction.Send || sendEnabled,
+        backdrop = backdrop, controlBackdrop = controlBackdrop,
         leading = leading, chips = chips, input = input,
         strings = strings, onStop = onStop, onAction = when (action) {
           FluidComposerAction.StopListening -> onStopListening
@@ -244,6 +247,7 @@ private fun ChatInputRow(
   focused: Boolean,
   action: FluidComposerAction,
   ready: Boolean,
+  enabled: Boolean,
   backdrop: GlassBackdropState,
   controlBackdrop: GlassBackdropState,
   leading: (@Composable RowScope.(GlassBackdropState) -> Unit)?,
@@ -340,7 +344,7 @@ private fun ChatInputRow(
         })
         val waiting = guarded && action == FluidComposerAction.Stop
         Box(
-          Modifier.size(48.dp).testTag("aria-final-action").fluidPressable(onClick = tap, role = Role.Button)
+          Modifier.size(48.dp).testTag("aria-final-action").fluidPressable(onClick = tap, enabled = enabled, role = Role.Button)
             .semantics { stopWaiting = waiting }
             .graphicsLayer { alpha = if (waiting) STOP_WAITING_ALPHA else 1f },
           contentAlignment = Alignment.Center,
@@ -353,7 +357,8 @@ private fun ChatInputRow(
           if (ready) Box(Modifier.size(34.dp).testTag("aria-send-fill").background(colors.primary, FluidCapsuleShape))
           val (icon, label, tint) = when (action) {
             FluidComposerAction.Voice -> Triple(Icons.Rounded.Mic, strings.voiceStart, colors.onSurface)
-            FluidComposerAction.Send -> Triple(Icons.Rounded.ArrowUpward, strings.send, colors.onPrimary)
+            FluidComposerAction.Send -> Triple(Icons.Rounded.ArrowUpward, strings.send,
+              if (enabled) colors.onPrimary else colors.onSurface.copy(alpha = .38f))
             FluidComposerAction.StopAndQueue -> Triple(Icons.Rounded.ArrowUpward, strings.sendQueued, colors.onPrimary)
             FluidComposerAction.Stop -> Triple(Icons.Rounded.Stop, strings.stop, colors.onSurface)
             FluidComposerAction.StopListening -> Triple(Icons.Rounded.Stop, strings.voiceStop, colors.error)

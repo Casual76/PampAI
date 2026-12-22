@@ -365,7 +365,10 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
     // MainActivity, nel suo task. Con startAssistantActivity l'app espansa viveva in un task
     // "assistant" a parte, e da li' il tasto di accensione non trovava piu' la chat davanti. Il
     // servizio di sessione e' legato dal sistema con il permesso di aprire activity dallo sfondo.
-    runCatching { context.startActivity(intent) }.onFailure { token?.let(DraftHandoffs::discard); return }
+    // Le impostazioni (le chiavi) non si aprono dietro lo schermo bloccato: prima si chiede lo sblocco.
+    val locked = context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+    val target = if (settingsSection != null && locked) SbloccaPrimaActivity.intent(context, intent) else intent
+    runCatching { context.startActivity(target) }.onFailure { token?.let(DraftHandoffs::discard); return }
     hide()
   }
 

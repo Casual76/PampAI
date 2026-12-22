@@ -2,11 +2,14 @@ package dev.pampa.pampai.feature.assistant.usage
 
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
@@ -118,15 +121,16 @@ fun UsageRoute(onBack: () -> Unit, viewModel: UsageViewModel = hiltViewModel()) 
     lifecycleOwner.lifecycle.addObserver(observer)
     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
-  val loaded by viewModel.summary.collectAsStateWithLifecycle()
+  val load by viewModel.load.collectAsStateWithLifecycle()
+  val cap by viewModel.cap.collectAsStateWithLifecycle()
   val total by viewModel.transcriptionTotal.collectAsStateWithLifecycle()
-  val summary = loaded ?: UsageSummary()
-  val ready = loaded != null
   val period by viewModel.period.collectAsStateWithLifecycle()
+  // I numeri di un altro periodo non si mostrano mai sotto quello scelto.
+  val current = load.takeIf { it.period == period }
   val actionError by viewModel.actionError.collectAsStateWithLifecycle()
   UsageScreen(
-    summary = summary,
-    ready = ready,
+    summary = (current?.summary ?: UsageSummary(period = period)).copy(spendCap = cap.status ?: SpendCapStatus.None),
+    ready = current?.summary != null,
     period = period,
     onPeriod = viewModel::setPeriod,
     onSetDailyCap = viewModel::setDailyCap,
@@ -136,7 +140,31 @@ fun UsageRoute(onBack: () -> Unit, viewModel: UsageViewModel = hiltViewModel()) 
     onDismissError = viewModel::clearActionError,
     onOpenTranscription = { ledger = true },
     transcriptionTotal = total,
+    failed = current?.failed == true,
+    capReady = cap.status != null,
+    capFailed = cap.failed,
+    onRetry = { viewModel.retry() },
   )
+}
+
+/** Finche' il database non ha risposto: mai «Niente nel periodo», che direbbe una cosa non vera. */
+internal const val USAGE_LOADING = "Carico i consumi…"
+internal const val USAGE_CAP_LOADING = "Carico il tetto…"
+internal const val USAGE_FAILED = "Non sono riuscita a leggere i consumi."
+internal const val USAGE_CAP_FAILED = "Non sono riuscita a leggere il tetto."
+
+/** Una lettura non riuscita: la frase e «Riprova», a capo se non stanno insieme. */
+@Composable
+private fun ReadFailed(message: String, onRetry: () -> Unit) {
+  FlowRow(
+    modifier = Modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
+    itemVerticalAlignment = Alignment.CenterVertically,
+  ) {
+    Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+    FluidButton(text = "Riprova", onClick = onRetry, style = FluidButtonStyle.Tinted, size = FluidButtonSize.Small)
+  }
 }
 
 @Composable
@@ -152,6 +180,12 @@ internal fun UsageScreen(
   onDismissError: () -> Unit = {},
   onOpenTranscription: () -> Unit = {},
   transcriptionTotal: TranscriptionSpend? = null,
+  /** La lettura dei consumi non e' riuscita: si dice, con «Riprova». */
+  failed: Boolean = false,
+  /** Il tetto si legge a parte: puo' esserci prima dei consumi, o non riuscire da solo. */
+  capReady: Boolean = ready,
+  capFailed: Boolean = false,
+  onRetry: () -> Unit = {},
 ) {
   val resources = LocalResources.current
   fun requests(count: Int) = resources.getQuantityString(R.plurals.usage_requests, count, count)
@@ -171,7 +205,7 @@ internal fun UsageScreen(
 
   FluidScreen(
     title = "Consumi",
-    subtitle = "Richieste, token e costo stimato per servizio e per app.",
+    subtitle = "Richieste, token e costi, per servizio e app.",
     onBack = onBack,
     itemSpacing = 12.dp,
     ambient = remember { FluidAmbient(tone = FluidHeroTone.Primary) },
@@ -199,11 +233,11 @@ internal fun UsageScreen(
     }
 
     item(key = "period-chips") {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .horizontalScroll(rememberScrollState()),
+      // Col testo grande i periodi vanno a capo: nella riga che scorreva «30 giorni» restava tagliato.
+      FlowRow(
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         UsagePeriod.entries.forEach { p -> FluidChip(label = p.label, selected = period == p, onClick = { onPeriod(p) }) }
       }
@@ -267,16 +301,24 @@ internal fun UsageScreen(
           )
         }
         Spacer(Modifier.height(12.dp))
-        FluidMiniChart(points = summary.series.ifEmpty { listOf(0f, 0f) }, color = MaterialTheme.colorScheme.primary, modifier = Modifier.height(72.dp))
-        Spacer(Modifier.height(4.dp))
-        Text(summary.seriesLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (ready) {
+          FluidMiniChart(points = summary.series.ifEmpty { listOf(0f, 0f) }, color = MaterialTheme.colorScheme.primary, modifier = Modifier.height(72.dp))
+        } else {
+          // Lo stesso posto del grafico, senza una linea piatta che sembrerebbe «zero consumi».
+          Box(Modifier.fillMaxWidth().heightIn(min = 72.dp), contentAlignment = Alignment.CenterStart) {
+            if (failed) ReadFailed(USAGE_FAILED, onRetry)
+            else Text(USAGE_LOADING, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+        }
+        if (ready) Spacer(Modifier.height(4.dp))
+        if (ready) Text(summary.seriesLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
       }
     }
 
     item(key = "cap-header") {
       FluidSectionHeader(
         title = "Tetto giornaliero",
-        detail = when (val cap = summary.spendCap) {
+        detail = if (capFailed) null else if (!capReady) USAGE_CAP_LOADING else when (val cap = summary.spendCap) {
           SpendCapStatus.None -> "Nessun limite configurato"
           is SpendCapStatus.Ok -> progress(cap.used, cap.cap, cap.percent)
           is SpendCapStatus.Warning80 -> progress(cap.used, cap.cap, cap.percent)
@@ -287,6 +329,7 @@ internal fun UsageScreen(
     item(key = "cap-card") {
       FluidCard(glass = true) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          if (capFailed) ReadFailed(USAGE_CAP_FAILED, onRetry)
           Text(
             "Vale per la chat di PampAI e per tutte le domande delle altre app (anche in sottofondo). Avvisa all'80% e blocca al 100% prima della rete.",
             style = MaterialTheme.typography.bodySmall,
@@ -303,7 +346,7 @@ internal fun UsageScreen(
               .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            FluidChip(label = "Nessuno", selected = activeCap == null, onClick = { onSetDailyCap(null) })
+            FluidChip(label = "Nessuno", selected = capReady && activeCap == null, onClick = { onSetDailyCap(null) })
             DAILY_CAP_PRESETS.forEach { preset ->
               FluidChip(label = "$preset/giorno", selected = activeCap == preset, onClick = { onSetDailyCap(preset) })
             }
@@ -364,7 +407,7 @@ internal fun UsageScreen(
         )
       }
     }
-    if (summary.providers.isEmpty() && summary.apps.isEmpty()) {
+    if (ready && summary.providers.isEmpty() && summary.apps.isEmpty()) {
       item(key = "empty-period") {
         FluidInlineMessage(
           title = "Niente nel periodo",

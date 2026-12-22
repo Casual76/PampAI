@@ -10,9 +10,12 @@ import dev.pampa.pampai.core.assistant.personality.PersonalityStore
 import dev.pampa.pampai.core.assistant.personality.PersonalityWriteResult
 import java.io.File
 import javax.inject.Inject
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -40,23 +43,49 @@ class PersonalityViewModel @Inject constructor(
   /** Le frasi di esito («Salvata», «Troppo lunga»…), una alla volta. */
   val messages: SharedFlow<String> = feedback.asSharedFlow()
 
+  /** Quello che la persona ha chiesto si scrive fino in fondo anche se intanto esce: [viewModelScope] finisce con la pagina. */
+  private val writes = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+  /** Il testo che si sta scrivendo in cassaforte, o null. Vive qui e non nella pagina: dopo un'app ricreata non resta acceso. */
+  val saving: StateFlow<String?> get() = savingText
+  private val savingText = MutableStateFlow<String?>(null)
+
+  /** L'ultimo ritorno riuscito a un testo di prima; ogni volta un oggetto nuovo. */
+  val restored: StateFlow<PersonalityRestored?> get() = lastRestored
+  private val lastRestored = MutableStateFlow<PersonalityRestored?>(null)
+
   init {
     viewModelScope.launch { store.ensureLoaded() }
   }
 
   /** «Salva»: il testo scritto, nelle tre sezioni. */
-  fun save(text: String) = viewModelScope.launch {
-    report(store.applyUserEdit(text, clock()), saved = PersonalityTexts.SAVED)
+  fun save(text: String) = writes.launch {
+    savingText.value = text
+    try {
+      report(store.applyUserEdit(text, clock()), saved = PersonalityTexts.SAVED)
+    } finally {
+      // Un secondo «Salva» puo' aver gia' preso il posto: si spegne solo il proprio.
+      savingText.compareAndSet(text, null)
+    }
   }
 
   /** «Torna all'originale», dopo la conferma. */
-  fun restoreDefault() = viewModelScope.launch {
-    report(store.restoreDefault(clock()), saved = PersonalityTexts.RESTORED_DEFAULT)
+  fun restoreDefault() = writes.launch {
+    reportRestored(store.restoreDefault(clock()), saved = PersonalityTexts.RESTORED_DEFAULT)
   }
 
   /** «Torna a questa versione», dopo la conferma. */
-  fun restoreVersion(versionId: String) = viewModelScope.launch {
-    report(store.restoreVersion(versionId, clock()), saved = PersonalityTexts.RESTORED_VERSION)
+  fun restoreVersion(versionId: String) = writes.launch {
+    reportRestored(store.restoreVersion(versionId, clock()), saved = PersonalityTexts.RESTORED_VERSION)
+  }
+
+  private fun reportRestored(result: PersonalityWriteResult, saved: String) {
+    when (result) {
+      is PersonalityWriteResult.Saved -> lastRestored.value = PersonalityRestored(result.soul)
+      is PersonalityWriteResult.Unchanged -> lastRestored.value = PersonalityRestored(result.soul)
+      is PersonalityWriteResult.Refused -> Unit
+    }
+    report(result, saved)
   }
 
   /** Riprova a leggere una cassaforte che non si leggeva. */
@@ -88,3 +117,6 @@ class PersonalityViewModel @Inject constructor(
     const val SHARE_FOLDER = "fluid-share"
   }
 }
+
+/** Un ritorno riuscito a un testo di prima, col testo che c'e' adesso. Non e' una `data class`: due ritorni uguali sono due. */
+class PersonalityRestored(val text: String)

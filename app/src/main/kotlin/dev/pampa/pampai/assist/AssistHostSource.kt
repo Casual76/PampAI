@@ -7,6 +7,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatImporter
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEditHost
 import dev.antigravity.fluidengine.ai.memory.AiMemoryCaller
+import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.pampa.pampai.BuildConfig
 import dev.pampa.pampai.core.assistant.assist.AssistConfirmationBroker
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
@@ -14,6 +15,8 @@ import dev.pampa.pampai.core.assistant.assist.foto.ConfermeFoto
 import dev.pampa.pampai.core.assistant.assist.foto.ModelliFoto
 import dev.pampa.pampai.core.assistant.assist.foto.RiepilogoConsensoFoto
 import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeChoices
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 
 /**
  * F12.pampai.4a1 · Da dove [PampaiAssistHost] e [AssistGateActivity] prendono l'ospite dell'assistenza: l'applicazione.
@@ -65,6 +68,9 @@ interface AssistHostSource {
 
   /** F12.pampai.27a · La scelta verificata del modello foto per il primo consenso (letta fuori dal filo principale). */
   suspend fun photoConsentSummary(): RiepilogoConsensoFoto? = null
+
+  /** Il tema scelto in PampAI, per le finestre sopra le altre app ([FinestraActivity]): chiaro o scuro come l'app. */
+  fun themeSettings(): Flow<EngineSettings> = flowOf(EngineSettings())
 
   /** F12.pampai.27a (A6) · Vero nelle varianti di prova (`debug` e `prova`), iniettabile nelle prove. */
   fun isTestVariant(): Boolean = BuildConfig.TEST_VARIANT

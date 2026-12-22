@@ -54,6 +54,8 @@ data class TodayTile(
   val appLabel: String,
   val openPrompt: String,
   val openUri: String?,
+  /** Quando la fonte ha letto questi dati, se lo dice: un'app puo' rispondere con quelli che aveva gia'. */
+  val readAtMillis: Long? = null,
 )
 
 /**
@@ -273,6 +275,8 @@ class TodayBriefing internal constructor(
       val parsed = SmartCardCatalog.parse(rawCard, now)?.let(accept)
         ?: return SourceOutcome(section, null, failed = false)
       val tile = remoteTile(section, parsed, rawCard.open, set, openPrompt)
+        // Mai dopo adesso: l'orologio dell'altra app puo' essere avanti.
+        .copy(readAtMillis = result.freshness?.observedAtMillis?.takeIf { it > 0L }?.coerceAtMost(now))
       SourceOutcome(section, tile, failed = false)
     } catch (e: CancellationException) {
       throw e

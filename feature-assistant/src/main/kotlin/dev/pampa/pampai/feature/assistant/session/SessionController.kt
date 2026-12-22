@@ -11,9 +11,12 @@ import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
 import dev.antigravity.fluidengine.imelink.FluidVoiceError
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
 import dev.pampa.pampai.core.assistant.bridge.ConnectedApp
+import dev.pampa.pampai.core.assistant.db.Anchor
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.core.assistant.db.ConversationsRepository
 import dev.pampa.pampai.core.assistant.db.Message
+import dev.pampa.pampai.core.assistant.db.MessageRole
+import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.core.assistant.db.Run
 import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
 import dev.pampa.pampai.core.assistant.personality.PersonalityStore
@@ -256,6 +259,7 @@ class SessionController(
     runtime.selectSessionConversation(null)
     draft.value = ""
     attachmentsFlow.value = emptyList()
+    lastSent = emptyList()
     notice.value = null
     selecting.value = false
     onHiding?.invoke()
@@ -289,7 +293,7 @@ class SessionController(
     val continues = !locked && recent
     if (!continues) runtime.selectSessionConversation(null)
     synchronized(dictationLock) { draftGeneration++ }
-    if (!continues) { draft.value = ""; attachmentsFlow.value = emptyList() }
+    if (!continues) { draft.value = ""; attachmentsFlow.value = emptyList(); lastSent = emptyList() }
     notice.value = null
     selecting.value = false
     // Provvisorio: [begin] lo corregge con l'impostazione "parti in testo". Durante l'orb la barra
@@ -368,6 +372,51 @@ class SessionController(
 
   fun ask(text: String) { scope.launch { askPrepared(text) } }
 
+  /** Gli allegati dell'ultima domanda mandata: servono a [retry] se la domanda non e' arrivata nella chat. */
+  private var lastSent: List<PendingAttachment> = emptyList()
+  private var retrying = false
+
+  /**
+   * «Riprova» sotto un errore: la stessa domanda, come nella chat. Se e' gia' nella chat si rigenera la sua risposta
+   * ([Anchor.Regenerate]): resta la stessa domanda anche per il registro delle operazioni, che non rifa' un'azione gia'
+   * partita. Se nella chat non e' arrivata, nessuno strumento e' partito e si manda di nuovo.
+   */
+  fun retry() {
+    if (!visible || retrying || runtime.sessionBusy) return
+    retrying = true
+    scope.launch {
+      try {
+        retryNow()
+      } finally {
+        retrying = false
+      }
+    }
+  }
+
+  private suspend fun retryNow() {
+    val runtimeGeneration = runtime.sessionGeneration
+    val id = conversationId.value
+    val failed = runtime.sessionState.value as? AssistantState.Failed
+    modelSelection.loaded.first { it }
+    val policy = modelSelection.state.value.selected(id)
+    val saved = if (id == null) emptyList() else conversations.observeMessages(id).first()
+    val question = saved.lastOrNull { it.role == MessageRole.USER }?.takeIf { failed == null || it.text == failed.question }
+    // Una risposta gia' finita si rifa' solo se dopo di lei qualcosa e' fallito, e sempre rigenerando: nel dubbio non si ripete.
+    val answer = question?.let { q -> saved.lastOrNull { it.role == MessageRole.ASSISTANT && it.parentId == q.id } }
+      ?.takeIf { failed != null || it.status != MessageStatus.DONE }
+    val request = when {
+      question != null && answer != null -> AssistantRequest(id, question.text, AskMode.TEXT, surface = Surface.SESSION, locked = locked,
+        modelPolicy = policy, anchor = Anchor.Regenerate(answer.id), retryResearch = true)
+      failed?.question != null -> AssistantRequest(id, failed.question.orEmpty(), AskMode.TEXT, lastSent, Surface.SESSION, locked = locked, modelPolicy = policy)
+      else -> return
+    }
+    try { runtime.preflight(request) }
+    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+    catch (e: Exception) { notice.value = e.message ?: "Non riesco a riprovare adesso."; return }
+    if (!visible || id != conversationId.value) return
+    if (runtime.submitIfCurrent(request, runtimeGeneration, replaceBusy = false)) notice.value = null
+  }
+
   suspend fun askPrepared(text: String): Boolean {
     if (!visible) return false
     val generation = draftGeneration
@@ -389,6 +438,7 @@ class SessionController(
       return false
     }
     attachmentsFlow.value = attachmentsFlow.value.filter { it !in attached }
+    lastSent = attached
     notice.value = null
     return true
   }
@@ -414,6 +464,7 @@ class SessionController(
       textMode.value = false
       notice.value = null
       attachmentsFlow.value = attachmentsFlow.value.filter { it !in attached }
+      lastSent = attached
       runtime.startListening(id, Surface.SESSION, attached, locked = locked, modelPolicy = policy)
     })
   }

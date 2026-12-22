@@ -896,7 +896,7 @@ class EmptyPageTest {
         assertEquals("$stopped", 0, seen.count { it.unsent.isNotEmpty() && it.live != null })
         rule.onNodeWithTag(EMPTY_GREETING_TAG, useUnmergedTree = true).assertDoesNotExist()
         rule.onNodeWithText(text).assertExists()
-        rule.onNodeWithText(if (stopped) "Fermata." else "Non è partita.", substring = true).assertExists()
+        rule.onNodeWithText(if (stopped) "Fermata" else "Non è partita.", substring = true).assertExists()
       }
       assertEquals(listOf(text), repo.chatRows(runtime).first().pending.map { it.title })
     }
@@ -973,7 +973,7 @@ class EmptyPageTest {
       rule.waitUntil(5_000) { tick(1); vm.state.value.messages.map { it.text } == listOf("Prima", "Fatto") }
       tick(20)
       assertEquals("", fieldText())
-      rule.onNodeWithText(if (moment == "fallita") "La modifica non è partita." else "Modifica fermata.", substring = true).assertExists()
+      rule.onNodeWithText(if (moment == "fallita") "La modifica non è partita." else "Modifica fermata", substring = true).assertExists()
       thinking = null
       if (retry) rule.onNode(hasText("Riprova") and androidx.compose.ui.test.hasClickAction()).performClick() else {
         rule.onNodeWithContentDescription("Riporta nel campo").performClick()

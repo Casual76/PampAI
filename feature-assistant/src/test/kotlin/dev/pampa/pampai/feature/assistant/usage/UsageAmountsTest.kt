@@ -3,7 +3,6 @@ package dev.pampa.pampai.feature.assistant.usage
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -105,7 +104,7 @@ class UsageAmountsTest {
       }
 
       rule.setContent {
-        val loaded by vm.summary.collectAsState()
+        val loaded = vm.load.collectAsState().value.summary
         PampaiTheme(EngineSettings()) {
           UsageScreen(
             summary = loaded ?: UsageSummary(),
@@ -118,9 +117,9 @@ class UsageAmountsTest {
           )
         }
       }
-      waitMain { vm.summary.value?.requests == 3 }
+      waitMain { vm.load.value.summary?.requests == 3 }
       rule.waitForIdle()
-      val initialAmounts = checkNotNull(vm.summary.value?.amounts)
+      val initialAmounts = checkNotNull(vm.load.value.summary?.amounts)
       assertEquals("foto con costSource=null e 0.0 deve contare come ignoto, mai gratuito", 2, initialAmounts.unknownCount)
       assertEquals("nessun gratuito falso per foto 0.0 senza costSource", 0, initialAmounts.freeCount)
       assertEquals(1, initialAmounts.uncertainCount)
@@ -155,10 +154,10 @@ class UsageAmountsTest {
           photoEvent(now - 300L, ProviderId.OPENROUTER, "black-forest-labs/flux:free", AiAssistPolicy.KeyboardPackage, 0.0, OrigineCosto.GRATUITO),
         )
       }
-      waitMain { vm.summary.value?.requests == 6 }
+      waitMain { vm.load.value.summary?.requests == 6 }
       rule.waitForIdle()
 
-      val summaryAllFive = checkNotNull(vm.summary.value)
+      val summaryAllFive = checkNotNull(vm.load.value.summary)
       assertEquals("Speso include solo gli importi dichiarati, mai le stime", 0.05, summaryAllFive.paidUsd, 1e-6)
       val gallery = summaryAllFive.apps.first { it.callerApp == GALLERY }
       val keyboard = summaryAllFive.apps.first { it.callerApp == AiAssistPolicy.KeyboardPackage }
@@ -180,9 +179,9 @@ class UsageAmountsTest {
           photoEvent(now - 100L, ProviderId.GROQ, "whisper-large-v3", null, 0.0, null, kind = "STT"),
         )
       }
-      waitMain { vm.summary.value?.requests == 10 }
+      waitMain { vm.load.value.summary?.requests == 10 }
       rule.waitForIdle()
-      val mixedAmounts = checkNotNull(vm.summary.value?.amounts)
+      val mixedAmounts = checkNotNull(vm.load.value.summary?.amounts)
       assertEquals("dichiarato: 0,05 foto + 0,02 CORRECT + 0,03 OpenRouter", 0.10, mixedAmounts.declaredUsd, 1e-6)
       assertEquals("stimato: 0,04 foto + 0,01 Gemini CHAT", 0.05, mixedAmounts.estimatedUsd, 1e-6)
       assertEquals("gratuiti: 1 foto GRATUITO + 1 Groq STT 0.0", 2, mixedAmounts.freeCount)

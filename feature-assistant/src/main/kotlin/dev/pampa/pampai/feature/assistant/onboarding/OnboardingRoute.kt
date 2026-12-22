@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -17,6 +18,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -28,7 +30,6 @@ import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.aiui.settings.FluidAiKeySetup
 import dev.antigravity.fluidengine.ui.fluid.FluidAmbient
 import dev.antigravity.fluidengine.ui.fluid.FluidButton
-import dev.antigravity.fluidengine.ui.fluid.FluidButtonSize
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
 import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
@@ -36,8 +37,9 @@ import dev.antigravity.fluidengine.ui.fluid.FluidSectionHeader
 import dev.antigravity.fluidengine.ui.theme.FluidCard
 import dev.antigravity.fluidengine.ui.theme.FluidListDivider
 import dev.antigravity.fluidengine.ui.theme.FluidListGroup
-import dev.antigravity.fluidengine.ui.theme.FluidListRow
 import dev.pampa.pampai.feature.assistant.assist.AssistantRoleCard
+import dev.pampa.pampai.feature.assistant.assist.RowWithButton
+import dev.pampa.pampai.feature.assistant.chat.AriaGreetingMark
 import dev.pampa.pampai.feature.assistant.consent.consentItems
 import dev.pampa.pampai.feature.assistant.settings.AriaAiStrings
 import dev.pampa.pampai.feature.assistant.settings.AssistantSettingsViewModel
@@ -70,11 +72,12 @@ fun OnboardingRoute(
 
   when (step) {
     StepWelcome -> FluidScreen(title = "Ciao, sono Aria", subtitle = "L'assistente delle app Pampa.", ambient = ambient, itemSpacing = 12.dp) {
+      item { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { AriaGreetingMark() } }
       item {
         FluidCard(highlighted = true, glass = true) {
           Text("Una chat, una voce, e le tue app", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
           Text(
-            "Chiedimi del registro, del meteo, dei bus, della musica; fammi impostare sveglie e promemoria; tienimi premuto il tasto di accensione e parlami di quello che vedi sullo schermo.",
+            "Chiedimi del registro, del meteo, dei bus, della musica; fammi impostare sveglie e promemoria; tieni premuto il tasto di accensione e parlami di quello che vedi sullo schermo.",
             style = MaterialTheme.typography.bodyMedium,
           )
         }
@@ -91,9 +94,10 @@ fun OnboardingRoute(
       item { FluidButton(text = "Iniziamo", fillWidth = true, onClick = { step = StepKeys }) }
     }
 
-    StepKeys -> FluidScreen(title = "Le chiavi", subtitle = "Ne basta una. Groq è gratuito ed è il primo da provare.", onBack = { step = StepWelcome }, ambient = ambient, itemSpacing = 12.dp) {
+    StepKeys -> FluidScreen(title = "Le chiavi", subtitle = "Ne basta una: parti da Groq, è gratis.", onBack = { step = StepWelcome }, ambient = ambient, itemSpacing = 12.dp) {
       item {
-        FluidListGroup(glass = true) {
+        // Su una card piena, non di vetro: sopra il vetro i campi diventano grigi pieni e sembrano spenti.
+        FluidListGroup {
           // R38 (P-72) · Solo i servizi chat nell'onboarding (Groq, Gemini, OpenRouter): Mistral non fa chat e resta
           // disponibile in Impostazioni → Chiavi per la dettatura.
           ProviderId.defaultOrder.forEachIndexed { index, provider ->
@@ -151,14 +155,11 @@ private fun MicrophoneCard() {
   val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { epoch++ }
   val granted = remember(epoch) { context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED }
   FluidListGroup(glass = true) {
-    FluidListRow(
+    RowWithButton(
       title = "Parlami",
       subtitle = if (granted) "Permesso concesso: puoi farmi domande a voce." else "Per le domande a voce serve il microfono. Lo chiedo solo ora, mai a sorpresa.",
-      badge = if (granted) {
-        null
-      } else {
-        { FluidButton(text = "Consenti", style = FluidButtonStyle.Tinted, size = FluidButtonSize.Small, onClick = { launcher.launch(Manifest.permission.RECORD_AUDIO) }) }
-      },
+      button = "Consenti".takeUnless { granted },
+      onClick = { launcher.launch(Manifest.permission.RECORD_AUDIO) },
     )
   }
 }

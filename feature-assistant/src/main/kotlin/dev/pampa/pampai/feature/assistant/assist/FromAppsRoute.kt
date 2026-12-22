@@ -19,6 +19,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,6 +72,7 @@ import dev.antigravity.fluidengine.search.rememberFluidSearchState
 import dev.antigravity.fluidengine.search.toAnnotatedString
 import dev.pampa.pampai.core.assistant.search.PampaiSearchAttributes
 import dev.pampa.pampai.core.assistant.search.PampaiSearchKinds
+import dev.pampa.pampai.feature.assistant.chat.AriaPlainText
 import dev.pampa.pampai.feature.assistant.history.LargeTextScale
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidNotificationHostState
 import dev.antigravity.fluidengine.ui.fluid.toolbar.FluidButtonRole
@@ -304,6 +306,25 @@ internal fun highlightsIn(texts: List<String>, found: FluidSearchSnippet?): List
   return out.map { ranges -> ranges.distinct().sortedBy { it.first } }
 }
 
+/**
+ * [text] senza i segni del Markdown ([AriaPlainText], lo stesso di «Copia come testo semplice») e le parole in [ranges]
+ * riportate sul testo pulito: di ogni parola si tiene la stessa volta in cui compare (la prima, la seconda...). Una parola
+ * che la pulizia ha spezzato o tolto resta senza evidenza.
+ */
+internal fun plainWithMarks(text: String, ranges: List<IntRange>): Pair<String, List<IntRange>> {
+  val plain = AriaPlainText.of(text)
+  if (plain == text || ranges.isEmpty()) return plain to ranges.filter { it.last < plain.length }
+  fun places(where: String, word: String): List<Int> =
+    generateSequence(where.indexOf(word).takeIf { it >= 0 }) { at -> where.indexOf(word, at + 1).takeIf { it >= 0 } }.toList()
+  val marks = ranges.mapNotNull { range ->
+    if (range.isEmpty() || range.last >= text.length) return@mapNotNull null
+    val word = text.substring(range)
+    val at = places(plain, word).getOrNull(places(text, word).indexOf(range.first)) ?: return@mapNotNull null
+    at until at + word.length
+  }
+  return plain to marks.distinct().sortedBy { it.first }
+}
+
 /** [text] con le parole in [ranges] nell'evidenza di `engine-search` ([fluidSearchHighlight]); senza, com'e'. */
 @Composable
 private fun highlighted(text: String, ranges: List<IntRange>): AnnotatedString =
@@ -362,6 +383,7 @@ internal fun FromAppsScreen(
   var confirmDeleteApp by remember { mutableStateOf<FromAppsGroup?>(null) }
   var confirmClearAll by remember { mutableStateOf(false) }
   var confirmDeleteChat by remember { mutableStateOf<FromAppsFileChat?>(null) }
+  var confirmDeleteEntry by rememberSaveable { mutableStateOf<String?>(null) }
 
   // L11 + F12.pampai.4c: le voci v3, le chat dei file v4 e le chat di testo v5 contano insieme (mai «0»).
   // F12.pampai.19: le conversazioni importate (anche loro chat di testo) contano a parte.
@@ -442,7 +464,7 @@ internal fun FromAppsScreen(
       item(key = "diagnostics-banner") {
         FluidInlineMessage(
           title = "Alcune voci non sono state salvate",
-          message = "${diagnostics.size} avvisi di scrittura recenti (${diagnostics.last()}).",
+          message = "Qualche domanda recente potrebbe mancare qui.",
           tone = FluidTone.Warning,
           glass = true,
           modifier = Modifier.testTag(FROM_APPS_DIAGNOSTICS_TAG),
@@ -512,7 +534,7 @@ internal fun FromAppsScreen(
             appLabel = hit.group.label,
             formattedDate = remember(hit.entry.atMillis) { dateFormatter.format(Date(hit.entry.atMillis)) },
             onOpenPage = onOpenPage,
-            onDelete = { onDeleteEntry(hit.entry.requestId) },
+            onDelete = { confirmDeleteEntry = hit.entry.requestId },
             foundIn = hit.group,
             found = hit.hit,
           )
@@ -602,7 +624,7 @@ internal fun FromAppsScreen(
           appLabel = group.label,
           formattedDate = remember(entry.atMillis) { dateFormatter.format(Date(entry.atMillis)) },
           onOpenPage = onOpenPage,
-          onDelete = { onDeleteEntry(entry.requestId) },
+          onDelete = { confirmDeleteEntry = entry.requestId },
         )
       }
     }
@@ -647,6 +669,24 @@ internal fun FromAppsScreen(
         FluidAlertAction("Elimina chat", {
           onDeleteChat(chat.chatId)
           confirmDeleteChat = null
+        }, FluidAlertAction.Emphasis.Destructive),
+      ),
+    )
+  }
+
+  // La voce puo' sparire mentre la domanda e' aperta (revoca, scadenza, un'altra finestra): la domanda va via con lei.
+  val entryGone = confirmDeleteEntry?.let { id -> groups.none { g -> g.entries.any { it.requestId == id } } } == true
+  LaunchedEffect(entryGone) { if (entryGone) confirmDeleteEntry = null }
+  confirmDeleteEntry?.takeIf { !entryGone }?.let { requestId ->
+    FluidAlert(
+      onDismissRequest = { confirmDeleteEntry = null },
+      title = "Eliminare questa voce?",
+      message = "Toglie da «Dalle app» la domanda e la risposta. Non si può annullare.",
+      actions = listOf(
+        FluidAlertAction("Annulla", { confirmDeleteEntry = null }),
+        FluidAlertAction("Elimina", {
+          onDeleteEntry(requestId)
+          confirmDeleteEntry = null
         }, FluidAlertAction.Emphasis.Destructive),
       ),
     )
@@ -830,7 +870,12 @@ private fun FromAppsFileChatCard(
         color = MaterialTheme.colorScheme.onSurface,
       )
       // Il corpo della chat (i turni) nella card non c'e': cercando si mostra il pezzo trovato, con le parole in evidenza.
-      val passage = found?.snippet?.takeIf { it.highlights.isNotEmpty() && it.text.isNotBlank() }
+      val passage = remember(found) {
+        found?.snippet?.takeIf { it.highlights.isNotEmpty() && it.text.isNotBlank() }?.let { snippet ->
+          val (plain, marks) = plainWithMarks(snippet.text, snippet.highlights)
+          FluidSearchSnippet(plain, marks)
+        }
+      }
       if (passage != null) {
         Text(
           text = passage.toAnnotatedString(fluidSearchHighlight()),
@@ -864,7 +909,7 @@ private fun FromAppsFileChatCard(
         FluidButton(
           text = "Elimina",
           onClick = onDelete,
-          style = FluidButtonStyle.Plain,
+          style = FluidButtonStyle.Destructive,
           size = FluidButtonSize.Small,
           modifier = Modifier.testTag("from-apps-chat-delete-${chat.chatId}"),
         )
@@ -892,6 +937,9 @@ private fun FromAppsEntryCard(
   val isBackground = entry.origin == AiAssistOrigin.Background
   // Ritocchi .6a: cercando, le parole trovate nella domanda e nella risposta (il corpo dell'indice) e nel titolo.
   val bodyMarks = remember(entry.question, entry.answer, found) { highlightsIn(listOf(entry.question, entry.answer), found?.snippet) }
+  // Il testo della risposta senza i segni del Markdown (`**`, `|---|`): qui e' testo semplice, e i segni non vogliono dire
+  // niente per chi legge. Le parole trovate si cercano sul testo intero, come nell'indice, e si riportano su questo.
+  val answer = remember(entry.answer, bodyMarks) { plainWithMarks(entry.answer, bodyMarks[1]) }
   val titleMarks = remember(entry.pageTitle, found) { highlightsIn(listOf(entry.pageTitle.orEmpty()), found?.title).single() }
 
   FluidCard(glass = true) {
@@ -963,9 +1011,9 @@ private fun FromAppsEntryCard(
         color = MaterialTheme.colorScheme.onSurface,
       )
 
-      if (entry.answer.isNotBlank()) {
+      if (answer.first.isNotBlank()) {
         Text(
-          text = highlighted(entry.answer, bodyMarks[1]),
+          text = highlighted(answer.first, answer.second),
           style = MaterialTheme.typography.bodyMedium,
           color = MaterialTheme.colorScheme.onSurface,
         )
@@ -1002,7 +1050,7 @@ private fun FromAppsEntryCard(
         FluidButton(
           text = "Elimina",
           onClick = onDelete,
-          style = FluidButtonStyle.Plain,
+          style = FluidButtonStyle.Destructive,
           size = FluidButtonSize.Small,
           modifier = Modifier.testTag("from-apps-delete-${entry.requestId}"),
         )

@@ -128,9 +128,18 @@ internal fun LazyListScope.photoEditItems(
     selected?.provider == ProviderId.GEMINI &&
     (geminiBilling == AiKeyBilling.Unknown || geminiBilling == AiKeyBilling.BillingAssumed)
 
-  if (notifications != null && !notifications.enabled) {
-    item(key = "photo-notifications") {
-      PhotoNotificationsBanner(notifications)
+  // Senza una chiave conta solo quella: gli altri avvisi parlano di modifiche che ancora non si possono fare.
+  if (verifiedPhotoServices.isEmpty()) {
+    item(key = "photo-no-keys") {
+      FluidInlineMessage(
+        title = "Verifica una chiave per iniziare",
+        message = "Per modificare le foto di MyCloud Gallery e Fluid Keyboard serve una chiave verificata di Gemini o OpenRouter.",
+        tone = FluidTone.Info,
+        action = PHOTO_OPEN_KEYS_ACTION,
+        onClick = { onOpenSection("chiavi") },
+        glass = true,
+        modifier = Modifier.testTag("photo-no-keys-banner"),
+      )
     }
   }
 
@@ -162,7 +171,7 @@ internal fun LazyListScope.photoEditItems(
     }
   }
 
-  if (freeOnlyBlocked) {
+  if (freeOnlyBlocked && verifiedPhotoServices.isNotEmpty()) {
     item(key = "photo-free-only") {
       FluidInlineMessage(
         title = PHOTO_FREE_ONLY_TITLE,
@@ -173,6 +182,13 @@ internal fun LazyListScope.photoEditItems(
         glass = true,
         modifier = Modifier.testTag("photo-free-only-banner"),
       )
+    }
+  }
+
+  // Prima quello che blocca le modifiche, poi le notifiche.
+  if (notifications != null && !notifications.enabled && verifiedPhotoServices.isNotEmpty()) {
+    item(key = "photo-notifications") {
+      PhotoNotificationsBanner(notifications)
     }
   }
 
@@ -230,19 +246,7 @@ internal fun LazyListScope.photoEditItems(
     }
   }
 
-  if (verifiedPhotoServices.isEmpty()) {
-    item(key = "photo-no-keys") {
-      FluidInlineMessage(
-        title = "Verifica una chiave per iniziare",
-        message = "Per modificare le foto di MyCloud Gallery e Fluid Keyboard serve una chiave verificata di Gemini o OpenRouter.",
-        tone = FluidTone.Info,
-        action = PHOTO_OPEN_KEYS_ACTION,
-        onClick = { onOpenSection("chiavi") },
-        glass = true,
-        modifier = Modifier.testTag("photo-no-keys-banner"),
-      )
-    }
-  } else {
+  if (verifiedPhotoServices.isNotEmpty()) {
     verifiedPhotoServices.forEach { provider ->
       item(key = "photo-provider-header-${provider.id}") {
         FluidSectionHeader(
@@ -423,16 +427,16 @@ private fun PhotoProviderModelsCard(
       actions = listOf(
         FluidAlertAction(stringResource(R.string.billing_yes), {
           submitBilling(AiKeyBilling.Billing, selectModel = true)
-        }, FluidAlertAction.Emphasis.Preferred),
+        }, billingEmphasis(AiKeyBilling.Billing)),
         FluidAlertAction(stringResource(R.string.billing_no), {
           submitBilling(AiKeyBilling.Free, selectModel = false)
-        }, FluidAlertAction.Emphasis.Preferred),
+        }, billingEmphasis(AiKeyBilling.Free)),
         FluidAlertAction(stringResource(R.string.billing_unsure), {
           submitBilling(AiKeyBilling.BillingAssumed, selectModel = true)
-        }, FluidAlertAction.Emphasis.Preferred),
+        }, billingEmphasis(AiKeyBilling.BillingAssumed)),
         FluidAlertAction(stringResource(R.string.billing_cancel), {
           pendingGeminiBilling = null
-        }, FluidAlertAction.Emphasis.Normal),
+        }, billingEmphasis(null)),
       ),
     )
   }

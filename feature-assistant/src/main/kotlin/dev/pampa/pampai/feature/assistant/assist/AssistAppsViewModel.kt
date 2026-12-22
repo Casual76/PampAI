@@ -205,25 +205,25 @@ class AssistAppsViewModel internal constructor(
   }
 
   fun setImageEditConsent(pkg: String, consent: AiAssistConsentState) {
-    runAsyncAction("Non sono riuscito ad aggiornare il permesso per la modifica delle foto") {
+    runAsyncAction("Non sono riuscita ad aggiornare il permesso per la modifica delle foto") {
       revocations.changeImageEditConsent(pkg, consent)
     }
   }
 
   fun setImageEditPerDay(pkg: String, perDay: Int) {
-    runAsyncAction("Non sono riuscito a salvare il limite giornaliero delle foto") {
+    runAsyncAction("Non sono riuscita a salvare il limite giornaliero delle foto") {
       requireNotNull(photoSettings).setPerDay(pkg, perDay)
     }
   }
 
   fun revokePhotoApproval(approval: PhotoModelApproval) {
-    runAsyncAction("Non sono riuscito a revocare il permesso per il modello foto") {
+    runAsyncAction("Non sono riuscita a revocare il permesso per il modello foto") {
       requireNotNull(photoSettings).revokeApproval(approval)
     }
   }
 
   fun setAppConsent(packageName: String, consent: AiAssistConsentState) {
-    runAsyncAction("Non sono riuscito ad aggiornare il permesso dell'app") {
+    runAsyncAction("Non sono riuscita ad aggiornare il permesso dell'app") {
       revocations.changeAppConsent(packageName, consent)
     }
   }
@@ -234,26 +234,26 @@ class AssistAppsViewModel internal constructor(
   }
 
   fun setPageConsent(packageName: String, consent: AiAssistConsentState) {
-    runSyncAction("Non sono riuscito ad aggiornare il permesso per la pagina") {
+    runSyncAction("Non sono riuscita ad aggiornare il permesso per la pagina") {
       host.setPageConsent(packageName, consent)
       if (consent != AiAssistConsentState.Allowed) historyStore.discardTimings(packageName)
     }
   }
 
   fun setFileConsent(packageName: String, consent: AiAssistConsentState) {
-    runSyncAction("Non sono riuscito ad aggiornare il permesso per i file") {
+    runSyncAction("Non sono riuscita ad aggiornare il permesso per i file") {
       host.setFileConsent(packageName, consent)
     }
   }
 
   fun revokeApproval(approval: ModelApproval) {
-    runAsyncAction("Non sono riuscito a revocare la scelta del prezzo") {
+    runAsyncAction("Non sono riuscita a revocare la scelta del prezzo") {
       requireNotNull(transcription).revoke(approval)
     }
   }
 
   fun setCorrection(pkg: String, consent: AiAssistConsentState) {
-    runAsyncAction("Non sono riuscito ad aggiornare il permesso per la correzione") {
+    runAsyncAction("Non sono riuscita ad aggiornare il permesso per la correzione") {
       kotlinx.coroutines.withContext(Dispatchers.IO) {
         host.setNeedConsent(pkg, AiAssistError.NeedsCorrect, consent).requireSaved()
       }
@@ -261,19 +261,19 @@ class AssistAppsViewModel internal constructor(
   }
 
   fun setMemoryProposalAllowed(packageName: String, allowed: Boolean) {
-    runAsyncAction("Non sono riuscito ad aggiornare il permesso memoria") {
+    runAsyncAction("Non sono riuscita ad aggiornare il permesso memoria") {
       memoryRepository.setAppBlocked(packageName, !allowed)
     }
   }
 
   fun clearHistory(packageName: String) {
-    runAsyncAction("Non sono riuscito a togliere la cronologia dell'app") {
+    runAsyncAction("Non sono riuscita a togliere la cronologia dell'app") {
       revocations.clearAppHistory(packageName)
     }
   }
 
   fun forgetMemories(packageName: String) {
-    runAsyncAction("Non sono riuscito a togliere i ricordi dell'app") {
+    runAsyncAction("Non sono riuscita a togliere i ricordi dell'app") {
       revocations.forgetAppMemories(packageName)
     }
   }
@@ -289,7 +289,7 @@ class AssistAppsViewModel internal constructor(
     try {
       block()
     } catch (e: Throwable) {
-      _actionError.value = "$fallbackMessage (${e::class.java.simpleName})."
+      _actionError.value = "$fallbackMessage. Riprova."
     } finally {
       bump()
     }
@@ -305,7 +305,7 @@ class AssistAppsViewModel internal constructor(
       } catch (e: ConsentChoiceException) {
         _actionError.value = e.userMessage
       } catch (e: Throwable) {
-        _actionError.value = "$fallbackMessage (${e::class.java.simpleName})."
+        _actionError.value = "$fallbackMessage. Riprova."
       } finally {
         bump()
       }

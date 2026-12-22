@@ -20,8 +20,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performScrollToNode
-import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import org.junit.Assert.assertTrue
@@ -230,27 +229,52 @@ class ChatScreenshots {
     rule.onRoot().captureRoboImage(File(out, "$name.png").absolutePath)
   }
 
+  /**
+   * [Flow] ha una risposta che si sta scrivendo: il suo movimento non finisce mai, e aspettare che la schermata si fermi
+   * andava in errore. L'orologio si porta avanti a mano, quanto basta a posare tutto.
+   */
+  private fun showLive(content: @Composable () -> Unit) {
+    rule.mainClock.autoAdvance = false
+    rule.setContent(content)
+    settleLive()
+  }
+
+  private fun settleLive() {
+    repeat(12) { rule.waitForIdle(); rule.mainClock.advanceTimeBy(100) }
+    rule.waitForIdle()
+  }
+
+  /** Alla domanda in coda, l'ultima di [Flow]. Per indice: `performScrollToNode` con l'orologio fermo gira all'infinito. */
+  private fun scrollToQueued() {
+    rule.onNodeWithTag("flow-conversation").performScrollToIndex(6)
+  }
+
+  private fun shootLive(name: String, mode: ThemeMode, content: @Composable () -> Unit = { Flow() }) {
+    showLive { PampaiTheme(EngineSettings(themeMode = mode, dynamicColorEnabled = false)) { content() } }
+    rule.onRoot().captureRoboImage(File(out, "$name.png").absolutePath)
+  }
+
   @Test fun queuedMessageRemainsAboveMeasuredComposer() {
-    rule.setContent {
+    showLive {
       PampaiTheme(EngineSettings(themeMode = ThemeMode.LIGHT, dynamicColorEnabled = false)) { Flow() }
     }
     val queued = rule.onNodeWithText("E per cena?")
-    rule.onNodeWithTag("flow-conversation").performScrollToNode(hasText("E per cena?"))
+    scrollToQueued()
+    settleLive()
     queued.assertIsDisplayed()
-    rule.waitForIdle()
     val messageBounds = queued.fetchSemanticsNode().boundsInRoot
     val composerBounds = rule.onNodeWithTag("aria-composer").fetchSemanticsNode().boundsInRoot
     assertTrue("Last queued message must remain above the measured composer", messageBounds.bottom <= composerBounds.top)
   }
 
-  @Test fun largeTypeKeepsModelAndStopReachable() {
-    rule.setContent {
+  /** Il nome del modello non sta piu' nel composer ma nella barra in alto (`ModelControlTalkBackTest`, `ChatSmallFixesTest`). */
+  @Test fun largeTypeKeepsStopReachable() {
+    showLive {
       PampaiTheme(EngineSettings(themeMode = ThemeMode.DARK, dynamicColorEnabled = false)) {
         val density = LocalDensity.current
         CompositionLocalProvider(LocalDensity provides Density(density.density, 1.8f)) { Flow() }
       }
     }
-    rule.onNodeWithText(modelLabel(ChatUiState(settings = AiSettings(enabled = false)), true)).assertIsDisplayed()
     rule.onNodeWithTag("aria-composer").assertIsDisplayed()
     rule.onNodeWithContentDescription(AriaChatStrings.stop).assertIsDisplayed()
   }
@@ -279,8 +303,9 @@ class ChatScreenshots {
   @Test
   @Config(qualifiers = "w1280dp-h800dp-xhdpi")
   fun tabletQueueHasCenteredComposerAndReachableControls() {
-    rule.setContent { PampaiTheme(EngineSettings(themeMode = ThemeMode.DARK, dynamicColorEnabled = false)) { Flow() } }
-    rule.onNodeWithTag("flow-conversation").performScrollToNode(hasText("E per cena?"))
+    showLive { PampaiTheme(EngineSettings(themeMode = ThemeMode.DARK, dynamicColorEnabled = false)) { Flow() } }
+    scrollToQueued()
+    settleLive()
     rule.onNodeWithText("E per cena?").assertIsDisplayed()
     rule.onNodeWithContentDescription(AriaChatStrings.stop).assertIsDisplayed()
     val root = rule.onRoot().fetchSemanticsNode().boundsInRoot
@@ -296,7 +321,7 @@ class ChatScreenshots {
   @Config(qualifiers = "w1280dp-h800dp-xhdpi")
   fun tabletProseReadingColumn() = shoot("adaptive-tablet-prose", ThemeMode.LIGHT) { Screen(empty = false) }
 
-  @Test fun compactLargeTypeScreenshot() = shoot("adaptive-compact-large-type", ThemeMode.DARK) {
+  @Test fun compactLargeTypeScreenshot() = shootLive("adaptive-compact-large-type", ThemeMode.DARK) {
     val density = LocalDensity.current
     CompositionLocalProvider(LocalDensity provides Density(density.density, 1.8f)) { Flow() }
   }
@@ -305,8 +330,8 @@ class ChatScreenshots {
   @Test fun chatDark() = shoot("chat-dark", ThemeMode.DARK) { Screen(empty = false) }
   @Test fun emptyLight() = shoot("empty-light", ThemeMode.LIGHT) { Screen(empty = true) }
   @Test fun emptyDark() = shoot("empty-dark", ThemeMode.DARK) { Screen(empty = true) }
-  @Test fun flowLight() = shoot("flow-light", ThemeMode.LIGHT) { Flow() }
-  @Test fun flowDark() = shoot("flow-dark", ThemeMode.DARK) { Flow() }
+  @Test fun flowLight() = shootLive("flow-light", ThemeMode.LIGHT)
+  @Test fun flowDark() = shootLive("flow-dark", ThemeMode.DARK)
   @Test fun detailsLight() = shoot("details-light", ThemeMode.LIGHT) { Details() }
   @Test fun detailsDark() = shoot("details-dark", ThemeMode.DARK) { Details() }
 

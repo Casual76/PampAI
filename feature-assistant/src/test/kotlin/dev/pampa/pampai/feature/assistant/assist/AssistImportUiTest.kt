@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.bridge.ReadyState
 import dev.antigravity.fluidengine.foundation.EngineSettings
@@ -173,6 +174,7 @@ class AssistImportUiTest {
       context = ApplicationProvider.getApplicationContext(),
       hostProvider = { host },
       chatFlow = rows,
+      saved = SavedStateHandle(),
       turnsFlow = flowOf(turns),
       ask = { _, _, _, _ -> AssistFileChatService.Outcome.Done("Fatto.") },
       check = {
@@ -223,7 +225,7 @@ class AssistImportUiTest {
     assertTrue(vm.state.value.isImported)
     assertEquals("nessuna domanda al modello dei file", 0, fileQueries.get())
 
-    rule.onNodeWithText("Chat importata · ClasseViva Expressive").assertExists()
+    rule.onAllNodesWithText("Chat importata · ClasseViva Expressive").onFirst().assertExists()
     rule.onAllNodesWithText("Continua la chat…", substring = true, useUnmergedTree = true).onFirst().assertExists()
     rule.onNodeWithTag(ASSIST_CHAT_DISCLOSURE_TAG).assertDoesNotExist()
     rule.onNodeWithTag(ASSIST_CHAT_PAGES_TAG).assertDoesNotExist()
@@ -255,8 +257,7 @@ class AssistImportUiTest {
     rule.onAllNodesWithText("Spegni", useUnmergedTree = true).onFirst().assertExists()
 
     // Elimina chat: la conferma delle chat di testo, senza file.
-    rule.onNode(hasTestTag(ASSIST_CHAT_LIST_TAG)).performScrollToNode(hasTestTag(ASSIST_CHAT_DELETE_TAG))
-    rule.onNodeWithTag(ASSIST_CHAT_DELETE_TAG).performSemanticsAction(SemanticsActions.OnClick)
+    rule.onNodeWithContentDescription("Elimina chat").performClick()
     rule.waitForIdle()
     rule.onNodeWithText("Toglie da PampAI questa chat e le sue domande.").assertExists()
     rule.onAllNodesWithText("file", substring = true, ignoreCase = true, useUnmergedTree = true).assertCountEquals(0)
@@ -279,12 +280,12 @@ class AssistImportUiTest {
     val detail = AssistFileChatUi(
       chatId = "SENT-CHAT-ID", app = "SENT-APP-PKG", appLabel = "SENT-APP-LABEL",
       fileName = "SENT-TITOLO", turns = listOf(turn), streaming = "SENT-STREAM",
-      error = "SENT-ERRORE", notice = "SENT-AVVISO", isText = true, isImported = true,
+      error = "SENT-ERRORE", notice = "SENT-AVVISO", asking = "SENT-INCORSO", returned = "SENT-TORNATA", isText = true, isImported = true,
     )
     val combined = listOf(summary.toString(), turn.toString(), detail.toString()).joinToString("\n")
     listOf(
       "SENT-CHAT-ID", "SENT-APP-PKG", "SENT-APP-LABEL", "SENT-TITOLO",
-      "SENT-DOMANDA", "SENT-RISPOSTA", "SENT-ESITO", "SENT-STREAM", "SENT-ERRORE", "SENT-AVVISO",
+      "SENT-DOMANDA", "SENT-RISPOSTA", "SENT-ESITO", "SENT-STREAM", "SENT-ERRORE", "SENT-AVVISO", "SENT-INCORSO", "SENT-TORNATA",
     ).forEach { sentinel ->
       assertFalse("SEC-35: $sentinel non deve comparire in $combined", sentinel in combined)
     }

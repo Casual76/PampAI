@@ -7,7 +7,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -15,14 +18,20 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -43,17 +52,22 @@ import dev.pampa.pampai.core.assistant.today.TodaySnapshot
 import dev.pampa.pampai.core.assistant.today.TodayTile
 import dev.pampa.pampai.feature.assistant.chat.cards.SmartCardBody
 import dev.pampa.pampai.feature.assistant.chat.cards.SmartCardDivider
+import dev.pampa.pampai.feature.assistant.chat.cards.busEta
 import dev.pampa.pampai.feature.assistant.chat.cards.cardGlyph
 import dev.pampa.pampai.feature.assistant.chat.cards.formatItalianDate
 import dev.pampa.pampai.feature.assistant.chat.cards.formatTemperature
 import dev.pampa.pampai.feature.assistant.chat.cards.isLargeFontScale
 import dev.pampa.pampai.feature.assistant.chat.cards.parseHexColor
+import dev.pampa.pampai.feature.assistant.chat.cards.rememberBusReading
 import dev.pampa.pampai.feature.assistant.chat.cards.schoolAgendaKindLabel
 import dev.pampa.pampai.feature.assistant.chat.cards.schoolAgendaKindTone
 import dev.pampa.pampai.feature.assistant.chat.cards.weatherConditionIcon
 import dev.pampa.pampai.feature.assistant.chat.cards.weatherConditionTone
 
 internal const val TODAY_STRIP_TAG = "today-strip"
+
+internal const val TODAY_ASK = "Chiedi ad Aria"
+internal const val TODAY_ASK_TAG = "today-ask"
 
 internal fun todayTileTag(section: String): String = "today-tile-$section"
 
@@ -80,72 +94,71 @@ internal fun TodayStrip(
   ) {
     FluidSectionHeader("Oggi")
 
-    if (largeType) {
-      Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        snapshot.tiles.forEach { tile ->
-          key(tile.section) {
-            TodayTileCard(
-              tile = tile,
-              onClick = { onTileClick(tile) },
-              modifier = Modifier.fillMaxWidth(),
-            )
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+      val spacing = 10.dp
+      val count = snapshot.tiles.size
+      val tabletGrid = maxWidth >= 540.dp && count in 2..4
+      // Sul telefono due tessere entrano intere una accanto all'altra: prima i minuti dell'autobus restavano fuori schermo.
+      // Con piu' di due, la terza spunta dal bordo: si capisce che la fila continua.
+      val half = if (count > 2) (maxWidth - spacing * 2 - TodayPeek) / 2 else (maxWidth - spacing) / 2
+      if (largeType || count == 1 || (!tabletGrid && half < TodayHalfTileMin)) {
+        Column(
+          modifier = Modifier.fillMaxWidth(),
+          verticalArrangement = Arrangement.spacedBy(spacing),
+        ) {
+          snapshot.tiles.forEach { tile ->
+            key(tile.section) {
+              TodayTileCard(
+                tile = tile,
+                readAtMillis = tile.readAtMillis ?: snapshot.loadedAtMillis,
+                onClick = { onTileClick(tile) },
+                modifier = Modifier.fillMaxWidth(),
+              )
+            }
           }
         }
-      }
-    } else {
-      BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val spacing = 10.dp
-        val count = snapshot.tiles.size
-        val tabletGrid = maxWidth >= 540.dp && count in 2..4
-        if (tabletGrid) {
-          val rows = snapshot.tiles.chunked(2)
-          Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(spacing),
-          ) {
-            rows.forEach { rowTiles ->
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(spacing),
-              ) {
-                rowTiles.forEach { tile ->
-                  key(tile.section) {
-                    TodayTileCard(
-                      tile = tile,
-                      onClick = { onTileClick(tile) },
-                      modifier = Modifier.weight(1f),
-                    )
-                  }
-                }
-                if (rowTiles.size < 2) {
-                  Spacer(Modifier.weight(1f))
+      } else if (tabletGrid) {
+        val rows = snapshot.tiles.chunked(2)
+        Column(
+          modifier = Modifier.fillMaxWidth(),
+          verticalArrangement = Arrangement.spacedBy(spacing),
+        ) {
+          rows.forEach { rowTiles ->
+            // Le tessere di una riga sono alte uguali; una rimasta sola prende tutta la riga.
+            Row(
+              modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+              horizontalArrangement = Arrangement.spacedBy(spacing),
+            ) {
+              rowTiles.forEach { tile ->
+                key(tile.section) {
+                  TodayTileCard(
+                    tile = tile,
+                    readAtMillis = tile.readAtMillis ?: snapshot.loadedAtMillis,
+                    onClick = { onTileClick(tile) },
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                  )
                 }
               }
             }
           }
-        } else {
-          val tileWidth = when {
-            count == 1 -> maxWidth.coerceAtMost(360.dp)
-            maxWidth >= 600.dp -> 260.dp
-            else -> 256.dp.coerceAtMost((maxWidth - 24.dp).coerceAtLeast(180.dp))
-          }
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(spacing),
-          ) {
-            snapshot.tiles.forEach { tile ->
-              key(tile.section) {
-                TodayTileCard(
-                  tile = tile,
-                  onClick = { onTileClick(tile) },
-                  modifier = Modifier.width(tileWidth),
-                )
-              }
+        }
+      } else {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .height(IntrinsicSize.Max),
+          horizontalArrangement = Arrangement.spacedBy(spacing),
+        ) {
+          snapshot.tiles.forEach { tile ->
+            key(tile.section) {
+              TodayTileCard(
+                tile = tile,
+                readAtMillis = tile.readAtMillis ?: snapshot.loadedAtMillis,
+                narrow = true,
+                onClick = { onTileClick(tile) },
+                modifier = Modifier.width(half).fillMaxHeight(),
+              )
             }
           }
         }
@@ -154,11 +167,20 @@ internal fun TodayStrip(
   }
 }
 
+/** Sotto questa larghezza due tessere affiancate non si leggono: vanno una sotto l'altra. */
+private val TodayHalfTileMin = 140.dp
+
+/** Quanto si vede della terza tessera. */
+private val TodayPeek = 16.dp
+
 @Composable
 private fun TodayTileCard(
   tile: TodayTile,
+  readAtMillis: Long,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
+  /** Mezza larghezza di telefono: il contenuto si impila come col testo grande. */
+  narrow: Boolean = false,
 ) {
   val reducedMotion = LocalFluidMotionPolicy.current.reducedMotion
   val actionLabel = "Chiedi ad Aria: ${tile.openPrompt}"
@@ -167,6 +189,9 @@ private fun TodayTileCard(
     modifier = modifier
       .testTag(todayTileTag(tile.section))
       .semantics {
+        // TalkBack dice che e' un tasto e che cosa fa il doppio tocco; l'azione resta quella della card.
+        role = Role.Button
+        onClick(label = "chiedere ad Aria", action = null)
         customActions = listOf(
           CustomAccessibilityAction(actionLabel) {
             onClick()
@@ -193,7 +218,8 @@ private fun TodayTileCard(
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier.weight(1f),
       )
-      FluidIcon(
+      // In una tessera stretta il posto serve al nome dell'app: che si tocca lo dice la riga in fondo.
+      if (!narrow) FluidIcon(
         imageVector = FluidIcons.ChevronRight,
         contentDescription = null,
         size = 16.dp,
@@ -202,18 +228,43 @@ private fun TodayTileCard(
     }
 
     when (val card = tile.card) {
-      is SmartCard.WeatherNow -> TodayWeatherBody(card)
-      is SmartCard.BusDepartures -> TodayBusBody(card)
-      is SmartCard.CalendarDay -> TodayCalendarBody(card)
+      is SmartCard.WeatherNow -> TodayWeatherBody(card, narrow)
+      is SmartCard.BusDepartures -> TodayBusBody(card, readAtMillis, narrow)
+      is SmartCard.CalendarDay -> TodayCalendarBody(card, narrow)
       is SmartCard.SchoolAgenda -> TodaySchoolBody(card)
       else -> SmartCardBody(card = card, modifier = Modifier.fillMaxWidth(), compact = true)
+    }
+    if (narrow) {
+      // In fondo a tutte le tessere della fila, alla stessa altezza.
+      Spacer(Modifier.weight(1f))
+      TodayAskRow()
     }
   }
 }
 
+/** «Chiedi ad Aria ›»: la tessera si tocca. TalkBack lo sa gia' dal ruolo e non lo rilegge. */
 @Composable
-private fun TodayWeatherBody(card: SmartCard.WeatherNow) {
-  val largeType = isLargeFontScale()
+private fun TodayAskRow() {
+  Row(
+    modifier = Modifier.fillMaxWidth().clearAndSetSemantics { testTag = TODAY_ASK_TAG },
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(2.dp),
+  ) {
+    Text(
+      text = TODAY_ASK,
+      style = MaterialTheme.typography.labelMedium,
+      color = MaterialTheme.colorScheme.primary,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.weight(1f, fill = false),
+    )
+    FluidIcon(FluidIcons.ChevronRight, contentDescription = null, size = 14.dp, tint = MaterialTheme.colorScheme.primary)
+  }
+}
+
+@Composable
+private fun TodayWeatherBody(card: SmartCard.WeatherNow, narrow: Boolean) {
+  val largeType = isLargeFontScale() || narrow
   val tone = weatherConditionTone(card.conditionCode)
   val tempText = formatTemperature(card.temperatureC)
   val rain = card.rainProbability
@@ -279,8 +330,9 @@ private fun TodayWeatherBody(card: SmartCard.WeatherNow) {
 }
 
 @Composable
-private fun TodayBusBody(card: SmartCard.BusDepartures) {
-  val largeType = isLargeFontScale()
+private fun TodayBusBody(card: SmartCard.BusDepartures, readAtMillis: Long, narrow: Boolean) {
+  val largeType = isLargeFontScale() || narrow
+  val reading by rememberBusReading(readAtMillis)
   val tones = fluidToneColors()
   val shown = card.departures.take(2)
   val hidden = (card.departures.size - shown.size).coerceAtLeast(0)
@@ -294,13 +346,17 @@ private fun TodayBusBody(card: SmartCard.BusDepartures) {
       maxLines = if (largeType) 2 else 1,
       overflow = TextOverflow.Ellipsis,
     )
+    // Finche' vale adesso la striscia non lo ripete; dopo pochi minuti dice di quando sono gli orari.
+    if (!reading.fresh) {
+      Text(reading.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 
     Column(modifier = Modifier.fillMaxWidth()) {
       shown.forEachIndexed { index, dep ->
         if (index > 0) SmartCardDivider()
         val lineColor = remember(dep.lineColor) { parseHexColor(dep.lineColor) }
-        val minutesLabel = if (dep.minutes == 0) "Adesso" else "${dep.minutes} min"
-        val isLive = dep.source == "live"
+        val eta = busEta(dep.minutes, readAtMillis, reading.fresh)
+        val isLive = reading.fresh && dep.source == "live"
         val lineBadge: @Composable () -> Unit = {
           if (lineColor != null) {
             FluidStatusBadge(label = dep.line, color = lineColor)
@@ -313,14 +369,14 @@ private fun TodayBusBody(card: SmartCard.BusDepartures) {
             if (isLive) {
               FluidLiveDot(color = tones.success.color, contentDescription = null)
             }
-            Text(
-              text = minutesLabel,
+            if (eta != null) Text(
+              text = eta,
               style = if (largeType) {
                 FluidTextStyles.numeric
               } else {
                 MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum")
               },
-              color = if (dep.minutes == 0 || isLive) tones.success.onContainer else MaterialTheme.colorScheme.onSurface,
+              color = if (reading.fresh && (dep.minutes == 0 || isLive)) tones.success.onContainer else MaterialTheme.colorScheme.onSurface,
               maxLines = 1,
             )
           }
@@ -386,8 +442,8 @@ private fun TodayBusBody(card: SmartCard.BusDepartures) {
 }
 
 @Composable
-private fun TodayCalendarBody(card: SmartCard.CalendarDay) {
-  val largeType = isLargeFontScale()
+private fun TodayCalendarBody(card: SmartCard.CalendarDay, narrow: Boolean) {
+  val largeType = isLargeFontScale() || narrow
   val shown = card.events.take(2)
   val hidden = (card.events.size - shown.size).coerceAtLeast(0)
 

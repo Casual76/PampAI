@@ -15,6 +15,7 @@ android {
 
   defaultConfig {
     minSdk 29
+    testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
   }
 
   buildFeatures {
@@ -33,12 +34,22 @@ android {
   sourceSets {
     main.java.setSrcDirs(["src/main/kotlin"])
     test.java.setSrcDirs(["src/test/kotlin"])
+    androidTest.java.setSrcDirs(["src/androidTest/kotlin"])
     // Gli schemi esportati da Room, come asset dei test: MigrationTestHelper li legge da li' per
     // creare un database alla versione di prima e controllare quello migrato.
     test.assets.srcDirs += files("$projectDir/schemas")
   }
 
+  // Solo per l'APK di prova: due librerie portano gli stessi testi di licenza.
+  packaging {
+    resources {
+      excludes += '/META-INF/{AL2.0,LGPL2.1}'
+    }
+  }
+
   testOptions {
+    // L'APK di prova si comporta come l'app.
+    targetSdk = 36
     unitTests {
       // Robolectric (le migrazioni e il repository su un Room vero) vuole risorse e asset.
       includeAndroidResources = true
@@ -95,6 +106,9 @@ dependencies {
   testImplementation "org.robolectric:robolectric:4.17"
   testImplementation "androidx.room:room-testing:${libs.versions.room.get()}"
   testImplementation "androidx.test:core:1.6.1"
+  // Il calendario vero di Android, solo su un emulatore (CalendarioVeroTest).
+  androidTestImplementation "androidx.test:runner:1.7.0"
+  androidTestImplementation "androidx.test.ext:junit:1.3.0"
   // F12.pampai.4a1: i pezzi di prova dell'ospite dell'assistenza (P-01), senza rete.
   testImplementation testFixtures(project(':engine-ai-bridge'))
 }

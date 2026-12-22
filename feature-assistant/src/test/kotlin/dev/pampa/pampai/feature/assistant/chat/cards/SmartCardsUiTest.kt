@@ -133,7 +133,9 @@ class SmartCardsUiTest {
     entities: List<ToolEntityRef> = emptyList(),
   ): SelectedSmartCard = SelectedSmartCard(
     card = card,
-    receipt = receipt(toolName, isWrite = isWrite, sources = sources, entities = entities),
+    // I passaggi dell'autobus valgono solo se letti adesso (le regole dell'ora stanno in `BusReadingTest`).
+    receipt = receipt(toolName, isWrite = isWrite, sources = sources, entities = entities,
+      createdAtMillis = if (card is SmartCard.BusDepartures) System.currentTimeMillis() else 1_700_000_000_000L),
     appPackage = appPackage,
     appLabel = appLabel,
     openUri = openUri,
@@ -834,7 +836,8 @@ class SmartCardsUiTest {
       toolName = "timer_crea",
       card = timerCard,
       isWrite = true,
-      outcome = ToolOutcome.ACCEPTED,
+      // Un esito dubbio: lo dice solo la ricevuta (un timer accettato lo dice gia' la scheda, `BusReadingTest`).
+      outcome = ToolOutcome.UNCERTAIN,
       sources = listOf(ToolSourceRef(AnswerSources.SYSTEM_CLOCK)),
       data = obj("""{"requestedDurationSeconds":300}"""),
     )
@@ -1166,7 +1169,7 @@ class SmartCardsUiTest {
     val busMerged = rule.onNodeWithTag(SMART_CARD_TAG, useUnmergedTree = false).fetchSemanticsNode()
     assertTrue("BusDepartures non deve avere ContentDescription che oscura il testo fuso", busMerged.config.getOrNull(SemanticsProperties.ContentDescription).isNullOrEmpty())
     val busText = busMerged.config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString(" ") { it.text }
-    assertTrue("TalkBack legge tutti i dettagli bus: $busText", "23" in busText && "Sorgane" in busText && "4 min" in busText && "In tempo reale" in busText && "+2 min ritardo" in busText)
+    assertTrue("TalkBack legge tutti i dettagli bus: $busText", "23" in busText && "Sorgane" in busText && "4 min" in busText && "In tempo reale" in busText && "2 min di ritardo" in busText)
 
     // 2. GalleryMedia preferito cliccabile: il cuore non avvelena ContentDescription e TalkBack legge nome, Preferito e luogo
     rule.runOnUiThread { current.value = favGalleryCard; compactState.value = false }
@@ -1403,7 +1406,9 @@ class SmartCardsUiTest {
     rule.onNodeWithText("App aperta", useUnmergedTree = true).assertExists()
   }
 
+  /** Finestra piu' alta: la scheda dell'autobus ha una riga in piu' («Letto alle…») e l'ultima finiva sotto il bordo. */
   @Test
+  @Config(qualifiers = "w400dp-h2000dp-xxhdpi")
   fun largeFontScale200AndReducedMotionComposeCleanlyWithoutOverlap() {
     val cards = listOf(
       selected(
