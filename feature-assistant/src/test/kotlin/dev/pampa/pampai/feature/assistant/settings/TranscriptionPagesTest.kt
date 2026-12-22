@@ -213,7 +213,7 @@ class TranscriptionPagesTest {
       }
     }
     rule.onNodeWithText("Correzione delle trascrizioni").assertExists()
-    rule.onNodeWithContentDescription("tetto giornaliero", substring = true).assertExists()
+    rule.onNodeWithText("tetto giornaliero", substring = true).assertExists()
     rule.onNodeWithContentDescription("spesa non ha limite", substring = true).assertExists()
     rule.onNodeWithContentDescription("spesa non nota", substring = true, ignoreCase = true).assertExists()
     rule.onNodeWithText("modello-finto", substring = true).assertIsOn().performClick()

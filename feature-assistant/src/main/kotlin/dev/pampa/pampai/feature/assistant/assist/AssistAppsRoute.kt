@@ -4,17 +4,21 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -51,11 +55,13 @@ import dev.antigravity.fluidengine.ui.fluid.FluidButton
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonSize
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
 import dev.antigravity.fluidengine.ui.fluid.FluidChip
+import dev.antigravity.fluidengine.ui.fluid.FluidChoiceRow
 import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
 import dev.antigravity.fluidengine.ui.fluid.FluidPressGrip
 import dev.antigravity.fluidengine.ui.fluid.FluidPromptAlert
 import dev.antigravity.fluidengine.ui.fluid.FluidPromptValidation
 import dev.antigravity.fluidengine.ui.fluid.FluidRadius
+import dev.antigravity.fluidengine.ui.fluid.FluidSectionHeader
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
 import dev.antigravity.fluidengine.ui.fluid.FluidToggleRow
 import dev.antigravity.fluidengine.ui.theme.FluidInlineMessage
@@ -224,7 +230,12 @@ internal fun AssistAppsScreen(
       }
     }
 
-    apps.forEach { app ->
+    // Quelle non installate stanno in fondo, a parte: le scelte restano, ma adesso non chiedono niente.
+    val (present, absent) = apps.partition { it.installed }
+    (present + absent).forEachIndexed { index, app ->
+      if (index == present.size) {
+        item(key = "absent-title") { FluidSectionHeader("Non installate", detail = "Le tue scelte restano, se un giorno le installi.") }
+      }
       val expanded = expandedPackage == app.packageName
       item(key = "app-card-${app.packageName}") {
         FluidListGroup(glass = true) {
@@ -244,46 +255,38 @@ internal fun AssistAppsScreen(
 
           if (expanded) {
             FluidListDivider()
-            FluidToggleRow(
-              title = "Può chiedere",
-              subtitle = when (app.appConsent) {
-                AiAssistConsentState.Allowed -> "Aria risponde alle domande di quest'app senza chiedere di nuovo."
-                AiAssistConsentState.NotAsked -> "Chiederà conferma alla prima domanda."
-                AiAssistConsentState.Denied -> "App bloccata: sbloccala o accendi questo interruttore per consentire."
-              },
-              checked = app.appConsent == AiAssistConsentState.Allowed,
-              onCheckedChange = { allow ->
-                if (allow) onSetAppConsent(app.packageName, AiAssistConsentState.Allowed) else beforeRevoke(app, AppActionKind.REVOKE)
-              },
-              modifier = Modifier.testTag("assist-app-ask-${app.packageName}"),
-            )
+            AppPermissionRows(app) { next ->
+              when {
+                next == app.appConsent -> Unit
+                next == AiAssistConsentState.Allowed -> onSetAppConsent(app.packageName, next)
+                next == AiAssistConsentState.Denied -> beforeRevoke(app, AppActionKind.BLOCK)
+                // Togliere il blocco non ferma niente (non c'e' niente in corso); ritirare un sì invece avvisa.
+                app.appConsent == AiAssistConsentState.Denied -> onSetBlocked(app.packageName, false)
+                else -> beforeRevoke(app, AppActionKind.REVOKE)
+              }
+            }
 
-            FluidListDivider()
-            FluidToggleRow(
-              title = "Blocca app",
-              subtitle = if (app.appConsent == AiAssistConsentState.Denied) {
-                stringResource(R.string.assist_app_blocked)
-              } else {
-                "Impedisce subito all'app di usare Aria e ferma eventuali domande in corso."
-              },
-              checked = app.appConsent == AiAssistConsentState.Denied,
-              onCheckedChange = { blocked -> if (blocked) beforeRevoke(app, AppActionKind.BLOCK) else onSetBlocked(app.packageName, false) },
-              tone = FluidTone.Danger,
-              modifier = Modifier.testTag("assist-app-block-${app.packageName}"),
-            )
+            if (app.hasOtherPermissions && app.appConsent != AiAssistConsentState.Allowed) {
+              FluidListDivider()
+              Text(
+                if (app.appConsent == AiAssistConsentState.Denied) OTHERS_WHILE_DENIED else OTHERS_WHILE_ASKING,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp).testTag("assist-app-others-note-${app.packageName}"),
+              )
+            }
 
             app.correction?.let { current ->
               FluidListDivider()
-              FluidToggleRow(
+              PermissionChoice(
                 title = "Correzione delle trascrizioni",
-                subtitle = "${consentLabel(current)}. ${app.label} può mandare ad Aria il testo da correggere, " +
-                  "con il titolo, gli appunti e il Vocabolario. Si attiva in ${app.label} e conta nel tetto giornaliero delle richieste.",
-                checked = current == AiAssistConsentState.Allowed,
-                onCheckedChange = { allow ->
-                  onCorrection(app.packageName, if (allow) AiAssistConsentState.Allowed else AiAssistConsentState.Denied)
-                },
-              )
-              ConsentChoiceChips(current) { onCorrection(app.packageName, it) }
+                detail = "${app.label} può mandare ad Aria il testo da correggere, con il titolo, gli appunti e il Vocabolario. " +
+                  "Si attiva in ${app.label} e conta nel tetto giornaliero delle richieste.",
+                words = PermissionWords("Il testo parte senza chiedere.", ASK_NEXT_TIME, "Il testo non parte mai."),
+                current = current,
+                tag = "assist-app-correct",
+                packageName = app.packageName,
+              ) { onCorrection(app.packageName, it) }
             }
             app.approvals.forEach { approval ->
               FluidListDivider()
@@ -297,24 +300,18 @@ internal fun AssistAppsScreen(
 
             app.imageEdit?.let { current ->
               FluidListDivider()
-              FluidToggleRow(
+              PermissionChoice(
                 title = "Modifica delle foto",
-                subtitle = if (app.isKeyboard) {
-                  "Stato attuale: ${consentLabel(current)}. ${app.label} può chiedere ad Aria di modificare una foto con il modello scelto nelle impostazioni."
+                detail = if (app.isKeyboard) {
+                  "${app.label} può chiedere ad Aria di modificare una foto con il modello scelto nelle impostazioni."
                 } else {
-                  "Stato attuale: ${consentLabel(current)}. ${app.label} può chiedere ad Aria di modificare una foto; per ogni modifica a pagamento PampAI chiederà il tuo sì."
+                  "${app.label} può chiedere ad Aria di modificare una foto; per ogni modifica a pagamento PampAI chiederà il tuo sì."
                 },
-                checked = current == AiAssistConsentState.Allowed,
-                onCheckedChange = { allow ->
-                  requestImageEditConsent(app, if (allow) AiAssistConsentState.Allowed else AiAssistConsentState.Denied)
-                },
-                modifier = Modifier.testTag("assist-app-image-edit-${app.packageName}"),
-              )
-              ConsentChoiceChips(
+                words = PermissionWords("L'app può farlo senza chiederti il permesso.", ASK_NEXT_TIME, "L'app non può farlo mai."),
                 current = current,
-                onSelect = { requestImageEditConsent(app, it) },
-                tagPrefix = "assist-app-image-edit-chip-${app.packageName}",
-              )
+                tag = "assist-app-image-edit",
+                packageName = app.packageName,
+              ) { requestImageEditConsent(app, it) }
               if (!notifications.enabled) {
                 Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                   PhotoNotificationsBanner(notifications, glass = false)
@@ -359,41 +356,26 @@ internal fun AssistAppsScreen(
 
             if (app.supportsPage) {
               FluidListDivider()
-              FluidToggleRow(
-                title = "Può mandare la pagina",
-                subtitle = "Stato attuale: ${consentLabel(app.pageConsent)}. Toglierlo ferma subito le domande in corso che includono una pagina.",
-                checked = app.pageConsent == AiAssistConsentState.Allowed,
-                onCheckedChange = { allow ->
-                  onSetPageConsent(app.packageName, if (allow) AiAssistConsentState.Allowed else AiAssistConsentState.Denied)
-                },
-                modifier = Modifier.testTag("assist-app-page-${app.packageName}"),
-              )
-              ConsentChoiceChips(
+              PermissionChoice(
+                title = "Mandare la pagina",
+                detail = "La pagina che hai davanti, insieme alla domanda.",
+                words = PermissionWords("La pagina parte senza chiedere.", ASK_NEXT_TIME, "La pagina non parte mai, e si fermano le domande in corso che ne hanno una."),
                 current = app.pageConsent,
-                onSelect = { onSetPageConsent(app.packageName, it) },
-              )
+                tag = "assist-app-page",
+                packageName = app.packageName,
+              ) { onSetPageConsent(app.packageName, it) }
             }
 
             if (app.supportsFile) {
               FluidListDivider()
-              val fileSupportNote = if (app.fileHostReady) {
-                "Stato attuale: ${consentLabel(app.fileConsent)}."
-              } else {
-                "Stato attuale: ${consentLabel(app.fileConsent)}. L'invio file sarà attivo appena PampAI supporterà i file."
-              }
-              FluidToggleRow(
-                title = "Può mandare i file",
-                subtitle = fileSupportNote,
-                checked = app.fileConsent == AiAssistConsentState.Allowed,
-                onCheckedChange = { allow ->
-                  onSetFileConsent(app.packageName, if (allow) AiAssistConsentState.Allowed else AiAssistConsentState.Denied)
-                },
-                modifier = Modifier.testTag("assist-app-file-${app.packageName}"),
-              )
-              ConsentChoiceChips(
+              PermissionChoice(
+                title = "Mandare i file",
+                detail = if (app.fileHostReady) "I file che scegli, insieme alla domanda." else "L'invio dei file sarà attivo appena PampAI supporterà i file.",
+                words = PermissionWords("I file partono senza chiedere.", ASK_NEXT_TIME, "I file non partono mai."),
                 current = app.fileConsent,
-                onSelect = { onSetFileConsent(app.packageName, it) },
-              )
+                tag = "assist-app-file",
+                packageName = app.packageName,
+              ) { onSetFileConsent(app.packageName, it) }
             }
 
             FluidListDivider()
@@ -542,36 +524,91 @@ internal fun AssistAppsScreen(
   }
 }
 
+/** Che cosa succede con ognuno dei tre tasti. */
+private class PermissionWords(private val allow: String, private val ask: String, private val deny: String) {
+  fun of(state: AiAssistConsentState): String = when (state) {
+    AiAssistConsentState.Allowed -> allow
+    AiAssistConsentState.NotAsked -> ask
+    AiAssistConsentState.Denied -> deny
+  }
+}
+
+private const val ASK_NEXT_TIME = "La prossima volta PampAI ti chiede prima."
+private const val OTHERS_WHILE_DENIED = "Con «Nega» sono fermi anche i permessi qui sotto. Restano come li hai scelti, se poi cambi idea."
+private const val OTHERS_WHILE_ASKING = "I permessi qui sotto valgono dopo il tuo sì a quest'app."
+
+/** Nell'ordine in cui si leggono: dal più aperto al più chiuso. */
+private val PermissionOrder = listOf(AiAssistConsentState.Allowed, AiAssistConsentState.NotAsked, AiAssistConsentState.Denied)
+
+private fun permissionTag(tag: String, state: AiAssistConsentState, packageName: String): String = when (state) {
+  AiAssistConsentState.Allowed -> "$tag-allow-$packageName"
+  AiAssistConsentState.NotAsked -> "$tag-ask-$packageName"
+  AiAssistConsentState.Denied -> "$tag-deny-$packageName"
+}
+
+private val AssistAppItem.hasOtherPermissions: Boolean
+  get() = correction != null || imageEdit != null || supportsPage || supportsFile
+
+/**
+ * Il permesso dell'app: una scelta sola fra tre, ognuna con la sua riga. Il registro ha un valore solo per app
+ * ([AiAssistConsentState]), quindi ogni valore salvato ha il suo tasto; un valore che non si riconosce si legge «da chiedere».
+ */
 @Composable
-private fun ConsentChoiceChips(
+private fun AppPermissionRows(app: AssistAppItem, onSelect: (AiAssistConsentState) -> Unit) {
+  val words = PermissionWords(
+    "Aria risponde a quest'app senza chiederti niente.",
+    "Alla prossima domanda di quest'app, PampAI ti chiede prima.",
+    "Le domande di quest'app vengono rifiutate e quelle in corso si fermano.",
+  )
+  Column(Modifier.selectableGroup()) {
+    PermissionOrder.forEachIndexed { index, state ->
+      if (index > 0) FluidListDivider()
+      FluidChoiceRow(
+        title = consentLabel(state),
+        subtitle = words.of(state),
+        selected = app.appConsent == state,
+        onSelect = { onSelect(state) },
+        modifier = Modifier.testTag(permissionTag("assist-app", state, app.packageName)),
+      )
+    }
+  }
+}
+
+/** Un permesso in più dell'app (la pagina, i file…): che cos'e', i tre tasti e la riga di quello scelto. */
+@Composable
+private fun PermissionChoice(
+  title: String,
+  detail: String,
+  words: PermissionWords,
   current: AiAssistConsentState,
-  tagPrefix: String? = null,
+  tag: String,
+  packageName: String,
   onSelect: (AiAssistConsentState) -> Unit,
 ) {
-  Row(
-    modifier = Modifier
-      .horizontalScroll(rememberScrollState())
-      .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
-  ) {
-    FluidChip(
-      label = "Consenti",
-      selected = current == AiAssistConsentState.Allowed,
-      onClick = { onSelect(AiAssistConsentState.Allowed) },
-      modifier = tagPrefix?.let { Modifier.testTag("$it-allow") } ?: Modifier,
-    )
-    FluidChip(
-      label = "Chiedi",
-      selected = current == AiAssistConsentState.NotAsked,
-      onClick = { onSelect(AiAssistConsentState.NotAsked) },
-      modifier = tagPrefix?.let { Modifier.testTag("$it-ask") } ?: Modifier,
-    )
-    FluidChip(
-      label = "Nega",
-      selected = current == AiAssistConsentState.Denied,
-      onClick = { onSelect(AiAssistConsentState.Denied) },
-      modifier = tagPrefix?.let { Modifier.testTag("$it-deny") } ?: Modifier,
-    )
+  Column {
+    FluidListRow(title = title, subtitle = detail, disclosure = false, modifier = Modifier.testTag("$tag-$packageName"))
+    Column(
+      modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      FlowRow(
+        modifier = Modifier.selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        PermissionOrder.forEach { state ->
+          FluidChip(
+            label = consentLabel(state),
+            selected = current == state,
+            onClick = { if (current != state) onSelect(state) },
+            // Con TalkBack ogni tasto dice anche di quale permesso e' e che cosa succede.
+            modifier = Modifier.testTag(permissionTag(tag, state, packageName))
+              .semantics { contentDescription = "$title: ${consentLabel(state)}. ${words.of(state)}" },
+          )
+        }
+      }
+      Text(words.of(current), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
   }
 }
 
