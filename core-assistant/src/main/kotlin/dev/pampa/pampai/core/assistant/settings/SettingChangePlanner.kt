@@ -528,7 +528,7 @@ class SettingChangePlanner(
       "notifiche_risposte" to "le notifiche delle risposte", "azioni" to "le azioni",
     )
 
-    /** DC-20 · Riaccendere le azioni nello stesso messaggio in cui Aria ha letto testo di altri. */
+    /** DC-20 · Riaccendere le azioni dopo che Aria ha letto testo di altri, adesso o in un messaggio ancora in vista. */
     private val ACTIONS_ON = SettingConfirm("Accendere le azioni?", "Aria potrà agire sul telefono e nelle app.", touchOnly = true)
 
     private val STRENGTHS: Map<String, Float> = mapOf("leggera" to 0.6f, "normale" to 1.0f, "forte" to 1.5f)

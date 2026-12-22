@@ -1,12 +1,30 @@
 package dev.pampa.pampai.core.assistant.runtime
 
+import android.app.Application
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.orchestrator.AskMode
 import dev.antigravity.fluidengine.ai.provider.Message
+import dev.antigravity.fluidengine.ai.tools.AiTool
+import dev.antigravity.fluidengine.ai.tools.Schema
+import dev.antigravity.fluidengine.ai.tools.ToolError
+import dev.antigravity.fluidengine.ai.tools.ToolOutcome
+import dev.antigravity.fluidengine.ai.tools.ToolOutput
+import dev.antigravity.fluidengine.ai.tools.ToolRegistry
+import dev.antigravity.fluidengine.ai.tools.ToolResultDetails
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.settings.PampaiSettings
+import dev.pampa.pampai.core.assistant.tools.MountedCatalog
+import dev.pampa.pampai.core.assistant.tools.PampaiGroup
+import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
+import dev.pampa.pampai.core.assistant.tools.RegistryHolder
+import dev.pampa.pampai.core.assistant.tools.TracedTool
+import dev.pampa.pampai.core.assistant.tools.ariaRouter
+import dev.pampa.pampai.core.assistant.tools.summaryOf
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,8 +33,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -25,6 +43,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /**
@@ -76,7 +95,6 @@ class UtilityChatsEngineTest {
     assertTrue(with(h) { streamRequests.single().allText() }.contains(question))
     assertTrue("nessun timer prima del modello", h.db.operations().writesOf(cid).isEmpty())
     assertEquals(listOf("ok"), h.conversations.observeRuns(cid).first().map { it.outcome })
-    assertTrue(h.conversations.deleteAbandonedUtilityChats().isEmpty())
     assertEquals(listOf(cid), h.conversations.observeConversations().first().map { it.id })
   }
 
@@ -171,112 +189,71 @@ class UtilityChatsEngineTest {
     )
   }
 
-  /**
-   * La fotografia delle chat protette e' vecchia: la chat si riapre, o riceve una domanda, mentre la pulizia e' gia' partita.
-   * Vince chi arriva prima, e la domanda non si perde in nessuno dei due casi.
-   */
-  @Test fun chatReopenedDuringCleanupIsKept() = runBlocking {
-    val h = HistoryHarness(context, database("utility-corsa.db"), scope)
+  /** «Nuova chat», l'uscita e un altro avvio dell'app: la chat di soli comandi resta su disco, e cercandola si trova. */
+  @Test fun commandChatSurvivesLeavingAndRestart() = runBlocking {
+    val h = HistoryHarness(context, database("utility-resta.db"), scope)
     h.pampai = PampaiSettings(quickCommands = true)
+    val cid = h.conversations.createConversation("che ore sono", 1_000L)
+    assertNotNull(h.ask(cid, "che ore sono?").answer)
+    h.settle()
+    h.engine.dropTemporary()
     val runtime = runtimeOn(h)
     try {
-      kotlinx.coroutines.withTimeout(10_000) { runtime.preflight(AssistantRequest(null, "che ore sono?", AskMode.TEXT)) }
-      val (reopened, asked, session, late) = List(4) {
-        h.conversations.createConversation("che ore sono", 1_000L).also { id -> assertNotNull(h.ask(id, "che ore sono?").answer) }
-      }
-      h.settle()
-      val photo = runtime.protectedConversationIds()
-      assertTrue(listOf(reopened, asked, session, late).none { it in photo })
-      // Dopo la fotografia: una si riapre, una riceve una domanda (e si passa ad altro), una va nel pop-up.
-      runtime.selectConversation(asked)
-      assertTrue(runtime.submitIfCurrent(AssistantRequest(asked, "e spiegami la fotosintesi", AskMode.TEXT), runtime.requestGeneration))
-      runtime.selectConversation(reopened)
-      runtime.selectSessionConversation(session)
-      val deleted = h.conversations.deleteAbandonedUtilityChats(photo, runtime::releaseChat, runtime::restoreChat)
-      assertEquals(listOf(late), deleted)
-      listOf(reopened, asked, session).forEach { assertNotNull("$it", h.conversations.conversation(it)) }
-
-      // Troppo tardi per l'ultima: chi la chiede trova una chat nuova, e la domanda parte li'.
-      runtime.selectConversation(late)
-      assertEquals(null, runtime.activeConversationId.value)
-      assertTrue(runtime.submitIfCurrent(AssistantRequest(late, "domanda arrivata tardi", AskMode.TEXT), runtime.requestGeneration))
-      val waiting = generateSequence { runtime.takePendingRequest() }.first { it.request.question == "domanda arrivata tardi" }
-      assertEquals(null, waiting.request.conversationId)
-      runtime.selectSessionConversation(late)
-      assertEquals(null, runtime.sessionConversationId.value)
+      kotlinx.coroutines.withTimeout(10_000) { runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT)) }
+      runtime.selectConversation(cid)
+      runtime.selectConversation(null)
+      assertEquals(2, h.conversations.observeMessages(cid).first().size)
+      assertEquals(listOf(cid), h.conversations.observeUtilityChatIds().first())
+      assertEquals(setOf(cid), h.conversations.search("ore").map { it.conversationId }.toSet())
     } finally {
       runtime.scope.cancel()
     }
   }
 
-  /** Aperture e pulizie insieme, molte volte: una chat aperta non sparisce mai da sotto. */
-  @Test fun openingAndCleaningTogetherNeverLosesTheOpenChat() = runBlocking {
-    val h = HistoryHarness(context, database("utility-insieme.db"), scope)
-    val runtime = runtimeOn(h)
-    try {
-      kotlinx.coroutines.withTimeout(10_000) { runtime.preflight(AssistantRequest(null, "che ore sono?", AskMode.TEXT)) }
-      repeat(40) { round ->
-        val id = h.conversations.createConversation("timer $round", 1_000L)
-        val turn = h.conversations.startTurn(id, dev.pampa.pampai.core.assistant.db.Anchor.Continue, "timer", AskMode.TEXT, emptyList(), 1_000L)
-        h.conversations.atomically {
-          h.conversations.complete(turn.assistantId, "Fatto", emptyList())
-          h.conversations.addFailedRun(id, turn.assistantId, 1, 2, LOCAL_OUTCOME, null)
-        }
-        runtime.selectConversation(null)
-        val cleaning = launch(Dispatchers.IO) {
-          h.conversations.deleteAbandonedUtilityChats(runtime.protectedConversationIds(), runtime::releaseChat, runtime::restoreChat)
-        }
-        val opening = launch(Dispatchers.Default) { runtime.selectConversation(id) }
-        cleaning.join()
-        opening.join()
-        val open = runtime.activeConversationId.value
-        assertEquals("giro $round: aperta $open", open == id, h.conversations.conversation(id) != null)
-      }
-    } finally {
-      runtime.scope.cancel()
+  /** La prova si scrive solo per un comando riuscito: gli altri si vedono in cronologia. */
+  @Test fun onlySuccessfulCommandsAreUnlisted() = runBlocking {
+    var outcome = ToolOutcome.ACCEPTED
+    val timer = object : AiTool<PampaiToolContext> {
+      override val name = "timer_crea"
+      override val group = PampaiGroup.ARIA
+      override val description = "Timer inventato"
+      override val parameters = Schema.obj(mapOf("durata" to Schema.str("durata"), "etichetta" to Schema.str("etichetta")))
+      override val isAction = true
+      override suspend fun run(args: JsonObject, ctx: PampaiToolContext) =
+        ToolOutput("esito inventato", result = ToolResultDetails(outcome, error = ToolError("prova", "non riuscito").takeIf { outcome == ToolOutcome.ERROR }))
     }
+    val registry = ToolRegistry<PampaiToolContext>(listOf(TracedTool(timer)), listOf(PampaiGroup.ARIA))
+    val holder = mockk<RegistryHolder>().also {
+      every { it.catalog } returns MutableStateFlow(MountedCatalog(registry, ariaRouter(registry), summaryOf(registry), emptyList(), emptySet()))
+    }
+    val h = HistoryHarness(context, database("utility-esiti.db"), scope, holder = holder)
+    h.pampai = PampaiSettings(quickCommands = true)
+    ToolOutcome.entries.forEach { tried ->
+      outcome = tried
+      val cid = h.newChat()
+      assertNotNull(h.ask(cid, "timer di 5 minuti per le uova sode").answer)
+      assertEquals("$tried", tried == ToolOutcome.ACCEPTED || tried == ToolOutcome.COMPLETED, h.conversations.isUtilityOnly(cid))
+    }
+    assertTrue("nessuna di queste passa dal modello", h.streamRequests.isEmpty())
   }
 
-  /** R-1 · Una chat utility con una richiesta in coda o in avvio prima di `startTurn` non viene cancellata dalla pulizia. */
-  @Test fun inFlightUtilityChatProtectedFromCleanup() = runBlocking {
-    val h = HistoryHarness(context, database("utility-inflight.db"), scope)
+  /** I nomi di tutti i giorni di quattro app: si aprono da sole se sono installate, se no la frase va all'IA. */
+  @Test fun everydayAppNamesOpenWithoutTheModel() = runBlocking {
+    val h = HistoryHarness(context, database("utility-app.db"), scope)
     h.pampai = PampaiSettings(quickCommands = true)
-    val runtime = runtimeOn(h)
-    try {
-      // Come l'invio dell'app, attendi la pulizia di avvio prima di scrivere nel database.
-      // Il motore di HistoryHarness usa un runtime separato e non attraversa questo preflight.
-      kotlinx.coroutines.withTimeout(10_000) {
-        runtime.preflight(AssistantRequest(null, "che ore sono?", AskMode.TEXT))
-      }
-      val inFlight = h.conversations.createConversation("timer 5 min", 1_000L)
-      val abandoned = h.conversations.createConversation("che ore sono", 1_000L)
-      assertNotNull(h.ask(inFlight, "che ore sono?").answer)
-      assertNotNull(h.ask(abandoned, "che ore sono?").answer)
-      h.settle()
-      assertTrue(h.conversations.isUtilityOnly(inFlight))
-      assertTrue(h.conversations.isUtilityOnly(abandoned))
-      // L'utente invia un 2o turno su `inFlight` e subito tocca «Nuova chat» prima che `beginTurn` arrivi a `startTurn`.
-      runtime.selectConversation(inFlight)
-      assertTrue(runtime.submitIfCurrent(AssistantRequest(inFlight, "e spiegami la fotosintesi", AskMode.TEXT), runtime.requestGeneration))
-      runtime.selectConversation(null)
-      assertTrue("protetta finche' in coda/in avvio", inFlight in runtime.protectedConversationIds())
-      val deleted = h.conversations.deleteAbandonedUtilityChats(runtime.protectedConversationIds())
-      assertEquals("solo quella davvero abbandonata sparisce", listOf(abandoned), deleted)
-      assertNotNull("la chat utility in avvio resta intatta su disco", h.conversations.conversation(inFlight))
-      // Fermata, la domanda resta li' come bolla: la chat e' protetta, e ha la sua riga nel cassetto, finche' la bolla c'e'.
-      runtime.cancelConversation(inFlight)
-      assertTrue(inFlight in runtime.protectedConversationIds())
-      assertEquals(NewChat(inFlight, "e spiegami la fotosintesi", failed = true), runtime.liveTrack.value.newChats.single())
-      runtime.selectConversation(inFlight)
-      val token = runtime.liveTrack.value.unsent.single().token
-      assertNotNull(runtime.unqueue(token))
-      runtime.selectConversation(null)
-      assertTrue("nel campo puo' ancora tornare bolla", inFlight in runtime.protectedConversationIds())
-      runtime.leftField(token, back = false)
-      assertFalse(inFlight in runtime.protectedConversationIds())
-      assertTrue(runtime.liveTrack.value.newChats.isEmpty())
-    } finally {
-      runtime.scope.cancel()
+    h.ai = h.ai.copy(actionsEnabled = true)
+    val packages = shadowOf(context.packageManager)
+    val apps = mapOf("Apri Google Maps" to "com.google.android.apps.maps", "apri google chrome" to "com.android.chrome",
+      "Apri Samsung Internet" to "com.sec.android.app.sbrowser", "aprimi il Play Store" to "com.android.vending")
+    assertNotNull(h.ask(h.newChat(), "Apri Google Maps").answer)
+    assertEquals("non installata: decide il modello", 1, h.streamRequests.size)
+    for ((question, app) in apps) {
+      val component = ComponentName(app, "$app.Inventata")
+      packages.addActivityIfNotPresent(component)
+      packages.addIntentFilterForActivity(component, IntentFilter(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER) })
+      assertNotNull(question, h.ask(h.newChat(), question).answer)
+      assertEquals(question, app, shadowOf(context as Application).nextStartedActivity?.component?.packageName)
     }
+    assertEquals("nessuna di queste passa dal modello", 1, h.streamRequests.size)
   }
 }

@@ -101,16 +101,32 @@ object QuickCommands {
   )
   private val timerTail = Regex("^(?:(?:impost\\w*|mett\\w*|avvi\\w*|fai partire|cre\\w*)\\s+)?($DURATION)\\s+di\\s+timer$")
 
-  /** L'etichetta di un timer: una parola ("la pasta"), o due unite da una preposizione ("la pasta al forno"). */
-  private val label = Regex("^(?:la |il |lo |le |i |gli |un |una |l'|un')?([a-z]{2,20}(?: (?:di|del|dello|della|dei|degli|delle|al|allo|alla|ai|alle|in|nel|nella) [a-z]{2,20})?)$")
+  private const val ARTICLE = "(?:la |il |lo |le |i |gli |un |una |l['\\s]|un')"
 
-  /** Verbi all'infinito, o con un pronome attaccato: "dirmi", "ricordamelo". Qualche nome ci casca: decide il modello. */
-  private val verbLike = Regex("(?:[aei]re|rre|[aei]r(?:lo|la|li|le|ne|mi|ti|ci|vi|si|gli)|mi|[mtc]el[oaie]|glie\\w+)$")
+  /**
+   * L'etichetta di un timer: una parola ("la pasta"), due ("le uova sode"), due con una preposizione ("la pasta al forno"), o un
+   * verbo col suo nome ("fare la doccia"). Quelle che dicono un momento o un'altra richiesta le scarta [timerLabel].
+   */
+  private val label = Regex("^($ARTICLE)?([a-z]{2,20}(?: (?:(?:di|del|dello|della|dei|degli|delle|al|allo|alla|ai|alle|in|nel|nella) )?[a-z]{2,20})?)$")
+  private val verbLabel = Regex("^[a-z]{1,17}(?:[aei]re|rre|[aei]rmi) $ARTICLE[a-z]{2,20}$")
 
-  /** Parole che non sono un'etichetta: un pronome, un momento, o una cosa che si chiede ad Aria ("per la ricetta"). */
-  private val notALabel = ("chi cosa che quanto quanta quanti quante quale quali dove come ora adesso oggi domani domattina stasera stamattina stanotte " +
-    "subito nuovo ancora sempre favore cortesia piacere me te noi voi lui lei loro tutti tutto ricetta ricette storia meteo notizie musica canzone foto " +
-    "messaggio domanda risposta informazioni info").split(' ').toSet()
+  /** Un ordine ad Aria, anche con un pronome attaccato ("dimmi", "chiamare", "ricordarmelo"): in un'etichetta e' una seconda richiesta. */
+  private const val ORDERS = "chiam|telefon|mand|invi|scriv|rispond|avvis|avvert|ricord|spieg|mostr|trov|cerc|chied|calcol|traduc|riassum|raccont|suggeri|" +
+    "consigli?|apr|chiud|accend|spegn|alz|abbass|togl|aggiung|cancell|elimin|annull|ferm|blocc|ripet|svegli?|riproduc|impost"
+  private const val PRONOUN = "(?:mi|ti|ci|vi|lo|la|li|le|ne|gli|(?:me|te|ce|glie)l[oaie])"
+  private val order = Regex("^(?:(?:$ORDERS)(?:[aeio]|sci|[aei]re|(?:[aei]r?|sci)$PRONOUN)?|leggi(?:mi)?|dire|dir$PRONOUN|d[ia]mmi|fammi|[a-z]*[aeir](?:me|te|ce|glie)l[oaie])$")
+
+  /** Una cosa che si chiede ad Aria ("per la ricetta"), una parola di domanda o di cortesia. */
+  private val asked = ("chi cosa che quanto quanta quanti quante quale quali dove come favore cortesia piacere ricetta ricette storia storie meteo notizie musica " +
+    "canzone canzoni foto messaggio messaggi domanda risposta informazioni info ingredienti dosi calorie istruzioni consigli idee aiuto traduzione significato " +
+    "timer sveglia promemoria volume torcia").split(' ').toSet()
+
+  /** Da soli e senza articolo sono una persona ("per te"), non un'etichetta. */
+  private val pronouns = "me te noi voi lui lei loro tutti tutto questo questa quello quella".split(' ').toSet()
+
+  /** I momenti che [Dates] non legge, perche' non dicono un giorno o un'ora precisi. */
+  private val vagueTimes = ("ora ore adesso subito dopo prima presto tardi sempre ancora nuovo settimana settimane mese mesi anno weekend minuto minuti alba tramonto " +
+    "natale vigilia capodanno epifania pasqua pasquetta ferragosto prossimo prossima").split(' ').toSet()
 
   private const val CLOCK = "(\\d{1,2}(?:[:.]\\d{2})?(?:\\s+e\\s+(?:mezza|mezzo|un quarto))?|mezzogiorno|mezzanotte)"
   private const val DAY = "(?:domani mattina|domattina|domani)"
@@ -199,9 +215,7 @@ object QuickCommands {
       m.groupValues[2].trim().takeIf { it.isNotEmpty() }?.let { words ->
         // "Timer di 10 minuti per la pasta?" chiede se bastano; "mi metti un timer...?" e' cortesia.
         if (question.trim().endsWith('?') && !asksToDo.containsMatchIn(Text.normalize(question))) return null
-        val name = label.find(words)?.groupValues?.get(1) ?: return null
-        if (name.split(' ').any { it in notALabel || verbLike.containsMatchIn(it) }) return null
-        args["etichetta"] = name
+        args["etichetta"] = asWritten(raw, timerLabel(words) ?: return null)
       }
       return Match(Kind.TIMER, "timer_crea", args).takeIf { seconds > 0 }
     }
@@ -277,11 +291,28 @@ object QuickCommands {
     return null
   }
 
+  /** L'etichetta scritta dopo "per", senza l'articolo. `null` se dice un momento, o se puo' essere un'altra richiesta. */
+  private fun timerLabel(words: String): String? {
+    val short = label.find(words)
+    val name = short?.groupValues?.get(2) ?: words.takeIf { verbLabel.matches(it) } ?: return null
+    // In mezzo c'e' solo una preposizione o un articolo.
+    val ends = name.split(' ', '\'').let { listOf(it.first(), it.last()) }
+    if (short != null && short.groupValues[1].isEmpty() && name in pronouns) return null
+    return name.takeIf { ends.none { word -> word in asked || order.matches(word) || saysWhen(word) } }
+  }
+
   /**
-   * Vero se la domanda e' tutta un comando rapido, senza altro testo. Per una domanda gia' eseguita: l'ora non conta piu', e
-   * un nome di piu' parole era quello di un'app, se no non si apriva.
+   * Vero se [word] e' un giorno, un mese, un'ora o una parte del giorno, anche in lettere: un timer "per lunedi'" o "per le sette"
+   * non deve partire adesso. Legge [Dates], la parola da sola o messa dove andrebbe in una data e in un'ora.
    */
-  fun isWhole(question: String): Boolean = match(question, LocalTime.MAX) { true } != null
+  private fun saysWhen(word: String): Boolean = word in vagueTimes || java.time.LocalDate.of(2000, 1, 1).let { day ->
+    Dates.parseTime("alle $word") != null || listOf(word, "5 $word", "alle 5 $word", "alle 5 e $word").any { Dates.moment(it, day) != null }
+  }
+
+  /** [name] con gli accenti della persona: "tè verde", non "te verde". */
+  private fun asWritten(raw: String, name: String): String =
+    raw.split(Regex("[\\s'’]+")).windowed(name.count { it == ' ' } + 1).lastOrNull { Text.normalize(it.joinToString(" ")) == name }
+      ?.joinToString(" ")?.lowercase(Locale.ITALIAN) ?: name
 
   /** Le domande a frase chiusa: che ore sono, che giorno e', quanta batteria, quando suona la sveglia. */
   private fun closedQuestion(text: String): Match? {

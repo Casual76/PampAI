@@ -624,7 +624,6 @@ class ParallelRuntimeTest {
     if (foreground) assertEquals(ReplyBatch(listOf(id), setOf(id)), withTimeout(3_000) { runtime.replies.notices.first() })
     else coVerify(exactly = 1) { notifications.showResult(match { it.conversationId == id && it.question == "prima" }) }
     assertEquals(listOf(NewChat(id, "prima", failed = true)), runtime.liveTrack.value.newChats)
-    assertTrue(id in runtime.protectedConversationIds())
     assertNull(takeBack(id))
     runtime.selectConversation(id)
     assertEquals(listOf("prima", "seconda"), unsent)

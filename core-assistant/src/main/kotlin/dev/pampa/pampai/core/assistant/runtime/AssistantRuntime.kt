@@ -223,9 +223,6 @@ class AssistantRuntime @Inject constructor(
   private var newKey = -kotlin.random.Random.nextLong(3L, Long.MAX_VALUE / 2)
   // Con la bolla se ne va anche la notifica che la annunciava.
   private val turns = TurnQueue { notifications.cancelResult(it) }
-
-  /** Le chat consegnate alla pulizia ([releaseChat]). Room non riusa gli id (AUTOINCREMENT): non serve toglierle. */
-  private val released = mutableSetOf<Long>()
   private var sequence = 0L
   private var appKey = --newKey
   private var sessionKey = -2L
@@ -353,12 +350,6 @@ class AssistantRuntime @Inject constructor(
       runCatching { conversations.failStale().forEach { modelSelection.forget(it) } }
         .onFailure { Log.w(TAG, "Pulizia delle chat interrotte non riuscita") }
       runCatching { conversations.deleteTemporary().forEach { modelSelection.forget(it) } }
-      // Lo stesso per le chat «solo comandi rapidi» lasciate (UtilityChats): un timer di ieri non resta su disco. Mai
-      // quelle gia' riaperte (app, overlay), ne' quelle con una richiesta in coda o in avvio (R-1).
-      runCatching {
-        conversations.deleteAbandonedUtilityChats(protectedConversationIds(), ::releaseChat, ::restoreChat)
-          .forEach { modelSelection.forget(it) }
-      }
     }
     voiceConfirmation.attach(scope, spokenConfirmation, microphone) { id, yes ->
       synchronized(lock) {
@@ -417,22 +408,6 @@ class AssistantRuntime @Inject constructor(
     turns.reservedBusy || sessionFlow.value.isBusy || voiceState.isBusy
   }
 
-  internal fun protectedConversationIds(): Set<Long> = synchronized(lock) {
-    (turns.keys + turns.unsentKeys + appKey + sessionKey).filterTo(mutableSetOf()) { it > 0 }
-  }
-
-  /**
-   * La pulizia sta per cancellare la chat [id]. Falso se adesso e' in uso ([protectedConversationIds]): resta. Se e' vero, da
-   * qui non si riapre e non riceve domande: chi la chiede trova una chat nuova. Chi arriva prima vince, sotto lo stesso
-   * lucchetto di aperture e invii.
-   */
-  internal fun releaseChat(id: Long): Boolean = synchronized(lock) { id !in protectedConversationIds() && released.add(id) }
-
-  /** La cancellazione non e' riuscita: la chat [id] si puo' riaprire. */
-  internal fun restoreChat(id: Long) {
-    synchronized(lock) { released.remove(id) }
-  }
-
   fun submitIfCurrent(request: AssistantRequest, expectedGeneration: Long, replaceBusy: Boolean = true): Boolean =
     synchronized(lock) {
       val session = request.surface == Surface.SESSION
@@ -441,10 +416,9 @@ class AssistantRuntime @Inject constructor(
       enqueue(request)
     }
 
-  private fun enqueue(asked: AssistantRequest, expected: Long? = null): Boolean {
-    val text = asked.question.trim()
-    if (text.isEmpty() && asked.attachments.isEmpty()) return false
-    var request = asked
+  private fun enqueue(request: AssistantRequest, expected: Long? = null): Boolean {
+    val text = request.question.trim()
+    if (text.isEmpty() && request.attachments.isEmpty()) return false
     val turn = synchronized(lock) {
       if (expected != null) {
         if (expected != voiceToken) return false
@@ -456,8 +430,6 @@ class AssistantRuntime @Inject constructor(
         voiceState = AssistantState.Idle
         voiceToken = -1L
       }
-      // La chat se n'e' appena andata con la pulizia: la domanda parte in una nuova, non si perde.
-      if (asked.conversationId in released) request = asked.copy(conversationId = null, anchor = Anchor.Continue)
       val surface = request.surface
       val target = request.conversationId ?: key(surface).takeIf { it < 0 } ?: --newKey
       if (surface == Surface.SESSION) sessionKey = target else appKey = target
@@ -564,7 +536,7 @@ class AssistantRuntime @Inject constructor(
 
   fun selectConversation(id: Long?) {
     synchronized(lock) {
-      val target = if (id == null || id in released) --newKey else turns.resolve(id) ?: return
+      val target = if (id == null) --newKey else turns.resolve(id) ?: return
       if (target != appKey) {
         if (appKey < 0) turns.leave(appKey)
         appKey = target
@@ -583,7 +555,7 @@ class AssistantRuntime @Inject constructor(
 
   fun selectSessionConversation(id: Long?) {
     synchronized(lock) {
-      sessionKey = id?.takeUnless { it in released } ?: --newKey
+      sessionKey = id ?: --newKey
       sessionEpoch++
       refresh()
     }

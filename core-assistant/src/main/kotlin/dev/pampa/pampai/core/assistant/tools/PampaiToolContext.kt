@@ -48,6 +48,8 @@ class EarlierMessages(
   val readSource: String? = null,
   /** Vero se gli allegati in vista sono tutti di un messaggio precedente. */
   val attached: Boolean = false,
+  /** Vero se una domanda in vista era un testo condiviso e non confermato. */
+  val shared: Boolean = false,
   /** Le domande della persona e le pagine lette: gli indirizzi scritti li' sono gia' comparsi. */
   val texts: List<String> = emptyList(),
   /** Le pagine web fonti delle risposte. */

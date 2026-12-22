@@ -54,6 +54,8 @@ internal object Device {
     "pampai" to "dev.pampa.pampai", "aria" to "dev.pampa.pampai",
     "whatsapp" to "com.whatsapp", "telegram" to "org.telegram.messenger", "youtube" to "com.google.android.youtube",
     "maps" to "com.google.android.apps.maps", "mappe" to "com.google.android.apps.maps", "chrome" to "com.android.chrome",
+    "google maps" to "com.google.android.apps.maps", "google chrome" to "com.android.chrome", "samsung internet" to "com.sec.android.app.sbrowser",
+    "play store" to "com.android.vending", "google play store" to "com.android.vending", "google play" to "com.android.vending",
     "fotocamera" to "com.android.camera", "orologio" to "com.google.android.deskclock", "calendario" to "com.google.android.calendar",
     "gmail" to "com.google.android.gm", "instagram" to "com.instagram.android", "impostazioni" to "com.android.settings",
   )

@@ -194,5 +194,7 @@ class PersonalityPolicyTest {
     assertEquals("le notifiche", PersonalityProvenance.priorOthersLabel(listOf("notifiche_recenti")))
     assertEquals("lo schermo", PersonalityProvenance.priorOthersLabel(listOf("schermo_leggi")))
     assertNull(PersonalityProvenance.priorOthersLabel(listOf("calcola", "cerca_web")))
+    assertEquals("una mail", PersonalityProvenance.priorOthersLabel(listOf("posta_cerca", "impostazioni_pampai")))
+    assertNull("le impostazioni non sono posta", PersonalityProvenance.priorOthersLabel(listOf("impostazioni_pampai", "imposta", "apri_impostazioni")))
   }
 }

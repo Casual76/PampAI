@@ -107,6 +107,7 @@ import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.core.assistant.tools.Surface
 import dev.pampa.pampai.core.assistant.tools.device.AppLauncher
 import dev.pampa.pampai.core.assistant.tools.web.canOfferLink
+import dev.pampa.pampai.core.assistant.tools.web.firstOfOthers
 import dev.pampa.pampai.core.assistant.tools.web.readSource
 import dev.pampa.pampai.core.assistant.tools.web.sourceOf
 import dev.pampa.pampai.core.assistant.usage.UsageRepository
@@ -568,7 +569,7 @@ class AssistantEngine @Inject constructor(
     // bisogno di un modello, e deve funzionare pure senza chiavi e senza rete.
     // Una domanda nuova o corretta ("modifica e rinvia"), non un "rigenera", che chiede il modello.
     if (request.attachments.isEmpty() && run.anchor !is Anchor.Regenerate && request.override == null && pampaiSettings.current().quickCommands) {
-      val quick = runQuick(request, started, run.live, settings.actionsEnabled, run.registry, run.now, begun.toolAttempt) { run.traced = it }
+      val quick = runQuick(request, started, run.live, settings.actionsEnabled, run.registry, run.now, begun) { run.traced = it }
       if (quick != null) {
         saver.cancelAndJoin()
         return quick
@@ -681,7 +682,7 @@ class AssistantEngine @Inject constructor(
     val attached = if (anchor !is Anchor.Continue) conversations.pendingAttachmentsOf(started.questionId) else request.attachments
     run.request = request.copy(question = run.question, attachments = attached)
     // Dopo una risposta interrotta il registro guarda anche le azioni gia' partite li'. Un testo condiviso non e' un ordine.
-    val interrupted = conversations.interruptedBefore(started, (anchor as? Anchor.Edit)?.replacing) { RepeatWishes.of(it) == RepeatWish.CONTINUE }
+    val interrupted = conversations.interruptedBefore(started) { RepeatWishes.of(it) == RepeatWish.CONTINUE }
       .takeIf { it.isNotEmpty() }
       ?.let { InterruptedBefore(it, if (request.source == "share" && !request.shareConfirmed) RepeatWish.UNCLEAR else RepeatWishes.of(run.question)) }
     val toolAttempt = operationLedger.attempt(started.conversationId, started.questionId.toString(), started.assistantId, isWrite = { SourceBridgePolicy.actionFor(it, registry.find(it)?.isAction == true) }, interrupted = interrupted, reconcile = receiptActions::reconcile)
@@ -916,7 +917,8 @@ class AssistantEngine @Inject constructor(
     val tools = toolNames.filter { it !in saved }.map { PampaiToolTrace(it, "", 0L, ok = true, chars = 0, preview = "") } + earlier.tools
     val exchanges = history.conversation.exchanges
     return EarlierMessages(
-      readSource = sourceOf(tools) { ProfileFieldLabels.appLabel(context, it) } ?: earlier.interruptedSource,
+      readSource = firstOfOthers(listOfNotNull(sourceOf(tools) { ProfileFieldLabels.appLabel(context, it) }) + earlier.interruptedSources),
+      shared = earlier.shared,
       attached = history.parts.isEmpty() && exchanges.any { it.attachments.isNotEmpty() },
       texts = exchanges.map { it.question } +
         exchanges.flatMap { it.messages }.filterIsInstance<Message.ToolResult>().filter { it.name in ADDRESS_TOOLS }.map { it.content },
@@ -1523,7 +1525,7 @@ class AssistantEngine @Inject constructor(
     actionsEnabled: Boolean,
     registry: ToolRegistry<PampaiToolContext>,
     startedAt: Long,
-    toolAttempt: LedgerAttempt,
+    begun: BegunTurn,
     onContext: (PampaiToolContext) -> Unit,
   ): ExecutionResult? {
     val match = QuickCommands.match(request.question, java.time.LocalTime.now()) { AppLauncher.isCalled(context, it) } ?: return null
@@ -1546,10 +1548,13 @@ class AssistantEngine @Inject constructor(
     // al modello, che sa chiedere o correggere.
     if (tool != null && ToolArgumentValidator.error(args, tool.parameters) != null) return null
     val call = tool?.let { ToolCall("quick:${turn.questionId}", it.name, args) }
+    val toolAttempt = begun.toolAttempt
     var execution: ToolExecution? = null
     val output = if (tool == null || call == null) null else try {
-      execution = toolAttempt.prepare(call, explicit = true)
-      tool.run(args, ctx, execution).also { toolAttempt.onOutput(call, execution, it) }
+      execution = begun.guard.prepare(call, tool, ctx)
+      // Forse e' una ripetizione dopo uno stop, e la persona non ha detto di si': non parte, e lo dice l'app, senza il modello.
+      begun.guard.refusal(execution)?.let { return answerLocally(request, turn, live, startedAt, it, emptyList(), ctx.traces) }
+      begun.guard.run(tool, args, ctx, execution).also { toolAttempt.onOutput(call, execution, it) }
     } catch (e: CancellationException) {
       if (execution != null && SourceBridgePolicy.actionFor(tool.name, tool.isAction)) withContext(NonCancellable) {
         toolAttempt.onOutput(call, execution, ToolOutput("Invio interrotto; effetto non verificato. Non ripetuto automaticamente.", result = ToolResultDetails(ToolOutcome.UNCERTAIN, error = ToolError("interrupted", "Verificare nella fonte prima di ripetere"))))
@@ -1563,11 +1568,14 @@ class AssistantEngine @Inject constructor(
     }
     // Un'azione riuscita non passa mai al modello (un secondo timer); una non fatta ci passa, e
     // senza nessun servizio da chiamare si risponde con la frase di ripiego.
+    var answered = true
     val answer = when (val outcome = if (output != null) QuickCommands.outcome(match, output, ZonedDateTime.now(zone)) else QuickCommands.outcome(match, null as String?, ZonedDateTime.now(zone))) {
       is QuickCommands.Outcome.Answer -> outcome.text
-      is QuickCommands.Outcome.NotDone -> if (providers.ordered(ProviderFactory.Kind.CHAT).isEmpty()) outcome.fallback else return null
+      is QuickCommands.Outcome.NotDone -> if (providers.ordered(ProviderFactory.Kind.CHAT).isEmpty()) outcome.fallback.also { answered = false } else return null
     }
-    return answerLocally(request, turn, live, startedAt, answer, listOfNotNull(match.tool), ctx.traces)
+    // Riuscito, e la domanda era tutta li': la chat puo' restare fuori dalla cronologia ([UtilityChats]).
+    val done = output?.result?.outcome in setOf(null, ToolOutcome.COMPLETED, ToolOutcome.ACCEPTED) && answered
+    return answerLocally(request, turn, live, startedAt, answer, listOfNotNull(match.tool), ctx.traces, quick = done)
   }
 
   /** Una risposta scritta qui e non dal modello (comando rapido, kill switch): su disco, in memoria, nello stato. */
@@ -1581,6 +1589,7 @@ class AssistantEngine @Inject constructor(
     traces: List<dev.pampa.pampai.core.assistant.tools.PampaiToolTrace>,
     outcome: String = LOCAL_OUTCOME,
     selectedProvider: ProviderId? = null,
+    quick: Boolean = false,
   ): ExecutionResult {
     val conversationId = turn.conversationId
     val finished = System.currentTimeMillis()
@@ -1588,7 +1597,7 @@ class AssistantEngine @Inject constructor(
     // rapidi» (UtilityChats) lampeggerebbe in cronologia fra le due scritture.
     conversations.atomically {
       conversations.complete(turn.assistantId, answer, emptyList())
-      conversations.addFailedRun(conversationId, turn.assistantId, startedAt, finished, outcome, null, traces)
+      conversations.addFailedRun(conversationId, turn.assistantId, startedAt, finished, outcome, null, traces, quick = quick)
       conversations.touch(conversationId, finished, null)
     }
     // Lo scambio entra anche nella memoria della conversazione: "e allungalo di 5 minuti" deve
@@ -2260,18 +2269,6 @@ class AssistantEngine @Inject constructor(
    */
   suspend fun dropTemporary(keep: Long? = null) {
     runCatching { conversations.deleteTemporary(keep) }.getOrDefault(emptyList()).forEach { forget(it) }
-    dropAbandonedUtility(keep)
-  }
-
-  /**
-   * Le chat «solo comandi rapidi» lasciate ([dev.pampa.pampai.core.assistant.db.UtilityChats]) se ne vanno con le
-   * temporanee: da disco e dalla memoria del processo. Mai quelle aperte adesso (la chat dell'app e quella dell'overlay,
-   * lette qui e non da chi chiama: chi ci sta dentro puo' continuare a scriverci), mai [keep], mai una con un turno in
-   * corso, mai una chat normale. Una riaperta nel frattempo la tiene [AssistantRuntime.releaseChat].
-   */
-  suspend fun dropAbandonedUtility(keep: Long? = null) {
-    val open = runCatching { runtime.protectedConversationIds() }.getOrDefault(emptySet()) + setOfNotNull(keep)
-    runCatching { conversations.deleteAbandonedUtilityChats(open, runtime::releaseChat, runtime::restoreChat) }.getOrDefault(emptyList()).forEach { forget(it) }
   }
 }
 

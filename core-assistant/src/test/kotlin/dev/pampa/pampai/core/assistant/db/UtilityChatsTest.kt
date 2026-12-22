@@ -34,12 +34,11 @@ import org.robolectric.annotation.Config
 
 /**
  * Le chat «solo comandi rapidi» ([UtilityChats]) sul repository vero, con Room in memoria e la ricerca vera: fuori dalla
- * cronologia, dall'ultima chat, dalla ricerca e dal conteggio; dentro di nuovo, con tutta la storia, appena un turno e'
- * sostanziale; cancellate solo quando sono state lasciate. Lo schema resta quello della v15.
+ * cronologia, dall'ultima chat e dal conteggio, ma la ricerca le trova; in lista, con tutta la storia, appena un turno e' altro.
+ * **L'app non le cancella mai da sola** (terza revisione del 22/12/2026): prima lo faceva uscendo e all'avvio, e ogni ipotesi
+ * sbagliata su che cosa diceva la domanda perdeva una richiesta vera. Le prove che volevano il contrario sono state girate.
  *
- * Fino al 21/12/2026 era usa e getta anche un turno del modello coi soli strumenti del telefono, prima qualunque (scelta del
- * 14/12), poi coi soli testi brevi. Cosi' si perdevano risposte brevi ma vere («Il codice del portone e' 4821»). Dal 22/12
- * lo e' solo un comando rapido `local`: le prove che volevano il contrario sono state girate.
+ * Fuori dalla lista ci sta solo chi ha la prova scritta dal motore ([quick]); le righe di prima non ce l'hanno e si vedono.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -76,12 +75,12 @@ class UtilityChatsTest {
 
   private fun trace(name: String) = PampaiToolTrace(name, "{}", 5, ok = true, chars = 10, preview = "fatto")
 
-  /** Un comando rapido (`QuickCommands`): risposta locale e passaggio `local`, come `answerLocally`. */
-  private suspend fun quick(cid: Long, question: String, answer: String = "Fatto: $question."): Turn {
+  /** Un comando rapido (`QuickCommands`): risposta locale e passaggio `local`, come `answerLocally`. [proof]: riuscito, e tutta la frase era il comando. */
+  private suspend fun quick(cid: Long, question: String, answer: String = "Fatto: $question.", proof: Boolean = true): Turn {
     val turn = repo.startTurn(cid, Anchor.Continue, question, AskMode.TEXT, emptyList(), tick())
     repo.atomically {
       repo.complete(turn.assistantId, answer, emptyList())
-      repo.addFailedRun(cid, turn.assistantId, clock, clock, LOCAL_OUTCOME, null)
+      repo.addFailedRun(cid, turn.assistantId, clock, clock, LOCAL_OUTCOME, null, quick = proof)
       repo.touch(cid, clock, null)
     }
     return turn
@@ -114,7 +113,7 @@ class UtilityChatsTest {
 
   // ── le prove ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
-  @Test fun quickTimerChatHiddenEverywhere() = runBlocking {
+  @Test fun quickTimerChatIsUnlistedButFound() = runBlocking {
     val normal = chat("Fotosintesi")
     model(normal, "spiegami la fotosintesi", emptyList())
     val timer = chat("timer di 5 minuti")
@@ -125,9 +124,10 @@ class UtilityChatsTest {
     // L'ultima chat e «Riprendi l'ultima chat» non la riaprono, anche se e' la piu' recente.
     assertEquals(normal, repo.latest()?.id)
     assertEquals(1, repo.observeTotals().first().conversations)
-    assertTrue(indexedMessages(timer).isEmpty())
-    assertTrue(found("pasta").isEmpty())
-    // Per id resta normalissima: chi ci sta dentro la vede, senza badge temporanea.
+    // La ricerca la trova: per id resta normalissima, e chi ci sta dentro la vede, senza badge temporanea.
+    assertEquals(2, indexedMessages(timer).size)
+    assertEquals(setOf(timer), found("pasta"))
+    assertEquals(listOf(timer), repo.observeUtilityChatIds().first())
     assertFalse(repo.conversation(timer)!!.temporary)
     assertEquals(2, repo.observeMessages(timer).first().size)
   }
@@ -146,7 +146,6 @@ class UtilityChatsTest {
     listOf(torch, timer, volume).forEach { assertFalse("$it", repo.isUtilityOnly(it)); assertEquals(2, indexedMessages(it).size) }
     assertEquals(setOf(torch), found("torcia"))
     assertEquals(setOf(timer), found("pasta"))
-    assertTrue(repo.deleteAbandonedUtilityChats().isEmpty())
   }
 
   @Test fun substantiveToolsKeepChatVisible() = runBlocking {
@@ -174,10 +173,9 @@ class UtilityChatsTest {
     // Un secondo comando rapido nella stessa chat: ancora fuori.
     quick(cid, "accendi la torcia")
     assertTrue(repo.isUtilityOnly(cid))
-    // Mentre una domanda vera e' in corso la chat non lampeggia in cronologia, e non si puo' buttare.
+    // Mentre una domanda vera e' in corso la chat non lampeggia in cronologia.
     val open = repo.startTurn(cid, Anchor.Continue, "e intanto: come si cucina il risotto?", AskMode.TEXT, emptyList(), tick())
     assertTrue(listed().isEmpty())
-    assertTrue(repo.deleteAbandonedUtilityChats().isEmpty())
     repo.complete(open.assistantId, "Il risotto si tosta prima...", emptyList())
     repo.addRun(cid, open.assistantId, log("risotto"), tick(), "ok", null, emptyList(), null, null)
     repo.touch(cid, clock, ProviderId.GROQ)
@@ -230,12 +228,11 @@ class UtilityChatsTest {
     assertTrue(listed().isEmpty())
     repo.setPinned(cid, true)
     assertEquals(listOf(cid), listed())
-    assertTrue(indexedMessages(cid).isNotEmpty())
     assertEquals(setOf(cid), found("svegliami"))
     // Tolta dalle fissate torna «solo comandi rapidi».
     repo.setPinned(cid, false)
     assertTrue(listed().isEmpty())
-    assertTrue(indexedMessages(cid).isEmpty())
+    assertEquals(setOf(cid), found("svegliami"))
   }
 
   @Test fun attachmentOrMemoryCardMakesItVisible() = runBlocking {
@@ -299,68 +296,46 @@ class UtilityChatsTest {
     assertEquals(active, repo.latest()?.id)
   }
 
-  @Test fun cleanupDropsOnlyAbandonedUtility() = runBlocking {
-    val abandoned = chat("timer vecchio")
-    quick(abandoned, "timer di 3 minuti")
-    val active = chat("torcia aperta")
-    quick(active, "accendi la torcia")
-    val overlay = chat("volume dall'overlay")
-    quick(overlay, "alza il volume")
-    val torch = chat("torcia chiesta al modello")
-    model(torch, "mi accendi un attimo la torcia?", listOf("torcia"), "Fatto.")
-    val streaming = chat("timer e poi")
-    quick(streaming, "timer di 1 minuto")
-    val second = repo.startTurn(streaming, Anchor.Continue, "che ore sono?", AskMode.TEXT, emptyList(), tick())
-    repo.updatePartial(second.assistantId, "Sono")
-    val normal = chat("normale")
-    model(normal, "riassumi la rivoluzione francese", emptyList())
-    val pinned = chat("fissata")
-    quick(pinned, "che ore sono")
-    repo.setPinned(pinned, true)
+  /** Lasciate, e poi riaperta l'app: le chat di soli comandi restano tutte su disco. Se ne va solo quella che la persona elimina. */
+  @Test fun commandChatsAreNeverDeletedByTheApp() = runBlocking {
+    val chats = listOf("timer di 3 minuti", "accendi la torcia", "alza il volume", "che ore sono").map { question -> chat("comando").also { quick(it, question) } }
     val temporary = repo.createConversation("temporanea", tick(), temporary = true)
     quick(temporary, "timer di 2 minuti")
-
-    val deleted = repo.deleteAbandonedUtilityChats(keep = listOf(active, overlay))
-
-    assertEquals(listOf(abandoned), deleted)
-    assertNull(repo.conversation(abandoned))
-    assertTrue(db.messages().listByConversation(abandoned).isEmpty())
-    assertTrue(db.runs().listByConversation(abandoned).isEmpty())
-    listOf(active, overlay, streaming, normal, pinned, temporary, torch).forEach { assertTrue("$it", repo.conversation(it) != null) }
-    // Lasciata anche quella aperta (e finita la risposta in corso), la pulizia successiva le prende.
-    repo.complete(second.assistantId, "Sono le 3.", emptyList())
-    repo.addFailedRun(streaming, second.assistantId, clock, tick(), LOCAL_OUTCOME, null)
-    assertEquals(listOf(active, streaming), repo.deleteAbandonedUtilityChats(keep = listOf(overlay)))
-    assertEquals(listOf(normal, pinned, torch).toSet(), listed().toSet())
+    assertEquals(chats, repo.observeUtilityChatIds().first())
+    // Uscendo dalla chat, e all'avvio.
+    assertEquals(listOf(temporary), repo.deleteTemporary())
+    val restarted = ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(),
+      Json { ignoreUnknownKeys = true; encodeDefaults = true }, db, { search })
+    restarted.failStale()
+    restarted.deleteTemporary()
+    chats.forEach { assertEquals(2, restarted.observeMessages(it).first().size) }
+    assertEquals(setOf(chats[1]), found("torcia"))
+    repo.delete(chats[1])
+    assertEquals(chats - chats[1], repo.observeUtilityChatIds().first())
+    assertTrue(found("torcia").isEmpty())
   }
 
-  /**
-   * La rete (seconda revisione del 22/12): una versione di prima ha preso una richiesta mista per un timer. La domanda dice
-   * altro oltre al comando, quindi la chat non si butta e torna in cronologia; i comandi interi se ne vanno come sempre.
-   */
-  @Test fun mixedQuestionIsKeptAndComesBack() = runBlocking {
-    val mixed = listOf("Timer di 10 minuti per la pasta e dimmi la ricetta", "metti un timer di 5 minuti per la pasta dimmi se basta", "annulla")
-      .map { question -> chat("mista").also { quick(it, question) } }
-    val second = chat("timer").also { quick(it, "timer di 3 minuti"); quick(it, "timer di 3 minuti per chiamare il dentista di Luca") }
-    val whole = listOf("Timer di 12 minuti per la pasta, grazie", "svegliami domani alle 7 di mattina", "apri google maps", "Che ore sono?")
-      .map { question -> chat("intera").also { quick(it, question) } }
-    assertTrue(listed().isEmpty())
-    assertEquals(whole, repo.deleteAbandonedUtilityChats())
-    assertEquals((mixed + second).toSet(), listed().toSet())
-    assertEquals(setOf(mixed[0]), found("ricetta"))
-    assertEquals(second, repo.latest()?.id)
-    // Il passaggio si legge come prima, e un'altra pulizia non le tocca.
-    assertEquals(LOCAL_OUTCOME, repo.observeRuns(mixed[0]).first().single().outcome)
-    assertTrue(repo.deleteAbandonedUtilityChats().isEmpty())
+  /** Senza la prova si vede: le righe delle versioni di prima, un comando non riuscito, una richiesta mista presa per un comando. */
+  @Test fun rowsWithoutProofAreListed() = runBlocking {
+    val old = listOf("Apri WhatsApp e Spotify", "Apri YouTube cerca gatti", "Apri WhatsApp chiama mamma", "Imposta un timer di 10 minuti per lunedì",
+      "Timer di 10 minuti per la pasta e dimmi la ricetta", "timer di 3 minuti", "annulla")
+      .map { question -> chat("vecchia").also { quick(it, question, proof = false) } }
+    // Basta un turno senza prova.
+    val half = chat("mezza").also { quick(it, "timer di 4 minuti"); quick(it, "timer di 5 minuti per il dentista", proof = false) }
+    assertEquals((old + half).toSet(), listed().toSet())
+    assertEquals(half, repo.latest()?.id)
+    assertEquals(setOf(old[0]), found("spotify"))
+    assertEquals(setOf(old[3]), found("lunedì"))
+    assertTrue(repo.observeUtilityChatIds().first().isEmpty())
+    assertEquals(LOCAL_OUTCOME, repo.observeRuns(old[0]).first().single().outcome)
   }
 
   /** R-2 (parte 1) · Se il 2o turno su una chat utility fallisce o viene fermato, entra in cronologia e nella ricerca. */
   @Test fun failedSecondTurnPromotesAndIndexesAll() = runBlocking {
     val failedChat = chat("timer e poi rete giu")
     val q1 = quick(failedChat, "timer di 4 minuti per il te")
-    assertTrue(indexedMessages(failedChat).isEmpty())
     val t2 = repo.startTurn(failedChat, Anchor.Continue, "spiegami la fotosintesi clorofilliana", AskMode.TEXT, emptyList(), tick())
-    assertTrue("mentre e' in corso resta fuori dall'indice", indexedMessages(failedChat).isEmpty())
+    assertTrue("mentre e' in corso resta fuori dalla lista", failedChat !in listed())
     repo.fail(t2.assistantId, FailureKind.NETWORK, null)
     assertFalse(repo.isUtilityOnly(failedChat))
     assertTrue(failedChat in listed())
@@ -377,8 +352,8 @@ class UtilityChatsTest {
     assertEquals(setOf(cancelledChat), found("torcia"))
   }
 
-  /** R-2 (parte 2) · Rimuovere i fratelli falliti vuoti che riportano la chat a utility svuota anche l'indice. */
-  @Test fun droppedFailedSiblingClearsUtilityIndex() = runBlocking {
+  /** R-2 (parte 2) · Tolti i fratelli falliti vuoti la chat torna «solo comandi rapidi»: fuori dalla lista, dentro la ricerca. */
+  @Test fun droppedFailedSiblingLeavesTheList() = runBlocking {
     val cid = chat("timer ritentato")
     quick(cid, "timer di 2 minuti")
     val failed = repo.startTurn(cid, Anchor.Continue, "spegni la torcia", AskMode.TEXT, emptyList(), tick())
@@ -389,12 +364,13 @@ class UtilityChatsTest {
     val retry = repo.startTurn(cid, Anchor.Regenerate(failed.assistantId), "spegni la torcia", AskMode.TEXT, emptyList(), tick())
     repo.atomically {
       repo.complete(retry.assistantId, "Torcia spenta.", emptyList())
-      repo.addFailedRun(cid, retry.assistantId, clock, tick(), LOCAL_OUTCOME, null)
+      repo.addFailedRun(cid, retry.assistantId, clock, tick(), LOCAL_OUTCOME, null, quick = true)
     }
     val dropped = repo.dropEmptyFailedSiblings(cid, retry.assistantId)
     assertEquals(listOf(failed.assistantId), dropped)
     assertTrue(repo.isUtilityOnly(cid))
-    assertTrue("indice svuotato dopo la retrocessione a utility", indexedMessages(cid).isEmpty())
+    assertTrue(listed().isEmpty())
+    assertEquals(setOf(cid), found("torcia"))
   }
 
   /** N-1 · Un turno del modello con uno strumento effimero fallito (`ok = false`) resta visibile in cronologia. */
@@ -411,7 +387,7 @@ class UtilityChatsTest {
     assertEquals(listOf(cid), listed())
   }
 
-  // ── una risposta del modello non e' mai usa e getta (revisione del 22/12) ─────────────────────────────────────────
+  // ── una risposta del modello si vede sempre (revisione del 22/12) ─────────────────────────────────────────
 
   /** Il segno com'era scritto dalle versioni installate fino al 21/12, nello stesso posto del JSON. */
   private suspend fun markedByOldVersion(turn: Turn) {
@@ -427,7 +403,7 @@ class UtilityChatsTest {
     "accendi la torcia" to "Fatto.",
   )
 
-  /** Risposte brevi ma vere, col segno delle versioni di prima e senza: restano dappertutto, e la pulizia non le tocca. */
+  /** Risposte brevi ma vere, col segno delle versioni di prima e senza: restano dappertutto. */
   @Test fun shortRealAnswersAreKept() = runBlocking {
     val old = short.map { (question, answer) -> chat(question).also { markedByOldVersion(model(it, question, listOf("torcia"), answer)) } }
     val new = short.map { (question, answer) -> chat(question).also { model(it, question, listOf("timer_crea"), answer) } }
@@ -435,7 +411,6 @@ class UtilityChatsTest {
     assertEquals((old + new).toSet(), listed().toSet())
     assertEquals(new.last(), repo.latest()?.id)
     assertEquals(setOf(old[0], new[0]), found("portone"))
-    assertEquals(emptyList<Long>(), repo.deleteAbandonedUtilityChats())
     (old + new).forEach { assertEquals(2, repo.observeMessages(it).first().size) }
   }
 
@@ -458,7 +433,6 @@ class UtilityChatsTest {
     assertEquals(setOf(hidden), restarted.search("portone").map { it.conversationId }.toSet())
     // Il passaggio col segno si legge come prima: strumenti, servizio, gruppi.
     assertEquals(listOf("torcia"), restarted.observeRuns(hidden).first().single().tools.map { it.name })
-    assertTrue(restarted.deleteAbandonedUtilityChats().isEmpty())
   }
 
   @Test fun markerIsNoLongerWritten() = runBlocking {
@@ -474,57 +448,30 @@ class UtilityChatsTest {
     val answer = model(cid, "quanta batteria ho?", listOf("batteria"), "Hai l'80% di batteria.")
     quick(cid, "accendi la torcia")
     assertFalse(repo.isUtilityOnly(cid))
-    assertTrue(repo.deleteAbandonedUtilityChats().isEmpty())
     assertEquals(cid, repo.latest()?.id)
     assertEquals(6, indexedMessages(cid).size)
     // Anche se la risposta del modello sta su un'altra versione, fuori dal ramo mostrato.
     val again = repo.startTurn(cid, Anchor.Edit(answer.questionId), "che ore sono", AskMode.TEXT, emptyList(), tick())
     repo.complete(again.assistantId, "Sono le 10.", emptyList())
-    repo.addFailedRun(cid, again.assistantId, clock, tick(), LOCAL_OUTCOME, null)
+    repo.addFailedRun(cid, again.assistantId, clock, tick(), LOCAL_OUTCOME, null, quick = true)
     assertFalse(repo.isUtilityOnly(cid))
-    assertTrue(repo.deleteAbandonedUtilityChats().isEmpty())
   }
 
-  /** I comandi rapidi locali restano usa-e-getta: la risposta e' una frase fatta dell'app, qualunque forma abbia. */
-  @Test fun quickCommandsStayThrowaway() = runBlocking {
+  /** Conta la prova, non quanto e' lunga la risposta dell'app. */
+  @Test fun aLongCommandAnswerStaysUnlisted() = runBlocking {
     val cid = chat("comando")
     quick(cid, "che ore sono?", "Sono le 10:00.\nOggi e' lunedi', 21 dicembre, " + "festa. ".repeat(40))
     assertTrue(repo.isUtilityOnly(cid))
-    assertEquals(listOf(cid), repo.deleteAbandonedUtilityChats())
+    assertTrue(listed().isEmpty())
   }
 
-  /** Mille comandi rapidi e una risposta vera: elenco, ultima chat e pulizia guardano la chat giusta. */
+  /** Mille comandi rapidi e una risposta vera: elenco e ultima chat guardano la chat giusta. */
   @Test fun largeHistoryIsSortedOut() = runBlocking {
     val quick = (1..1005).map { chat("orologio $it").also { id -> quick(id, "timer") } }
     val kept = chat("breve")
     markedByOldVersion(model(kept, short[1].first, listOf("batteria"), short[1].second))
     assertEquals(listOf(kept), listed())
     assertEquals(kept, repo.latest()?.id)
-    assertEquals(quick, db.conversations().abandonedUtilityIds())
-  }
-
-  // ── la pulizia e una chat riaperta nel frattempo ─────────────────────────────────────────────────────────────────
-
-  @Test fun releaseIsAskedLastAndRespected() = runBlocking {
-    val reopened = chat("riaperta")
-    quick(reopened, "timer di 3 minuti")
-    val gone = chat("lasciata")
-    quick(gone, "accendi la torcia")
-    val asked = mutableListOf<Long>()
-    val deleted = repo.deleteAbandonedUtilityChats(release = { id -> asked += id; id != reopened }, restore = { asked += -it })
-    assertEquals(listOf(gone), deleted)
-    assertEquals("nessuna resa: una non presa, l'altra cancellata", listOf(reopened, gone), asked)
-    assertEquals(2, repo.observeMessages(reopened).first().size)
-  }
-
-  /** Se la cancellazione non riesce la chat, gia' consegnata, si rende. */
-  @Test fun failedDeletionGivesTheChatBack() = runBlocking {
-    val cid = chat("non si cancella")
-    quick(cid, "timer di 3 minuti")
-    db.openHelper.writableDatabase.execSQL("CREATE TRIGGER fermo BEFORE DELETE ON conversations BEGIN SELECT RAISE(ABORT, 'prova'); END")
-    val restored = mutableListOf<Long>()
-    assertTrue(repo.deleteAbandonedUtilityChats(restore = { restored += it }).isEmpty())
-    assertEquals(listOf(cid), restored)
-    assertEquals("la transazione e' tornata indietro", 2, repo.observeMessages(cid).first().size)
+    assertEquals(quick, repo.observeUtilityChatIds().first())
   }
 }

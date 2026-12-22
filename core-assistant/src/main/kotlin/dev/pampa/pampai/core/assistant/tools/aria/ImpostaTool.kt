@@ -25,6 +25,7 @@ import dev.pampa.pampai.core.assistant.settings.SettingUndoResult
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import dev.pampa.pampai.core.assistant.tools.Surface
+import dev.pampa.pampai.core.assistant.tools.web.earlierOthersText
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -33,8 +34,9 @@ import kotlinx.serialization.json.JsonPrimitive
  * F12.pampai.20b · **`imposta`**: Aria cambia un'impostazione di PampAI dal catalogo unico ([PampaiSettingCatalog]).
  *
  * - **Classe A, «Subito, con Annulla»**: niente domanda prima; la card «Ho cambiato un'impostazione» con Annulla e la voce in
- *   «Cosa ho cambiato» (DC-20: anche le azioni, le azioni fidate e la politica dei dati di OpenRouter). Se nello stesso
- *   messaggio Aria ha letto testo di altri, accendere le azioni o fidarne una in più vuole un tocco sullo schermo.
+ *   «Cosa ho cambiato» (DC-20: anche le azioni, le azioni fidate e la politica dei dati di OpenRouter). Se Aria ha letto
+ *   testo di altri, in questo messaggio o in uno precedente ancora in vista, accendere le azioni o fidarne una in più vuole
+ *   un tocco sullo schermo.
  * - **Classe B, «Con un tocco»**: soldi, chiavi, cancellazioni chieste dall'utente e permessi passano sempre dal foglio di
  *   conferma ([PampaiToolContext.confirmSafety]); `imposta` e' in `PampaiConfirmationGate.NEVER_TRUSTED`, quindi le azioni
  *   fidate non lo saltano mai.
@@ -99,7 +101,7 @@ class ImpostaTool : AiTool<PampaiToolContext> {
     val request = SettingRequest(
       key = key, value = raw(args, "valore"), scope = raw(args, "ambito"), action = action, reason = raw(args, "motivo"),
       conversationId = ctx.conversationId, messageId = ctx.messageId, sourceLabel = source, surface = ctx.surface, zone = ctx.zone,
-      afterReading = source != null || ctx.attachedContent, sourceBefore = sourceBefore,
+      afterReading = source != null || ctx.attachedContent || earlierOthersText(ctx) != null, sourceBefore = sourceBefore,
     )
 
     // 2-3. Un lucchetto per turno: chiamate parallele nello stesso giro non superano mai i tre cambi (incluso `annulla`, B-1).
@@ -171,8 +173,9 @@ class ImpostaTool : AiTool<PampaiToolContext> {
 
   /** Il foglio di conferma, con la fonte letta; per i cambi di DC-20 vale solo il tocco. Null se si può procedere. */
   private suspend fun ask(ctx: PampaiToolContext, confirm: SettingConfirm, request: SettingRequest): ToolOutput? {
-    val source = request.sourceLabel ?: "un allegato".takeIf { confirm.touchOnly }
-    val before = if (request.sourceLabel != null) request.sourceBefore else ctx.earlier.attached
+    val attachedNow = ctx.attachedContent && !ctx.earlier.attached
+    val source = request.sourceLabel ?: if (!confirm.touchOnly) null else ATTACHMENT.takeIf { attachedNow } ?: earlierOthersText(ctx) ?: ATTACHMENT
+    val before = if (request.sourceLabel != null) request.sourceBefore else !attachedNow
     val detail = confirm.detail + (source?.let { if (before) "\nPrima avevo letto $it." else "\nDopo aver letto $it." } ?: "")
     return if (confirm.touchOnly) ctx.confirmTouch(NAME, confirm.title, detail) else ctx.confirmSafety(NAME, confirm.title, detail)
   }
@@ -230,6 +233,7 @@ class ImpostaTool : AiTool<PampaiToolContext> {
 
   companion object {
     const val NAME = "imposta"
+    private const val ATTACHMENT = "un allegato"
     const val MAX_CHANGES_PER_MESSAGE = 3
     const val MAX_ATTEMPTS_PER_MESSAGE = 6
 

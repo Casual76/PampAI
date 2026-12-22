@@ -13,8 +13,8 @@ import kotlinx.serialization.json.Json
  *
  * F12.pampai.20a · La stessa colonna porta anche la card «Ho cambiato la mia personalità» ([KIND_PERSONALITY_UPDATED]):
  * i campi `personality*` sono facoltativi, con valori di serie, cosi' lo schema Room resta alla v15 e le righe di prima si
- * leggono come prima. La card partecipa da sola alla regola «al più una card» (`AnswerCard`) e tiene la chat fuori dalla
- * pulizia delle chat solo-utility (`UtilityChats`).
+ * leggono come prima. La card partecipa da sola alla regola «al più una card» (`AnswerCard`) e tiene la chat in
+ * cronologia (`UtilityChats`).
  *
  * F12.pampai.20b · E anche la card «Ho cambiato un'impostazione» ([KIND_SETTING_CHANGED]), una per cambio (al più 3 per
  * messaggio), mai raggruppata con le card dei ricordi: i campi `setting*` sono facoltativi, Room resta alla v15.

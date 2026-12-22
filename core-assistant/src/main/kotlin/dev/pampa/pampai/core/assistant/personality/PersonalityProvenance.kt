@@ -36,7 +36,8 @@ object PersonalityProvenance {
   /** Gli strumenti di PampAI che portano dentro messaggi scritti da altri (notifiche, schermo con le chat). */
   val OTHERS_READERS: Set<String> = setOf("notifiche_recenti", "schermo_leggi", "schermo_guarda", "traduci_schermo")
 
-  private val OTHERS_NAMES = Regex("(?i)(mail|posta|messagg|sms|chat|whatsapp|telegram|inbox|notific|conversa(zione|tion)_|thread)")
+  // «impostazioni» non e' posta: leggere o cambiare le proprie impostazioni non porta testo di altri.
+  private val OTHERS_NAMES = Regex("(?i)(mail|(?<!im)posta|messagg|sms|chat|whatsapp|telegram|inbox|notific|conversa(zione|tion)_|thread)")
 
   /** Vero se lo strumento [name] (con l'app [app]) legge mail ricevute o messaggi scritti da altri. */
   fun readsOthersMessages(name: String, app: String?): Boolean =
