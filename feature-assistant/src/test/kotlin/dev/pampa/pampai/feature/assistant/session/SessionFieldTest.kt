@@ -18,7 +18,9 @@ import dev.pampa.pampai.feature.assistant.chat.press
 import dev.pampa.pampai.feature.assistant.chat.realKey
 import dev.pampa.pampai.feature.assistant.chat.screenKey
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
+import io.mockk.coEvery
 import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -111,6 +113,101 @@ class SessionFieldTest {
     sends(0)
     enter()
     sends(1)
+  }
+
+  private fun questions(): List<String> {
+    val asked = mutableListOf<dev.pampa.pampai.core.assistant.runtime.AssistantRequest>()
+    verify { rig.runtime.submitIfCurrent(capture(asked), any(), any()) }
+    return asked.map { it.question }
+  }
+
+  /** La domanda resta in partenza finché la prova non la lascia andare. */
+  private fun hold() = CompletableDeferred<Unit>().also { gate -> coEvery { rig.runtime.preflight(any()) } coAnswers { gate.await() } }
+  private fun press() = view.press { realKey(KeyEvent.KEYCODE_ENTER, it) }
+
+  /** Parte il testo che c'è adesso, anche se lo schermo non l'ha ancora disegnato, e non resta anche nel campo. */
+  @Test fun theLastLetterLeavesWithTheOthers() {
+    val ic = open()
+    ic.commitText("Ciao", 1)
+    advance()
+    rule.runOnUiThread { ic.commitText("!", 1); press() }
+    advance()
+    assertEquals(listOf("Ciao!"), questions())
+    assertEquals("", rig.controller.draft.value)
+    assertEquals("", written())
+  }
+
+  @Test fun aWordAndEnterInTheSameFrame() {
+    val ic = open()
+    rule.runOnUiThread { ic.commitText("Ciao", 1); press() }
+    advance()
+    assertEquals(listOf("Ciao"), questions())
+    assertEquals("", rig.controller.draft.value)
+  }
+
+  /** Mentre la domanda parte si scrive già la prossima. */
+  @Test fun whatIsWrittenMeanwhileIsANewSentence() {
+    val ic = open()
+    ic.commitText("Ciao", 1)
+    advance()
+    val gate = hold()
+    rule.runOnUiThread { press(); ic.commitText(" Ar", 1) }
+    advance()
+    ic.commitText("ia", 1)
+    advance()
+    assertEquals("Aria", rig.controller.draft.value.trim())
+    gate.complete(Unit)
+    advance()
+    assertEquals(listOf("Ciao"), questions())
+    assertEquals("Aria", rig.controller.draft.value)
+    assertEquals("Aria", written())
+  }
+
+  /** Il pop-up non ha una coda: una domanda che non parte torna davanti a quella nuova. */
+  @Test fun aRefusedQuestionComesBackInFront() {
+    val ic = open()
+    ic.commitText("Ciao", 1)
+    advance()
+    val gate = hold()
+    io.mockk.every { rig.runtime.submitIfCurrent(any(), any(), any()) } returns false
+    rule.runOnUiThread { press() }
+    advance()
+    ic.commitText("Poi", 1)
+    rule.runOnUiThread { press() }
+    advance()
+    assertEquals("Poi", written())
+    gate.complete(Unit)
+    advance()
+    assertEquals("Ciao\n\nPoi", written())
+    assertEquals(listOf("Ciao"), questions())
+  }
+
+  /** Il pop-up si chiude, passa la mano all'app o arriva sul telefono bloccato mentre la domanda sta partendo. */
+  @Test fun leavingMeanwhileKeepsTheQuestionInOnePlace() {
+    open()
+    /** [text] sta partendo, succede [then], e solo dopo il controllo finisce. Torna quello che resta nel campo. */
+    fun departing(text: String, then: () -> Unit): String {
+      val gate = hold()
+      rig.controller.draft.value = text
+      advance()
+      rule.runOnUiThread { press() }
+      advance()
+      assertEquals("", rig.controller.draft.value)
+      then()
+      val left = rig.controller.draft.value
+      gate.complete(Unit)
+      advance()
+      assertEquals("$text: una volta sola", left, rig.controller.draft.value)
+      return left
+    }
+    assertEquals("Chiuso", departing("Chiuso") { rig.controller.onHide() })
+    rig.controller.onShow(startVoice = false)
+    assertEquals("riaperto subito, è ancora lì", "Chiuso", rig.controller.draft.value)
+
+    departing("Nell'app") { assertEquals("Nell'app", checkNotNull(DraftHandoffs.consume(rig.controller.handoff(null), null)).text) }
+
+    assertEquals("mai sul telefono bloccato", "", departing("Privato") { rig.controller.onShow(startVoice = false, locked = true) })
+    sends(0)
   }
 
   /** Svuotato da fuori a metà parola (la freccia), il campo ricomincia: il testo dopo parte col primo Invio. */

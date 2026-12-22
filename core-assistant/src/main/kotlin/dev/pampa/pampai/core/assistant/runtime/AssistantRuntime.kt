@@ -425,12 +425,29 @@ class AssistantRuntime @Inject constructor(
       enqueue(request)
     }
 
+  /** [request] com'entra in coda. Un messaggio tutto della persona resta tale anche ripulito. */
+  private fun tidy(request: AssistantRequest): AssistantRequest {
+    val question = request.question.trim().ifEmpty { "Guarda l'allegato." }
+    return request.copy(question = question, words = if (request.quotes) request.words.trim() else question,
+      modelPolicy = request.modelPolicy ?: modelSelection.state.value.selected(request.conversationId))
+  }
+
+  /**
+   * La persona lascia la chat aperta mentre [request], già uscita dal campo, non è ancora stata accettata: non parte più, e resta
+   * qui come bolla non inviata. Da chiamare prima di aprire l'altra chat.
+   */
+  fun keepUnsent(request: AssistantRequest) {
+    synchronized(lock) {
+      val turn = TurnQueue.Turn(appKey, QueuedRequest(tidy(request), ++sequence, appKey))
+      turn.stop()
+      turns.keep(turn)
+      refresh()
+    }
+  }
+
   private fun enqueue(request: AssistantRequest, expected: Long? = null): Boolean {
     val text = request.question.trim()
     if (text.isEmpty() && request.attachments.isEmpty()) return false
-    val question = text.ifEmpty { "Guarda l'allegato." }
-    // Un messaggio tutto della persona resta tale anche ripulito.
-    val words = if (request.quotes) request.words.trim() else question
     val turn = synchronized(lock) {
       if (expected != null) {
         if (expected != voiceToken) return false
@@ -446,8 +463,7 @@ class AssistantRuntime @Inject constructor(
       val target = request.conversationId ?: key(surface).takeIf { it < 0 } ?: --newKey
       if (surface == Surface.SESSION) sessionKey = target else appKey = target
       bump(surface)
-      val item = QueuedRequest(request.copy(question = question, words = words,
-        modelPolicy = request.modelPolicy ?: modelSelection.state.value.selected(request.conversationId)), ++sequence, target)
+      val item = QueuedRequest(tidy(request), ++sequence, target)
       val made = TurnQueue.Turn(target, item)
       turns.offer(made)
       if (voiceKey == target && !voiceState.isBusy) voiceState = AssistantState.Idle

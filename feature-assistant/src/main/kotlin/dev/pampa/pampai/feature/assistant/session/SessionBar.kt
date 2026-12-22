@@ -21,6 +21,7 @@ import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
 import dev.pampa.pampai.feature.assistant.chat.AriaChatStrings
 import dev.pampa.pampai.feature.assistant.chat.AssistantComposer
 import dev.pampa.pampai.feature.assistant.chat.COMPOSER_MAX_LINES
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.StateFlow
 
 /** Il segnaposto del campo del pop-up (P-80: la proposta della tastiera, decisa nella .8a). */
@@ -50,7 +51,8 @@ internal fun SessionBar(
   hasAttachments: Boolean,
   backdrop: GlassBackdropState,
   micLevel: StateFlow<MicLevel>,
-  onAsk: suspend (String) -> Boolean,
+  /** Manda [currentText]. Il campo si svuota subito, e se la domanda non parte la rimette chi lo tiene. */
+  onAsk: suspend () -> Unit,
   onVoice: () -> Unit,
   onStopVoice: () -> Unit,
   onStop: () -> Unit,
@@ -83,11 +85,11 @@ internal fun SessionBar(
   var preparation by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
   fun submit() {
     // SessionController has no queue contract. Keep the draft while the current request runs.
-    if (state.isBusy || (text.isBlank() && !hasAttachments)) return
+    if (state.isBusy || (currentText().isBlank() && !hasAttachments)) return
     if (preparing || preparingVoice) return
     preparing = true
-    val captured = text
-    preparation = sendScope.launch { try { if (onAsk(captured) && currentText() == captured) onTextChange("") } finally { preparing = false; preparation = null } }
+    val job = sendScope.launch(start = CoroutineStart.UNDISPATCHED) { try { onAsk() } finally { preparing = false; preparation = null } }
+    if (job.isActive) preparation = job
   }
   // A tastiera aperta (o con qualcosa da completare) il microfono detta nel campo; a tastiera chiusa chiede ad Aria.
   val voice: () -> Unit = { if (onDictate != null && (keyboardOpen || text.isNotBlank())) onDictate() else onVoice() }
@@ -118,6 +120,7 @@ internal fun SessionBar(
     glow = null,
     dictationHalo = halo,
     imeLink = imeLink,
+    current = currentText,
   )
 }
 

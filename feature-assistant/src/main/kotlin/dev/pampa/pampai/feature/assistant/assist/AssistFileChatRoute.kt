@@ -99,6 +99,7 @@ import dev.pampa.pampai.feature.assistant.chat.ariaBottomClearance
 import dev.pampa.pampai.feature.assistant.chat.chatWash
 import dev.pampa.pampai.feature.assistant.chat.copy
 import dev.pampa.pampai.feature.assistant.chat.fieldLinesBelowVeil
+import dev.pampa.pampai.feature.assistant.chat.ahead
 import dev.pampa.pampai.feature.assistant.chat.rememberComposerState
 import dev.pampa.pampai.feature.assistant.theme.PampaiReadingWidth
 import kotlinx.coroutines.launch
@@ -173,7 +174,7 @@ internal fun AssistFileChatScreen(
   val composer = rememberComposerState(state.chatId)
   LaunchedEffect(state.returned, state.returnedCount) {
     val question = if (state.returned == null) null else takeReturned()
-    if (question != null) composer.text = if (composer.text.isBlank()) question else question + "\n\n" + composer.text
+    if (question != null) composer.text = question.ahead(composer.text)
   }
   var confirmDelete by remember { mutableStateOf(false) }
 
@@ -254,7 +255,8 @@ internal fun AssistFileChatScreen(
           .fluidNotificationAvoidance(),
       ) {
         FileChatComposer(state, composer, stack, onStop) { question ->
-          composer.sent()
+          // Da qui la tiene il disco (`AssistPendingQuestions`), finché non è nella chat o di nuovo nel campo.
+          composer.left(composer.leave())
           scroll.revealTurn(assistTurnKey(state.nextSeq()))
           onSend(question)
         }
@@ -466,6 +468,7 @@ private fun FileChatComposer(
     maxLines = lines,
     requestMicPermission = false,
     inlineField = true,
+    current = { composer.text },
   )
 }
 

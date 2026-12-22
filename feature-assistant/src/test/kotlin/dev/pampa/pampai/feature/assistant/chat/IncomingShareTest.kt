@@ -5,8 +5,11 @@ import android.net.Uri
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
@@ -38,6 +41,7 @@ import io.mockk.every
 import io.mockk.verify
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -269,6 +273,91 @@ class IncomingShareTest {
     choose(IncomingShare.ADD)
     assertEquals("Con un file", written())
     assertEquals("share", f.vm.currentDraftSource())
+  }
+
+  /** Tiene la domanda in partenza: il motore non l'ha ancora accettata. */
+  private fun hold(f: ChatVmFixture) = CompletableDeferred<Unit>().also { gate -> coEvery { f.engine.preflight(any()) } coAnswers { gate.await() } }
+
+  private fun arrow() { rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick(); tick(10) }
+
+  /** Una domanda che sta ancora partendo non è inviata: chi arriva intanto chiede. */
+  @Test fun aQuestionStillLeavingCounts() {
+    val f = fixture()
+    mount(f)
+    type("Sto partendo")
+    val gate = hold(f)
+    arrow()
+    assertEquals("il campo è già vuoto", "", written())
+    share(f)
+    assertEquals(1, sheets())
+    choose(IncomingShare.ADD)
+    gate.complete(Unit)
+    tick(30)
+    assertEquals("Sto partendo" to "app", f.submitted.single().let { it.question to it.source })
+    assertEquals("il testo aspetta la domanda dopo", text, f.vm.shared.value?.text)
+    assertEquals("", written())
+  }
+
+  /** Rifiutata: tutto com'era, e davanti a quello scritto nel frattempo. */
+  @Test fun aRefusedQuestionComesBackWithEverything() {
+    val f = fixture()
+    mount(f)
+    f.vm.field!!.startEditing(f.messages.value.first())
+    tick(10)
+    share(f, text, listOf(file("uno")))
+    choose(IncomingShare.ADD)
+    landed(f, 1)
+    val gate = hold(f)
+    arrow()
+    type("Scritto dopo")
+    assertEquals("Scritto dopo", written())
+    gate.completeExceptionally(IllegalStateException("Non si può adesso"))
+    tick(30)
+    assertEquals("Domanda di prima\n\nScritto dopo", written())
+    assertEquals(ComposerState.Edit(1, 10), f.vm.field!!.editing)
+    assertEquals(text, f.vm.shared.value?.text)
+    assertEquals(1, tray(f).value.size)
+    assertEquals("share", f.vm.currentDraftSource())
+    assertTrue("si dice perché", "Non si può adesso" in said)
+    assertTrue(f.submitted.isEmpty())
+  }
+
+  /** Lo schermo gira, o Android chiude l'app, mentre la domanda parte: torna nel campo, una volta sola. */
+  @Test fun aRotationMeanwhileLosesNothing() {
+    val f = fixture()
+    val before = SaveableStateRegistry(null) { true }
+    var registry by mutableStateOf<SaveableStateRegistry?>(before)
+    rule.mainClock.autoAdvance = false
+    rule.setContent {
+      PampaiTheme(EngineSettings(dynamicColorEnabled = false)) {
+        SessionModalRoot(1L) {
+          registry?.let {
+            CompositionLocalProvider(LocalSaveableStateRegistry provides it) {
+              ChatRoute(bottomInset = 0.dp, backdrops = rememberChatBackdrops(), onChip = {}, onOpenMenu = {}, onOpenSettings = {}, viewModel = f.vm)
+            }
+          }
+        }
+      }
+    }
+    tick(40)
+    type("La domanda")
+    val gate = hold(f)
+    arrow()
+    type("E poi")
+    assertEquals("E poi", written())
+    val saved = before.performSave()
+    assertTrue("$saved", "La domanda" in saved.toString())
+    registry = null
+    tick(10)
+    registry = SaveableStateRegistry(saved) { true }
+    tick(40)
+    assertEquals("La domanda\n\nE poi", written())
+    gate.complete(Unit)
+    tick(30)
+    assertTrue("quella di prima non parte più", f.submitted.isEmpty())
+    assertEquals("La domanda\n\nE poi", written())
+    assertEquals("La domanda\n\nE poi", send(f).question)
+    assertEquals("", written())
   }
 
   /** Un testo di soli caratteri invisibili non apre niente, e si dice. */

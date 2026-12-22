@@ -386,7 +386,7 @@ fun ChatRoute(
     state.live !is AssistantState.Listening && state.live !is AssistantState.Transcribing && !preparingVoice,
   )
   val showFollowUps: () -> Boolean = remember(composer, followUpsEnabledState) {
-    { followUpsEnabledState.value && composer.text.isEmpty() && attachmentsEmptyState.value && micOffState.value }
+    { followUpsEnabledState.value && composer.all.isEmpty() && attachmentsEmptyState.value && micOffState.value }
   }
   // Le impostazioni e i cataloghi per «Usa ‹servizio›» (C3): letti quando una risposta fallita li chiede, senza rifare le azioni.
   val currentSettings by rememberUpdatedState(state.settings)
@@ -489,9 +489,11 @@ fun ChatRoute(
   val composerActions = remember(viewModel, composer, scroll) {
     ComposerActions(
       onSend = { text ->
-        val edit = composer.editing
+        // Il campo è già vuoto: modifica e provenienza sono quelle della frase che parte.
+        val sentence = composer.leaving
+        val edit = sentence?.editing
         val target = edit?.resolve(viewModel.state.value.messages)
-        val source = composer.source.takeIf { composer.text.isNotBlank() }
+        val source = sentence?.source.takeIf { text.isNotBlank() }
         rise.sending(viewModel.state.value) {
           when {
             edit == null -> {

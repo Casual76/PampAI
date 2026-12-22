@@ -28,6 +28,7 @@ import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
 import dev.pampa.pampai.core.assistant.runtime.VoiceEvent
 import dev.pampa.pampai.core.assistant.screen.ScreenContextStore
 import dev.pampa.pampai.core.assistant.tools.Surface
+import dev.pampa.pampai.feature.assistant.chat.ahead
 import dev.pampa.pampai.core.assistant.voice.LiveDictationFormatter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -78,6 +79,10 @@ class SessionController(
   val preparingVoice = voicePreparation.preparing
   val draft = MutableStateFlow("")
   @Volatile private var draftGeneration = 0L
+
+  /** La domanda che sta partendo: il campo è già vuoto. Se non parte torna davanti a quello scritto intanto ([returnDraft]). */
+  internal class Leaving(val text: String)
+  internal val leaving = MutableStateFlow<Leaving?>(null)
   /** C-2: serializza bozza, token ed esito della dettatura fra `Dispatchers.Default` (STT) e il filo principale. */
   private val dictationLock = Any()
   private var dictationToken = 0L
@@ -88,6 +93,7 @@ class SessionController(
   fun handoff(id: Long?): String {
     voicePreparation.cancel()
     draftGeneration++ // invalidate a slow preflight; expansion never dispatches it
+    returnDraft()
     return DraftHandoffs.put(DraftHandoff(id, draft.value, attachmentsFlow.value, modelSelection.state.value.selected(id)))
   }
 
@@ -260,6 +266,7 @@ class SessionController(
     if (runtime.sessionState.value.isBusy) runtime.cancelSession()
     else runtime.cancelListening(Surface.SESSION)
     runtime.selectSessionConversation(null)
+    leaving.value = null
     draft.value = ""
     attachmentsFlow.value = emptyList()
     lastSent = null
@@ -297,7 +304,8 @@ class SessionController(
     val continues = !locked && recent
     if (!continues) runtime.selectSessionConversation(null)
     synchronized(dictationLock) { draftGeneration++ }
-    if (!continues) { draft.value = ""; attachmentsFlow.value = emptyList(); lastSent = null }
+    if (continues) returnDraft()
+    else { leaving.value = null; draft.value = ""; attachmentsFlow.value = emptyList(); lastSent = null }
     notice.value = null
     selecting.value = false
     // Provvisorio: [begin] lo corregge con l'impostazione "parti in testo". Durante l'orb la barra
@@ -350,6 +358,7 @@ class SessionController(
       dictationFlow.value = false
       dictationIncognito = false
     }
+    returnDraft()
     modelSelection.imageChoiceNeeded.value = false
     hiddenAt = System.currentTimeMillis()
     visible = false
@@ -443,6 +452,31 @@ class SessionController(
     if (runtime.submitIfCurrent(request, runtimeGeneration, replaceBusy = false)) {
       notice.value = null
       lastSent = Sent(sent?.attachments.orEmpty(), saved.maxOfOrNull { it.id } ?: 0L, question?.id.takeIf { answer != null })
+    }
+  }
+
+  /** Manda la bozza com'è adesso. Il campo si svuota subito: quello che si scrive dopo è un'altra domanda. */
+  suspend fun askDraft(): Boolean {
+    val sentence = synchronized(dictationLock) { Leaving(draft.value).also { leaving.value = it; draft.value = "" } }
+    var accepted = false
+    try {
+      accepted = askPrepared(sentence.text)
+    } finally {
+      synchronized(dictationLock) {
+        if (leaving.value === sentence) {
+          if (accepted) { leaving.value = null; draft.value = draft.value.trimStart() } else returnDraft()
+        }
+      }
+    }
+    return accepted
+  }
+
+  /** La domanda che non parte più torna davanti a quello scritto intanto. */
+  private fun returnDraft() {
+    synchronized(dictationLock) {
+      val back = leaving.value ?: return
+      leaving.value = null
+      draft.value = back.text.ahead(draft.value)
     }
   }
 

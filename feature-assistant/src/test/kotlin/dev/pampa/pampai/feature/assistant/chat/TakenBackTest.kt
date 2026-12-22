@@ -157,6 +157,79 @@ class TakenBackTest {
   @Test fun crossThenDeleteChat() = crossThenDelete(false)
   @Test fun crossThenDeleteAll() = crossThenDelete(true)
 
+  /** Mandata, e prima che sia accettata si apre un'altra chat: resta nella sua, non inviata, e in un posto solo. */
+  @Test fun aSendCutShortByAnotherChatStaysInItsOwn() {
+    for (from in listOf("salvata", "nuova")) for (then in listOf("un'altra", "una nuova", "dalle conversazioni")) withRuntime { runtime, repo, _ -> coroutineScope {
+      val name = "$from, poi $then"
+      val other = savedChat(repo)
+      val id = if (from == "salvata") savedChat(repo) else null
+      runtime.selectConversation(id)
+      val page = runtime.liveTrack.value.pageKey
+      val f = vmOn(runtime, repo, id)
+      f.vm.field = ComposerState()
+      f.vm.onChatVisible()
+      val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+      coEvery { f.engine.preflight(any()) } coAnswers { gate.await() }
+      val sending = async(start = CoroutineStart.UNDISPATCHED) { f.vm.send("Domanda appena mandata") }
+      if (then == "dalle conversazioni") {
+        // Sul telefono la pagina delle conversazioni copre la chat: l'invio si ferma lì, e la chat dopo si sceglie da lei.
+        f.vm.onChatHidden(changingConfigurations = true)
+        gate.complete(Unit)
+        assertEquals(name, false, sending.await())
+      }
+      if (then == "una nuova") f.vm.newConversation() else f.vm.open(other)
+      gate.complete(Unit)
+      assertEquals(name, false, sending.await())
+      idle()
+      assertTrue("$name: niente nella chat nuova", unsent(runtime).isEmpty())
+      assertEquals(name, null, runtime.takePendingRequest())
+      f.vm.open(id ?: checkNotNull(page))
+      idle()
+      assertEquals(name, listOf("Domanda appena mandata"), unsent(runtime).map { it.request.question })
+      f.vm.retryUnsent(q(unsent(runtime).single()))
+      assertEquals(name, "Domanda appena mandata", runtime.takePendingRequest()?.request?.question)
+    } }
+  }
+
+  /** Di una chat temporanea lasciata, o cancellata, non resta la domanda; una ripresa con la X torna una volta sola. */
+  @Test fun aSendCutShortLeavesNoStrayQuestion() = withRuntime { runtime, repo, _ -> coroutineScope {
+    val other = savedChat(repo)
+    val id = savedChat(repo)
+    runtime.selectConversation(id)
+    val f = vmOn(runtime, repo, id)
+    f.vm.field = ComposerState()
+    f.vm.onChatVisible()
+    assertTrue(f.vm.send("Domanda ripresa"))
+    fail(runtime)
+    f.vm.unqueue(q(unsent(runtime).single()))
+    var gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+    coEvery { f.engine.preflight(any()) } coAnswers { gate.await() }
+    suspend fun cutShort(text: String, then: suspend () -> Unit) {
+      gate = kotlinx.coroutines.CompletableDeferred()
+      val sending = async(start = CoroutineStart.UNDISPATCHED) { f.vm.send(text) }
+      then()
+      gate.complete(Unit)
+      assertEquals(text, false, sending.await())
+      idle()
+    }
+    cutShort("Domanda ripresa") { f.vm.open(other) }
+    f.vm.field = ComposerState()
+    f.vm.open(id)
+    assertEquals(listOf("Domanda ripresa"), unsent(runtime).map { it.request.question })
+
+    cutShort("Nella chat cancellata") {
+      val job = HistoryViewModel(repo, runtime, f.engine).delete(id)
+      while (!job.isCompleted) { idle(); Thread.sleep(2) }
+      f.vm.open(other)
+    }
+    assertTrue(repo.chatRows(runtime).first().pending.isEmpty())
+
+    f.vm.newTemporaryConversation()
+    cutShort("Temporanea") { f.vm.open(other) }
+    assertTrue(repo.chatRows(runtime).first().pending.isEmpty())
+    assertEquals(0, runtime.liveTrack.value.outsideRoom)
+  } }
+
   @Test fun review5DeleteAllWithUnsent() = withRuntime { runtime, repo, _ ->
     val saved = savedChat(repo)
     runtime.selectConversation(null)
@@ -581,7 +654,7 @@ class TakenBackTest {
     field.text = "Guarda questa meglio"
     f.vm.replaceAttachment(0, crop)
     assertTrue(f.vm.send(field.text))
-    field.sent()
+    field.left(field.leave())
     fail(runtime)
     val second = unsent(runtime).single()
     assertEquals(listOf(crop), second.request.attachments)
@@ -675,23 +748,28 @@ class TakenBackTest {
   @Test fun gameOnePage() = game(1001..1040)
   @Test fun gameTwoActivities() = game(5001..5040, swap = true)
   @Test fun gameWithDeletions() = game(1..40, delete = true)
+  @Test fun gameWithSlowSends() = game(8001..8120, slow = true)
 
-  private fun game(seeds: IntRange, swap: Boolean = false, delete: Boolean = false) {
-    val problems = seeds.mapNotNull { seed -> one(seed, swap, delete)?.let { "seme $seed: $it" } }
+  private fun game(seeds: IntRange, swap: Boolean = false, delete: Boolean = false, slow: Boolean = false) {
+    val problems = seeds.mapNotNull { seed -> one(seed, swap, delete, slow)?.let { "seme $seed: $it" } }
     assertTrue(problems.joinToString("\n"), problems.isEmpty())
   }
 
   /** 70 mosse a caso. Dopo ognuna ogni domanda mandata deve stare in un posto solo, e ogni bolla in una chat a cui si arriva. */
-  private fun one(seed: Int, swap: Boolean, delete: Boolean): String? {
+  private fun one(seed: Int, swap: Boolean, delete: Boolean, slow: Boolean): String? {
     var result: String? = null
-    withRuntime { runtime, repo, db ->
+    withRuntime { runtime, repo, db -> coroutineScope {
       val r = Random(seed)
-      val moves = (0..19) + (if (swap) 20..21 else emptyList<Int>()) + (if (delete) 22..23 else emptyList<Int>())
+      val moves = (0..19) + (if (swap) 20..21 else emptyList<Int>()) + (if (delete) 22..23 else emptyList<Int>()) + (if (slow) 24..29 else emptyList<Int>())
+      // Una domanda che non è ancora stata accettata: parte o si ferma quando si apre il cancello.
+      var gate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+      var leaving: Job? = null
+      fun held(page: ChatVmFixture) = page.also { coEvery { it.engine.preflight(any()) } coAnswers { gate?.await() } }
       val log = mutableListOf<String>()
       savedChat(repo); savedChat(repo)
       val screenA = Any()
       runtime.appShown(screenA, true)
-      var f = vmOn(runtime, repo, null)
+      var f = held(vmOn(runtime, repo, null))
       var composer = ComposerState()
       var epoch = f.vm.composerEpoch.value
       f.vm.field = composer
@@ -767,8 +845,8 @@ class TakenBackTest {
             running.filter { token in it.request.question && !it.kept && !it.discarded }.forEach { _ -> add("corre") }
             waiting.filter { token in it.request.question }.forEach { _ -> add("coda") }
             kept.filter { token in it.request.question }.forEach { _ -> add("bolla") }
-            if (token in composer.text && epoch == f.vm.composerEpoch.value) add("campo")
-            dying?.first?.vm?.field?.let { if (token in it.text && dyingEpoch == dying?.first?.vm?.composerEpoch?.value) add("campo-vecchio") }
+            if (token in composer.all && epoch == f.vm.composerEpoch.value) add("campo")
+            dying?.first?.vm?.field?.let { if (token in it.all && dyingEpoch == dying?.first?.vm?.composerEpoch?.value) add("campo-vecchio") }
           }
           if (places.size != 1) return "domanda in ${places.size} posti $places ## $token dopo $op: ${log.takeLast(16)}"
         }
@@ -776,7 +854,41 @@ class TakenBackTest {
       }
       loop@ for (n in 0 until 70) {
         val op = moves.random(r)
+        // Mentre una domanda sta partendo il tasto è «Ferma»: le altre aspettano.
+        if (leaving != null && (op in 0..2 || op in 16..18)) continue
         when (op) {
+          in 24..29 -> {
+            val going = leaving
+            if (going != null) {
+              if (op == 29) going.cancel() else gate?.complete(Unit)
+              going.join()
+              log += if (op == 29) "ferma prima che parta" else "apre il cancello"
+            } else {
+              compose()
+              if (composer.text.isBlank()) composer.fill("[${++serial}]")
+              val here = composer
+              val edit = here.editing
+              val target = edit?.resolve(runtime.activeConversationId.value?.let { repo.observeMessages(it).first() }.orEmpty())
+              if (edit == null || target != null) {
+                gate = kotlinx.coroutines.CompletableDeferred()
+                val sentence = here.leave()
+                val tokens = Regex("\\[\\d+]").findAll(sentence.text).map { it.value }.toList()
+                tracked += tokens
+                leaving = launch(start = CoroutineStart.UNDISPATCHED) {
+                  try {
+                    if (if (target == null) f.vm.send(sentence.text) else f.vm.editAndResend(target, sentence.text)) here.left(sentence)
+                  } finally {
+                    // Rifiutata è di nuovo una bozza, che si può buttare. Se la chat è cambiata è una bolla, e resta.
+                    if (here.leaving === sentence) tracked -= tokens.toSet()
+                    here.putBack(sentence)
+                    gate = null
+                    leaving = null
+                  }
+                }
+                log += "manda piano ${sentence.text} edit=${edit != null} chat=${runtime.liveTrack.value.pageKey}"
+              }
+            }
+          }
           in 0..2 -> {
             compose()
             val blank = composer.text.isBlank()
@@ -785,13 +897,16 @@ class TakenBackTest {
             val edit = composer.editing
             val messages = runtime.activeConversationId.value?.let { repo.observeMessages(it).first() }.orEmpty()
             val target = edit?.resolve(messages)
+            // Come fa la pagina: il campo si svuota, e la frase rifiutata torna davanti.
+            val sentence = composer.leave()
             val ok = when {
               edit == null -> f.vm.send(typed)
               target != null -> f.vm.editAndResend(target, typed)
               else -> false
             }
-            if (ok) { composer.sent(typed); Regex("\\[\\d+]").findAll(typed).forEach { tracked += it.value } }
-            else if (blank) composer.sent()
+            if (ok) { composer.left(sentence); Regex("\\[\\d+]").findAll(typed).forEach { tracked += it.value } }
+            else if (blank) composer.letGo()
+            else composer.putBack(sentence)
             log += "manda $typed ok=$ok edit=${edit != null} chat=${runtime.liveTrack.value.pageKey}"
           }
           in 3..8 -> {
@@ -826,9 +941,9 @@ class TakenBackTest {
               val m = repo.observeMessages(id).first().filter { it.role == MessageRole.USER }.randomOrNull(r)
               if (m != null) {
                 composer.startEditing(m); val text = "[${++serial}]"; composer.text = text
-                val ok = f.vm.editAndResend(m, text)
-                if (ok) { composer.sent(text); tracked += text } else composer.sent()
-                log += "modifica $text ok=$ok"
+                val sentence = composer.leave()
+                if (f.vm.editAndResend(m, text)) { composer.left(sentence); tracked += text } else composer.letGo()
+                log += "modifica $text ok=${text in tracked}"
               }
             }
           }
@@ -842,9 +957,13 @@ class TakenBackTest {
             // Android distrugge l'Activity e la ricrea con il suo campo.
             compose()
             val saved = SavedStateHandle(f.savedState.keys().associateWith { f.savedState.get<Any?>(it) })
-            val (text, source, edit) = Triple(composer.text, composer.source, composer.editing)
+            val going = leaving
+            val (text, source, edit) = Triple(composer.all, composer.leaving?.source ?: composer.source, composer.leaving?.editing ?: composer.editing)
             close(f)
-            f = vmOn(runtime, repo, runtime.activeConversationId.value, saved).also { pages += it }
+            // Con la pagina si ferma anche l'invio che teneva: la frase torna nel campo nuovo.
+            going?.cancel()
+            going?.join()
+            f = held(vmOn(runtime, repo, runtime.activeConversationId.value, saved)).also { pages += it }
             composer = ComposerState().apply { fill(text, source, edit) }
             epoch = f.vm.composerEpoch.value
             f.vm.field = composer
@@ -855,7 +974,7 @@ class TakenBackTest {
             val old = dying
             if (old == null) {
               // La nuova Activity è davanti, la vecchia finirà dopo. Da icona: pagina nuova.
-              val next = vmOn(runtime, repo, runtime.activeConversationId.value).also { pages += it }
+              val next = held(vmOn(runtime, repo, runtime.activeConversationId.value)).also { pages += it }
               val nextScreen = Any()
               dying = f to screen; dyingEpoch = epoch
               runtime.appShown(screen, false); f.vm.onChatHidden()
@@ -902,10 +1021,11 @@ class TakenBackTest {
         idle()
         check(op.toString())?.let { result = "$it"; break@loop }
       }
+      leaving?.cancel()
       sims.forEach { it.job.cancel() }
       pages.forEach(::close)
       idle()
-    }
+    } }
     io.mockk.clearAllMocks()
     return result
   }
