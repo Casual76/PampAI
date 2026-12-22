@@ -50,12 +50,13 @@ enum class ReminderRepeat(val label: String) {
   NONE("una volta"), DAILY("ogni giorno"), WEEKDAYS("dal lunedì al venerdì"), WEEKLY("ogni settimana");
 
   companion object {
-    fun parse(raw: String?): ReminderRepeat = when (raw?.lowercase()?.trim()) {
+    /** `null` se non si capisce: un promemoria chiesto per ogni settimana non deve diventare uno solo. */
+    fun parse(raw: String?): ReminderRepeat? = when (raw?.lowercase()?.trim()) {
       null, "", "no", "none", "mai", "una volta" -> NONE
       "daily", "giornaliero", "ogni giorno", "tutti i giorni" -> DAILY
       "weekdays", "feriali", "lun-ven", "giorni feriali" -> WEEKDAYS
       "weekly", "settimanale", "ogni settimana" -> WEEKLY
-      else -> NONE
+      else -> null
     }
 
     /** La prossima occorrenza dopo [from] per una ripetizione, alla stessa ora. */

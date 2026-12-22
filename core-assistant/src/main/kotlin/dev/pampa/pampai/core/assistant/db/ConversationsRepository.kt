@@ -30,6 +30,7 @@ import dev.pampa.pampai.core.assistant.sources.AppSourceRef
 import dev.pampa.pampai.core.assistant.sources.PlacePin
 import dev.pampa.pampai.core.assistant.sources.WebSource
 import dev.pampa.pampai.core.assistant.tools.PampaiToolTrace
+import dev.pampa.pampai.core.assistant.tools.refusedArguments
 import java.io.File
 import java.util.UUID
 import javax.inject.Inject
@@ -528,9 +529,12 @@ class ConversationsRepository internal constructor(
     ) { messages, attachments, activeLeafId, operations ->
       val byMessage = attachments.groupBy { it.messageId }
       MessageTree.path(messages, activeLeafId).map { node ->
-        node.message.toModel(byMessage[node.message.id].orEmpty().map { it.toModel() }, node.version.takeIf { it.count > 1 }).copy(receipts = operations.filter { it.messageId == node.message.id || (it.isWrite && node.message.role == "ASSISTANT" && it.lineageId == node.message.parentId?.toString() && it.messageId != node.message.parentId) }.map { it.toReceipt() })
+        node.message.toModel(byMessage[node.message.id].orEmpty().map { it.toModel() }, node.version.takeIf { it.count > 1 }).copy(receipts = operations.filter { it.messageId == node.message.id || (it.isWrite && node.message.role == "ASSISTANT" && it.lineageId == node.message.parentId?.toString() && it.messageId != node.message.parentId) }.toReceipts())
       }
     }
+
+  /** Le ricevute di un messaggio. Un tentativo rifiutato prima di fare qualunque cosa non e' un'operazione: resta nel registro, per il modello. */
+  private fun List<OperationEntity>.toReceipts() = map { it.toReceipt() }.filterNot { it.result.refusedArguments }
 
   /** L'ultimo passaggio di una risposta: quello che l'anello del contesto rilegge riaprendo la chat. */
   suspend fun runFor(conversationId: Long, messageId: Long): Run? =
@@ -565,7 +569,7 @@ class ConversationsRepository internal constructor(
   /** Un messaggio solo, con i suoi allegati: la domanda di una risposta da rigenerare, per esempio. */
   suspend fun message(id: Long): Message? {
     val entity = messageDao.get(id) ?: return null
-    return entity.toModel(attachmentDao.listByMessage(id).map { it.toModel() }, null).copy(receipts = db.operations().forMessage(id).map { it.toReceipt() })
+    return entity.toModel(attachmentDao.listByMessage(id).map { it.toModel() }, null).copy(receipts = db.operations().forMessage(id).toReceipts())
   }
 
   /** La foglia su cui finisce il cammino attivo (quella a cui si attacchera' la prossima domanda). */

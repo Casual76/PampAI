@@ -14,6 +14,7 @@ import dev.antigravity.fluidengine.ai.tools.ToolOutput
 import dev.pampa.pampai.core.assistant.receipts.CalendarReceipts
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import dev.pampa.pampai.core.assistant.tools.badArguments
+import dev.pampa.pampai.core.assistant.tools.notPossible
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -42,20 +43,26 @@ internal class SeriesSnapshot(val seriesId: Long, val ranges: List<LongRange>, v
 /** La domanda di conferma per una scrittura gia' decisa. Due domande uguali (testo e [key]) chiedono la stessa cosa. */
 internal data class CalendarQuestion(val tool: String, val title: String, val detail: String?, val key: String)
 
+/** Perche' non si tocca niente. [noRetry]: riscrivere gli argomenti non servirebbe, lo si dice alla persona. */
+internal interface Refusal {
+  val why: String
+  val noRetry: Boolean
+}
+
 /**
  * Chiede il si' e poi **rilegge**: mentre la domanda e' aperta possono passare minuti e arrivare una sincronizzazione. Se quello che
  * la persona ha confermato non e' piu' vero, si chiede di nuovo coi dati nuovi. [read] rilegge tutto da capo; [question] e' `null`
- * se non c'e' piu' niente da fare, e [why] dice perche'.
+ * se non c'e' piu' niente da fare, e allora il piano e' un [Refusal].
  */
-internal suspend fun <P> confirmFresh(ctx: PampaiToolContext, first: P, read: suspend () -> P, question: (P) -> CalendarQuestion?, why: (P) -> String): Pair<P?, ToolOutput?> {
+internal suspend fun <P> confirmFresh(ctx: PampaiToolContext, first: P, read: suspend () -> P, question: (P) -> CalendarQuestion?): Pair<P?, ToolOutput?> {
   var plan = first
   repeat(3) { round ->
-    // Qui non si e' ancora chiesto ne' scritto niente: il modello puo' correggere e riprovare.
-    val asked = question(plan) ?: return null to badArguments(why(plan))
+    // Qui non si e' ancora chiesto ne' scritto niente.
+    val asked = question(plan) ?: return null to (plan as Refusal).let { if (it.noRetry) notPossible(it.why) else badArguments(it.why) }
     val detail = if (round == 0) asked.detail else listOfNotNull("È cambiato mentre aspettavo: controlla di nuovo.", asked.detail).joinToString(" ")
     ctx.confirm(asked.tool, asked.title, detail)?.let { return null to it }
     val fresh = read()
-    val now = question(fresh) ?: return null to ToolOutput.error("mentre aspettavo il si' l'evento e' cambiato: ${why(fresh)}")
+    val now = question(fresh) ?: return null to ToolOutput.error("mentre aspettavo il si' l'evento e' cambiato: ${(fresh as Refusal).why}")
     if (now == asked) return fresh to null
     plan = fresh
   }
@@ -163,7 +170,7 @@ internal object CalendarOneDate {
         ExceptionWrite.Unknown -> unsure("Invio non verificato ($scope)")
         is ExceptionWrite.Created -> {
           // Si toglie solo l'eccezione appena scritta, e solo se non e' ancora partita verso il server: li' sarebbe una data cancellata.
-          val mine = RowState.of(ctx, written.id)?.takeIf { it.carries(values) && !it.synced }
+          val mine = RowState.of(ctx, written.id)?.takeIf { it.carries(values, row.state) && !it.synced }
           settle(ctx, before, Shown(row.id, target.begin, target.end), new?.let { Shown(written.id, it.first, it.second) }, unsure,
             receipt = { receipt(written.id) }, undo = { mine != null && delete(ctx, mine) == 1 })
         }
@@ -241,7 +248,7 @@ internal object CalendarOneDate {
           else -> ToolOutput.error(CalendarSeries.REJECTED)
         }
       }
-      val created = RowState.of(ctx, id)?.takeIf { it.carries(changes) }
+      val created = RowState.of(ctx, id)?.takeIf { it.carries(changes, row.state) }
       val series = row.state.after(values)
       val undo: suspend () -> Boolean = {
         created != null && batch(ctx, arrayListOf(

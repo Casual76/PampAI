@@ -38,7 +38,7 @@ class PromemoriaCreaTool : AiTool<PampaiToolContext> {
     val at = Dates.resolve(moment, ctx.nowDateTime).atZone(ctx.zone)
     val millis = at.toInstant().toEpochMilli()
     if (millis < ctx.now() - 60_000) return badArguments("quel momento e' gia' passato (adesso: ${Dates.label(ctx.nowDateTime)})")
-    val repeat = ReminderRepeat.parse(args.str("ripeti"))
+    val repeat = ReminderRepeat.parse(args.str("ripeti")) ?: return badArguments("ripetizione non chiara. Scegli fra: no, ogni giorno, feriali, ogni settimana")
     val entity = ctx.reminders.add(text, millis, repeat)
     return ToolText.output {
       line("fatto", "promemoria creato")

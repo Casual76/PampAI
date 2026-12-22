@@ -114,8 +114,8 @@ class EventiCalendarioTool : AiTool<PampaiToolContext> {
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     Device.permission(ctx, "leggere il calendario", Manifest.permission.READ_CALENDAR)?.let { return it }
-    val first = args.str("da")?.let { Dates.parse(it, ctx.today) ?: return badArguments(Dates.unclear(ctx.today)) }
-    val last = args.str("a")?.let { Dates.parse(it, ctx.today) ?: return badArguments(Dates.unclear(ctx.today)) }
+    val first = args.str("da")?.let { Dates.parse(it, ctx.today) ?: return badArguments(Dates.unclearDay(ctx.today)) }
+    val last = args.str("a")?.let { Dates.parse(it, ctx.today) ?: return badArguments(Dates.unclearDay(ctx.today)) }
     val range = (first ?: ctx.today)..(last ?: (first ?: ctx.today).plusDays(7))
     if (range.isEmpty()) return badArguments("`a` (${range.endInclusive}) viene prima di `da` (${range.start}): riscrivi le due date, AAAA-MM-GG")
     val from = range.start.atStartOfDay(ctx.zone).toInstant().toEpochMilli()
@@ -280,7 +280,7 @@ class EventoModificaTool : AiTool<PampaiToolContext> {
 
   /** [values] e' cio' che si scrive, [expected] cio' che si deve rileggere. */
   private sealed interface Plan {
-    data class Refused(val why: String) : Plan
+    data class Refused(override val why: String, override val noRetry: Boolean = false) : Plan, Refusal
     data class Ready(val target: CalendarTarget, val values: ContentValues, val expected: ContentValues, val confirmation: ConfirmationText, val scope: String?, val copy: EventCopy? = null, val shift: SeriesShift? = null) : Plan
   }
 
@@ -319,7 +319,7 @@ class EventoModificaTool : AiTool<PampaiToolContext> {
       args.int("durata_minuti")?.let { changes += "durata → $it min" }
     }
     return when (target) {
-      is CalendarTarget.Refused -> Plan.Refused(target.why)
+      is CalendarTarget.Refused -> Plan.Refused(target.why, target.noRetry)
       is CalendarTarget.Single -> {
         val row = target.row
         val length = row.length ?: if (args.str("inizio") == null || args.int("durata_minuti") != null) 0L else return Plan.Refused("non so quanto dura questo evento: indica anche la durata")
@@ -362,14 +362,14 @@ class EventoModificaTool : AiTool<PampaiToolContext> {
           }
           describeTiming(it)
         }
-        val copy = if (target.way == OneDateWay.EXDATE) EventCopy.of(ctx, row.id)?.takeIf { it.faithful } ?: return Plan.Refused(EventCopy.NOT_FAITHFUL) else null
+        val copy = if (target.way == OneDateWay.EXDATE) EventCopy.of(ctx, row.id)?.takeIf { it.faithful } ?: return Plan.Refused(EventCopy.NOT_FAITHFUL, noRetry = true) else null
         Plan.Ready(target, values, expected,
           ConfirmationText("Modificare \"${row.title}\" solo di ${CalendarSeries.spoken(target.begin, row.allDay, ctx)}?", changes.joinToString(", ") + ". Si ripete: le altre date restano come sono."),
           CalendarSeries.onlyDate(target.begin, row.allDay, ctx), copy)
       }
       is CalendarTarget.Series -> {
         val row = target.row
-        seriesTiming(args, ctx, row, values, changes)?.let { return Plan.Refused(it) }
+        seriesTiming(args, ctx, row, values, changes)?.let { return it }
         val expected = ContentValues(values).apply { remove(CalendarContract.Events.RRULE) }
         Plan.Ready(target, values, expected,
           ConfirmationText("Modificare TUTTE le date di \"${row.title}\"?", "Si ripete: cambiano tutte le date, passate e future. " + changes.joinToString(", ")),
@@ -385,32 +385,33 @@ class EventoModificaTool : AiTool<PampaiToolContext> {
   }
 
   /** L'orario di tutta la serie: si cambia l'ora, non il giorno. Torna il motivo se non si puo'. */
-  private suspend fun seriesTiming(args: JsonObject, ctx: PampaiToolContext, row: EventRow, values: ContentValues, changes: MutableList<String>): String? {
+  private suspend fun seriesTiming(args: JsonObject, ctx: PampaiToolContext, row: EventRow, values: ContentValues, changes: MutableList<String>): Plan.Refused? {
+    fun noRetry(why: String) = Plan.Refused(why, noRetry = true)
     val raw = args.str("inizio")
     val minutes = args.int("durata_minuti")
     if (raw == null && minutes == null) return null
-    if (row.allDay) return "di una serie di giorni interi posso cambiare solo titolo e luogo: per il resto serve l'app Calendario"
+    if (row.allDay) return noRetry("di una serie di giorni interi posso cambiare solo titolo e luogo: per il resto serve l'app Calendario")
     // Rifare le date di una serie che sta solo sul telefono farebbe sparire quelle cambiate a parte.
-    if (row.syncId == null && CalendarSeries.exceptionIds(ctx, row.id)?.isEmpty() != true) return CalendarSeries.DETACHED_LOCAL
+    if (row.syncId == null && CalendarSeries.exceptionIds(ctx, row.id)?.isEmpty() != true) return noRetry(CalendarSeries.DETACHED_LOCAL)
     if (minutes != null) {
-      if (minutes <= 0) return "durata non valida"
+      if (minutes <= 0) return Plan.Refused("durata non valida")
       values.put(CalendarContract.Events.DURATION, "P${minutes * 60L}S")
       changes += "durata → $minutes min"
     }
     if (raw == null) return null
-    val moment = Dates.moment(raw, ctx.today) ?: return Dates.UNCLEAR_TIME
-    val onlyHour = "di tutta la serie posso cambiare l'ora, non il giorno: per spostare il giorno serve l'app Calendario"
+    val moment = Dates.moment(raw, ctx.today) ?: return Plan.Refused(Dates.UNCLEAR_TIME)
+    val onlyHour = noRetry("di tutta la serie posso cambiare l'ora, non il giorno: per spostare il giorno serve l'app Calendario")
     val time = moment.time ?: return onlyHour
     if (moment.date != null && runCatching { CalendarSeries.occurrences(ctx, row, moment.date) }.getOrDefault(emptyList()).isEmpty()) return onlyHour
-    if (CalendarSeries.hasSpecialDates(ctx, row)) return "la serie ha date gia' tolte o cambiate a parte e spostandola si confonderebbero: cambia una data per volta, o usa l'app Calendario"
+    if (CalendarSeries.hasSpecialDates(ctx, row)) return noRetry("la serie ha date gia' tolte o cambiate a parte e spostandola si confonderebbero: cambia una data per volta, o usa l'app Calendario")
     val home = row.timeZone?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: ctx.zone
     // Con un altro fuso la stessa ora «di qui» non e' la stessa tutto l'anno: meglio dirlo che sbagliare un'ora.
-    if (!CalendarSeries.sameClock(home, ctx.zone, row.start, ctx.now())) return "la serie segue l'ora di un altro fuso (${home.id}): per cambiarla tutta serve l'app Calendario. Una data sola si puo' spostare"
+    if (!CalendarSeries.sameClock(home, ctx.zone, row.start, ctx.now())) return noRetry("la serie segue l'ora di un altro fuso (${home.id}): per cambiarla tutta serve l'app Calendario. Una data sola si puo' spostare")
     val first = Instant.ofEpochMilli(row.start).atZone(home)
     val start = LocalDateTime.of(first.toLocalDate(), time).atZone(home).toInstant().toEpochMilli()
     // L'ora che quel giorno non esiste (cambio dell'ora), o una regola che fissa l'ora da se': la serie finirebbe a un'altra ora.
     if (Instant.ofEpochMilli(start).atZone(home).toLocalTime() != time || row.rrule.orEmpty().contains(Regex("BYHOUR|BYMINUTE"))) {
-      return "a questa serie non posso cambiare l'ora con certezza: serve l'app Calendario"
+      return noRetry("a questa serie non posso cambiare l'ora con certezza: serve l'app Calendario")
     }
     values.put(CalendarContract.Events.DTSTART, start)
     row.rrule?.let { rule -> CalendarSeries.shiftUntil(rule, first.toLocalTime(), time, home).takeIf { it != rule }?.let { values.put(CalendarContract.Events.RRULE, it) } }
@@ -423,7 +424,7 @@ class EventoModificaTool : AiTool<PampaiToolContext> {
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     ctx.requireActions()?.let { return it }
     Device.permission(ctx, "scrivere nel calendario", Manifest.permission.WRITE_CALENDAR, Manifest.permission.READ_CALENDAR)?.let { return it }
-    val (fresh, stopped) = confirmFresh(ctx, plan(args, ctx), read = { plan(args, ctx) }, why = { (it as? Plan.Refused)?.why.orEmpty() }, question = { plan ->
+    val (fresh, stopped) = confirmFresh(ctx, plan(args, ctx), read = { plan(args, ctx) }, question = { plan ->
       // Un nome a parte: «evento_modifica» fra le azioni fidate non deve saltare la domanda su tutte le date.
       (plan as? Plan.Ready)?.let { CalendarQuestion(if (it.target is CalendarTarget.Series) SERIES_CONFIRMATION else name, it.confirmation.title, it.confirmation.detail, it.target.key) }
     })
@@ -484,7 +485,7 @@ class EventoEliminaTool : AiTool<PampaiToolContext> {
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     ctx.requireActions()?.let { return it }
     Device.permission(ctx, "scrivere nel calendario", Manifest.permission.WRITE_CALENDAR, Manifest.permission.READ_CALENDAR)?.let { return it }
-    val (fresh, stopped) = confirmFresh(ctx, CalendarSeries.target(args, ctx), read = { CalendarSeries.target(args, ctx) }, why = { (it as? CalendarTarget.Refused)?.why.orEmpty() },
+    val (fresh, stopped) = confirmFresh(ctx, CalendarSeries.target(args, ctx), read = { CalendarSeries.target(args, ctx) },
       question = { target -> confirmation(target, ctx)?.let { CalendarQuestion(name, it.title, it.detail, target.key) } })
     stopped?.let { return it }
     val canceled = ContentValues().apply { put(CalendarContract.Events.STATUS, CalendarContract.Events.STATUS_CANCELED) }

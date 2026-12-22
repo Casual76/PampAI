@@ -17,6 +17,8 @@ class ReminderRepeatTest {
     assertEquals(ReminderRepeat.DAILY, ReminderRepeat.parse("ogni giorno"))
     assertEquals(ReminderRepeat.WEEKDAYS, ReminderRepeat.parse("feriali"))
     assertEquals(ReminderRepeat.WEEKLY, ReminderRepeat.parse("ogni settimana"))
+    // Quello che non si capisce non diventa «una volta sola».
+    for (unknown in listOf("ogni mese", "ogni lunedi'", "boh")) assertEquals(unknown, null, ReminderRepeat.parse(unknown))
   }
 
   @Test

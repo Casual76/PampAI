@@ -665,6 +665,40 @@ class EventiRipetutiTest {
     }
   }
 
+  /** Fra la scrittura dell'eccezione e il controllo qualcuno ne cambia le note: tornando indietro si cancellerebbero. */
+  @Test fun undoKeepsAnExceptionTouchedBySomeoneElse() {
+    for (act in listOf<(PampaiToolContext) -> ToolOutput>({ delete(it, "id" to 77, "data" to "2026-12-22") }, { modify(it, "id" to 77, "data" to "2026-12-22", "inizio" to "alle 20") })) {
+      setUp()
+      var once = true
+      calendar.damage = { if (once) { once = false; rows[900L]!!.put(Events.DESCRIPTION, "scritto da un altro"); visible(); instances.remove(77L) } }
+      val out = act(context())
+      assertEquals(out.text, ToolOutcome.UNCERTAIN, out.result?.outcome)
+      assertEquals("scritto da un altro", calendar.rows[900L]?.getAsString(Events.DESCRIPTION))
+    }
+  }
+
+  /** «Si puo' riprovare» solo se basta riscrivere gli argomenti; il resto lo si dice alla persona. Mai incerto: non e' partito niente. */
+  @Test fun onlyWhatCanBeRewrittenIsRetryable() {
+    fun check(out: ToolOutput, retry: Boolean) {
+      assertUntouched(out)
+      assertEquals(out.text, ToolOutcome.ERROR, out.result?.outcome)
+      assertEquals(out.text, if (retry) "invalid_arguments" else "not_possible", out.result?.error?.code)
+      assertEquals(out.text, retry, out.result?.error?.retryable)
+    }
+    for (out in listOf(
+      delete(context(), "id" to 77), delete(context(), "id" to 5), delete(context(), "id" to 77, "data" to "boh"), delete(context(), "id" to 77, "data" to "2026-12-23"), modify(context(), "id" to 77, "data" to "2026-12-22"),
+      modify(context(), "id" to 77, "data" to "2026-12-22", "inizio" to "stasera"), modify(context(), "id" to 77, "tutta_la_serie" to true, "inizio" to "boh"),
+    )) check(out, retry = true)
+    check(modify(context(), "id" to 77, "tutta_la_serie" to true, "inizio" to "2026-12-24 18:00"), retry = false)
+    calendar.series(77L, lessons, hour, syncId = null)
+    check(delete(context(), "id" to 77, "data" to "2026-12-22"), retry = false)
+    setUp(); local()
+    calendar.extended += ContentValues().apply { put("event_id", 77L); put("name", "altra app") }
+    check(modify(context(), "id" to 77, "data" to "2026-12-22", "inizio" to "alle 18"), retry = false)
+    setUp(); local { put(Events.EXDATE, "20270112T160000Z") }
+    check(modify(context(), "id" to 77, "tutta_la_serie" to true, "inizio" to "alle 18"), retry = false)
+  }
+
   // «Fatto» solo se c'e' stato qualcosa da confrontare (G2-2).
 
   private fun daily(first: LocalDate, count: Int, id: Long = 77L, sync: String? = "sync-$id") {

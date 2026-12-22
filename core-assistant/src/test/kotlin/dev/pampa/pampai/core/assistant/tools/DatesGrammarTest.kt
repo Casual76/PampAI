@@ -24,7 +24,7 @@ class DatesGrammarTest {
     val numbers = mutableSetOf<Int>()
     val yearless = mutableSetOf<Pair<Int, Int>>()
     // Con l'anno vale anche un giorno passato: l'elenco comincia prima di tutti gli «oggi» provati.
-    var date = LocalDate.of(2026, 11, 1)
+    var date = minOf(LocalDate.of(2026, 11, 1), today)
     while (date < today.plusYears(9)) {
       val d = date.dayOfMonth
       val m = date.monthValue
@@ -67,6 +67,7 @@ class DatesGrammarTest {
       if (h == "1" && part.isEmpty()) continue
       put("alle $h$part", LocalTime.of(hour, 0))
       put("alle $h e mezza$part", LocalTime.of(hour, 30))
+      put("alle $h e mezzo$part", LocalTime.of(hour, 30))
       put("alle $h e un quarto$part", LocalTime.of(hour, 15))
       if (hour > 0) put("alle $h meno un quarto$part", LocalTime.of(hour - 1, 45))
     }
@@ -91,8 +92,15 @@ class DatesGrammarTest {
   private val invented = mutableListOf<String>()
   private val missed = mutableListOf<String>()
 
-  private fun check(phrase: String, today: LocalDate, days: Map<String, LocalDate>) {
-    val expected = right(phrase, days)
+  private fun check(phrase: String, today: LocalDate, days: Map<String, LocalDate>) = check(phrase, today, right(phrase, days))
+
+  /** Le tre porte: [Dates.moment], e quelle che danno solo il giorno o solo l'ora. */
+  private fun check(phrase: String, today: LocalDate, expected: Pair<LocalDate?, LocalTime?>?) {
+    val day = Dates.parse(phrase, today)
+    if (day != expected?.first) (if (day == null) missed else invented).add("«$phrase» il $today, solo giorno = $day, non ${expected?.first}")
+    val hour = Dates.parseTime(phrase)
+    val onlyHour = expected?.second?.takeIf { expected.first == null }
+    if (hour != onlyHour) (if (hour == null) missed else invented).add("«$phrase», solo ora = $hour, non $onlyHour")
     val got = Dates.moment(phrase, today)?.let { it.date to it.time }
     tried++
     if (got != null) read++
@@ -109,8 +117,8 @@ class DatesGrammarTest {
 
   private val monday = LocalDate.of(2026, 12, 21)
 
-  /** Fine mese, fine anno, la vigilia e il giorno del 29 febbraio, e un giorno qualunque. */
-  private val todays = listOf(monday, LocalDate.of(2026, 12, 31), LocalDate.of(2027, 1, 31), LocalDate.of(2028, 2, 28), LocalDate.of(2028, 2, 29), LocalDate.of(2027, 7, 15))
+  /** Fine mese, fine anno, la vigilia e il giorno del 29 febbraio, un giorno qualunque, e il 2096: il 29 febbraio dopo e' nel 2104. */
+  private val todays = listOf(monday, LocalDate.of(2026, 12, 31), LocalDate.of(2027, 1, 31), LocalDate.of(2028, 2, 28), LocalDate.of(2028, 2, 29), LocalDate.of(2027, 7, 15), LocalDate.of(2096, 3, 1))
 
   @Test fun everyWayToWriteADay() {
     for (today in todays) {
@@ -134,7 +142,7 @@ class DatesGrammarTest {
   private fun timePhrases(hours: Iterable<Int>, minutes: List<Int>): List<String> = buildList {
     for (part in parts.keys + listOf(" del pomeriggio", " della sera", " sera", " am", " pm")) for (hour in hours) for (h in spelled(hour)) {
       for (m in minutes) for (form in listOf("$h:%02d", "alle $h:%02d", "alle $h.%02d", "$h.%02d", "$h,%02d")) add(form.format(m) + part)
-      for (form in listOf("$h", "alle $h", "alle $h e mezza", "alle $h e un quarto", "alle $h meno un quarto", "ore $h", "le $h", "alle $h e 10", "alle $h:05 e mezza")) add(form + part)
+      for (form in listOf("$h", "alle $h", "alle $h e mezza", "alle $h e mezzo", "alle $h e un quarto", "alle $h meno un quarto", "ore $h", "le $h", "alle $h e 10", "alle $h:05 e mezza")) add(form + part)
     }
     addAll(listOf("mezzogiorno", "a mezzogiorno", "mezzanotte", "a mezzanotte", "mezzogiorno e mezza", "mezzogiorno di sera", "alle sei", "all'una", "alle", "sera"))
   }
@@ -179,6 +187,29 @@ class DatesGrammarTest {
       check("$phrase$word $phrase", monday, days)
     }
     verdict("parole in piu'", 100_000, 50)
+  }
+
+  /** Spazi, trattini e cifre di altri alfabeti: uno spazio unificatore vale uno spazio, tutto il resto e' un errore. */
+  @Test fun strangeSignsAreErrors() {
+    val days = days(monday)
+    val hours = listOf("", "18:30", "alle 18", "alle 8.05 di sera", "alle 6 e mezzo di mattina", "alle 8 meno un quarto", "a mezzogiorno")
+    val phrases = someDays.flatMap { day -> hours.map { "$day $it".trim() } + "alle 18, $day" } + hours.drop(1) + "2026-12-23T18:30"
+    val dashes = listOf('\u2010', '\u2011', '\u2012', '\u2013', '\u2014', '\u2212', '\uff0d')
+    val zeros = listOf('\u0660', '\u06f0', '\u0966', '\uff10')
+    for (phrase in phrases) {
+      val same = if (phrase.contains('T')) LocalDate.of(2026, 12, 23) to LocalTime.of(18, 30) else right(phrase, days)
+      for (space in listOf("\u00a0", "\u202f", "\t", "\n", "  ", " \u00a0 ")) check(phrase.replace(" ", space), monday, same)
+      check(phrase.uppercase(), monday, same)
+      for (space in listOf('\u2002', '\u2003', '\u2007', '\u2009', '\u200b', '\u2060', '\u3000')) if (' ' in phrase) check(phrase.replace(' ', space), monday, null)
+      for (dash in dashes) if ('-' in phrase) check(phrase.replace('-', dash), monday, null)
+      for (zero in zeros) for (all in listOf(true, false)) if (phrase.any { it.isDigit() }) {
+        var first = true
+        check(phrase.map { c -> if (c.isDigit() && (all || first)) { first = false; zero + (c - '0') } else c }.joinToString(""), monday, null)
+      }
+      // Un segno invisibile in un punto qualunque.
+      for (hidden in listOf('\u200b', '\u200e', '\ufeff', '\u00ad')) for (i in 0..phrase.length) check(phrase.substring(0, i) + hidden + phrase.substring(i), monday, null)
+    }
+    verdict("segni strani", 20_000, 1_000)
   }
 
   /** Quello che gli strumenti scrivono al modello ([Dates.label]) si rilegge uguale: se una delle due cose cambia, questa cade. */

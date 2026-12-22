@@ -69,8 +69,13 @@ internal data class RowState(val id: Long, private val values: Map<String, Strin
   /** La riga dopo aver scritto [written]: se non e' piu' cosi', l'ha toccata qualcun altro. */
   fun after(written: ContentValues): RowState = RowState(id, values.mapValues { (key, value) -> if (key in written.keySet()) written.getAsString(key) else value })
 
-  /** Vero se la riga porta quello che c'e' in [written] (la durata no: in una data sola Android la cambia in una fine). */
-  fun carries(written: ContentValues): Boolean = written.keySet().all { it !in values || it == Events.DURATION || values[it] == written.getAsString(it) }
+  /**
+   * Vero se la riga porta quello che c'e' in [written] (la durata no: in una data sola Android la cambia in una fine) e per il resto
+   * le parole di [origin], la serie da cui nasce. Se no l'ha gia' toccata qualcun altro.
+   */
+  fun carries(written: ContentValues, origin: RowState): Boolean =
+    written.keySet().all { it !in values || it == Events.DURATION || values[it] == written.getAsString(it) } &&
+      listOf(Events.TITLE, Events.EVENT_LOCATION, Events.DESCRIPTION).all { it in written.keySet() || values[it] == origin.values[it] }
 
   companion object {
     val COLUMNS = arrayOf(
@@ -103,7 +108,7 @@ internal enum class OneDateWay {
 /** Che cosa tocca davvero una modifica o un'eliminazione. */
 internal sealed interface CalendarTarget {
   /** Non si tocca niente: [why] dice al modello che cosa chiedere. */
-  data class Refused(val why: String) : CalendarTarget
+  data class Refused(override val why: String, override val noRetry: Boolean = false) : CalendarTarget, Refusal
 
   /** Un evento che non si ripete, o una data gia' staccata dalla sua serie. */
   data class Single(val row: EventRow) : CalendarTarget
@@ -162,7 +167,7 @@ internal object CalendarSeries {
     val row = row(ctx, id) ?: return CalendarTarget.Refused("evento #$id non trovato")
     val rawDay = args.str("data")
     val whole = args.bool("tutta_la_serie") == true
-    val day = rawDay?.let { Dates.moment(it, ctx.today)?.takeIf { m -> m.date != null } ?: return CalendarTarget.Refused(Dates.unclear(ctx.today)) }
+    val day = rawDay?.let { Dates.moment(it, ctx.today)?.takeIf { m -> m.date != null } ?: return CalendarTarget.Refused(Dates.unclearDay(ctx.today)) }
     if (whole && day != null) return CalendarTarget.Refused("o una data sola (`data`) o tutta la serie, non tutte e due: chiedi all'utente quale")
     if (!row.repeats) {
       if (whole && row.originalId != null) return CalendarTarget.Refused("#$id e' una data cambiata a parte: per tutta la serie usa l'id #${row.originalId}")
@@ -173,21 +178,21 @@ internal object CalendarSeries {
         if (day.date!! !in first..last) return CalendarTarget.Refused("l'evento #$id e' di ${Dates.label(first)}, non di ${Dates.label(day.date)}: chiedi all'utente quale")
       }
       // Anche ritoccare una data gia' staccata rifa' le date della serie: senza l'identita' sul server Android le perde.
-      if (row.originalId != null && row.originalSyncId == null) return CalendarTarget.Refused(DETACHED_LOCAL)
+      if (row.originalId != null && row.originalSyncId == null) return CalendarTarget.Refused(DETACHED_LOCAL, noRetry = true)
       return CalendarTarget.Single(row)
     }
     if (whole) return CalendarTarget.Series(row)
     if (day == null) return CalendarTarget.Refused("\"${row.title}\" si ripete: non ho toccato niente. Chiedi all'utente quale data e passala in `data`; tutta_la_serie solo se vuole tutte le date")
     val onDay = runCatching { occurrences(ctx, row, day.date!!) }.getOrElse {
       if (it is CancellationException) throw it
-      return CalendarTarget.Refused("calendario non disponibile: non ho toccato niente")
+      return CalendarTarget.Refused("calendario non disponibile: non ho toccato niente", noRetry = true)
     }
     val found = onDay.filter { day.time == null || Instant.ofEpochMilli(it.begin).atZone(ctx.zone).toLocalTime() == day.time }
     return when (found.size) {
       1 -> when {
         row.syncId != null -> CalendarTarget.Occurrence(row, found.single().begin, found.single().end, OneDateWay.EXCEPTION)
-        row.accountType != CalendarContract.ACCOUNT_TYPE_LOCAL -> CalendarTarget.Refused(NOT_SYNCED)
-        exceptionIds(ctx, row.id)?.isEmpty() != true -> CalendarTarget.Refused(DETACHED_LOCAL)
+        row.accountType != CalendarContract.ACCOUNT_TYPE_LOCAL -> CalendarTarget.Refused(NOT_SYNCED, noRetry = true)
+        exceptionIds(ctx, row.id)?.isEmpty() != true -> CalendarTarget.Refused(DETACHED_LOCAL, noRetry = true)
         else -> CalendarTarget.Occurrence(row, found.single().begin, found.single().end, OneDateWay.EXDATE)
       }
       0 -> CalendarTarget.Refused("\"${row.title}\" non c'e' ${Dates.label(day.date!!)}${day.time?.let { " alle $it" } ?: ""}: non ho toccato niente. Guarda le date con eventi_calendario o chiedi all'utente quale")

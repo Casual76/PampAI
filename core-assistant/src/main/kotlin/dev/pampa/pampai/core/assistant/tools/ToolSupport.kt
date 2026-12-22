@@ -44,7 +44,7 @@ object Dates {
   private val dotted = Regex("([0-9]{1,2})\\.([0-9]{1,2})\\.([0-9]{4})")
   private val worded = Regex("([0-9]{1,2}) (${months.joinToString("|")})(?: ([0-9]{4}))?")
   private val named = Regex("(${weekdays.joinToString("|")})'?(?: (.+))?")
-  private val clock = Regex("(alle )?([0-9]{1,2})(?:([:.])([0-9]{2}))?(?: (e mezza|e un quarto|meno un quarto))?(?: di (mattina|pomeriggio|sera|notte))?")
+  private val clock = Regex("(alle )?([0-9]{1,2})(?:([:.])([0-9]{2}))?(?: (e mezz[ao]|e un quarto|meno un quarto))?(?: di (mattina|pomeriggio|sera|notte))?")
   private val gap = Regex(" ?, | ")
 
   /**
@@ -80,14 +80,19 @@ object Dates {
   fun parseTime(raw: String?): LocalTime? = moment(raw, LocalDate.of(2000, 1, 1))?.takeIf { it.date == null }?.time
 
   /** Quando non si capisce: il modello riscrive e riprova. */
-  fun unclear(today: LocalDate): String =
-    "Data non chiara. Riscrivila cosi': 2026-12-23 18:30 (AAAA-MM-GG HH:MM). Oggi e' ${spoken(today)} ($today). Se il giorno o l'ora non si sanno, chiedili all'utente"
+  fun unclear(today: LocalDate): String = unclear("2026-12-23 18:30 (AAAA-MM-GG HH:MM)", "il giorno o l'ora non si sanno, chiedili", today)
+
+  /** [unclear] dove serve solo il giorno: con un'ora nell'esempio il modello ne inventerebbe una. */
+  fun unclearDay(today: LocalDate): String = unclear("2026-12-23 (AAAA-MM-GG)", "il giorno non si sa, chiedilo", today)
+
+  private fun unclear(example: String, missing: String, today: LocalDate): String =
+    "Data non chiara. Riscrivila cosi': $example. Oggi e' ${spoken(today)} ($today). Se $missing all'utente"
 
   const val UNCLEAR_TIME = "Ora non chiara. Riscrivila cosi': 18:30 (HH:MM), senza il giorno. Se non si sa, chiedila all'utente"
 
   /** Minuscole, senza accenti e senza spazi doppi. Ogni altro segno resta, e fa fallire la lettura. */
   private fun plain(raw: String): String = Normalizer.normalize(raw.lowercase(Locale.ITALIAN), Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "")
-    .replace('\u2019', '\'').replace(Regex("[\\s\u00a0\u202f]+"), " ").trim()
+    .replace('\u2019', '\'').replace(Regex("[ \\t\\r\\n\u00a0\u202f]+"), " ").trim()
 
   private fun day(text: String, today: LocalDate): LocalDate? {
     relatives.indexOf(text).takeIf { it >= 0 }?.let { return today.plusDays(it.toLong()) }
@@ -125,7 +130,7 @@ object Dates {
     val hour = hourOf(number.toInt(), part) ?: return null
     val whole = LocalTime.of(hour, minutes.ifEmpty { "0" }.toInt().takeIf { it < 60 } ?: return null)
     return when (more) {
-      "e mezza" -> whole.plusMinutes(30)
+      "e mezza", "e mezzo" -> whole.plusMinutes(30)
       "e un quarto" -> whole.plusMinutes(15)
       "meno un quarto" -> if (hour == 0) null else whole.minusMinutes(15)
       else -> whole
@@ -196,7 +201,16 @@ object Dates {
  * scrittura come incerta e fermerebbe il secondo tentativo del modello.
  */
 fun badArguments(message: String): ToolOutput =
-  ToolOutput("errore: $message", result = ToolResultDetails(ToolOutcome.ERROR, error = ToolError("invalid_arguments", message, retryable = true)))
+  ToolOutput("errore: $message", result = ToolResultDetails(ToolOutcome.ERROR, error = ToolError(INVALID_ARGUMENTS, message, retryable = true)))
+
+/** Anche qui non e' partito niente, ma riscrivere gli argomenti non serve: lo si dice alla persona. */
+fun notPossible(message: String): ToolOutput =
+  ToolOutput("errore: $message", result = ToolResultDetails(ToolOutcome.ERROR, error = ToolError("not_possible", message)))
+
+private const val INVALID_ARGUMENTS = "invalid_arguments"
+
+/** Vero per [badArguments]: non e' un'operazione e il messaggio e' per il modello. Resta nel registro, la persona non lo vede. */
+val ToolResultDetails.refusedArguments: Boolean get() = outcome == ToolOutcome.ERROR && error?.code == INVALID_ARGUMENTS
 
 /** Confronti fra testi scritti da persone diverse: senza accenti, senza maiuscole, senza doppi spazi. */
 object Text {
@@ -291,7 +305,8 @@ class TracedTool(
         ok = output.result?.outcome?.let { it == ToolOutcome.COMPLETED || it == ToolOutcome.ACCEPTED }
           ?: !output.text.startsWith("errore", ignoreCase = true),
         chars = output.text.length,
-        preview = output.text.take(PREVIEW_CHARS),
+        // «Riscrivila cosi'» e' per il modello: nei passaggi della risposta basta dire che non e' partito niente.
+        preview = if (output.result?.refusedArguments == true) "dati non chiari: non è partito niente" else output.text.take(PREVIEW_CHARS),
         app = app,
         outcome = output.result?.outcome ?: if (output.text.startsWith("errore", ignoreCase = true)) ToolOutcome.ERROR else null,
       ),

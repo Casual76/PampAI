@@ -22,6 +22,7 @@ import dev.antigravity.fluidengine.ai.tools.ToolText
 import dev.pampa.pampai.core.assistant.tools.Dates
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
+import dev.pampa.pampai.core.assistant.tools.Text
 import dev.pampa.pampai.core.assistant.tools.badArguments
 import java.time.DayOfWeek
 import java.time.Instant
@@ -42,18 +43,20 @@ private val WEEKDAY_NAMES = mapOf(
   "venerdi" to Calendar.FRIDAY, "sabato" to Calendar.SATURDAY, "domenica" to Calendar.SUNDAY,
 )
 
-private fun days(raw: List<String>): ArrayList<Int>? {
-  val expanded = raw.flatMap { item ->
-    when (dev.pampa.pampai.core.assistant.tools.Text.normalize(item).trim('\'')) {
-      "feriali", "lun-ven", "settimana" -> listOf("lunedi", "martedi", "mercoledi", "giovedi", "venerdi")
-      "weekend", "fine settimana" -> listOf("sabato", "domenica")
-      "tutti", "ogni giorno", "sempre" -> WEEKDAY_NAMES.keys.toList()
-      else -> listOf(dev.pampa.pampai.core.assistant.tools.Text.normalize(item).trim('\''))
+/** I giorni in cui ripetere una sveglia: vuoto = una volta sola, `null` se anche uno solo non si capisce. */
+private fun days(raw: List<String>): List<Int>? {
+  val found = raw.filter { it.isNotBlank() }.map { item ->
+    when (val name = Text.normalize(item).trim('\'', '.')) {
+      "feriali", "giorni feriali", "lun-ven", "settimana" -> WEEKDAY_NAMES.values.take(5)
+      "weekend", "fine settimana" -> WEEKDAY_NAMES.values.drop(5)
+      "tutti", "tutti i giorni", "ogni giorno", "sempre" -> WEEKDAY_NAMES.values
+      else -> WEEKDAY_NAMES.filterKeys { name == it || name == it.take(3) }.values
     }
   }
-  val ids = expanded.mapNotNull { WEEKDAY_NAMES[it] }.distinct()
-  return if (ids.isEmpty()) null else ArrayList(ids)
+  return if (found.any { it.isEmpty() }) null else found.flatten().distinct()
 }
+
+private const val UNCLEAR_DAYS = "giorni non chiari. Scrivili cosi': [\"lunedi'\", \"mercoledi'\"], oppure \"feriali\", \"weekend\", \"tutti\"; vuoto = una volta sola"
 
 /** Una sveglia nell'app Orologio, senza aprirla. */
 class SvegliaCreaTool : AiTool<PampaiToolContext> {
@@ -74,14 +77,14 @@ class SvegliaCreaTool : AiTool<PampaiToolContext> {
 
   override suspend fun describe(args: JsonObject, ctx: PampaiToolContext): ConfirmationText? {
     val time = Dates.parseTime(args.str("ora")) ?: return null
-    val repeat = days(args.list("giorni"))?.let { " (si ripete)" } ?: ""
+    val repeat = if ((days(args.list("giorni")) ?: return null).isEmpty()) "" else " (si ripete)"
     return ConfirmationText("Sveglia alle ${"%02d:%02d".format(time.hour, time.minute)}$repeat?", args.str("etichetta"))
   }
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     val time = Dates.parseTime(args.str("ora")) ?: return badArguments(Dates.UNCLEAR_TIME)
+    val repeat = (days(args.list("giorni")) ?: return badArguments(UNCLEAR_DAYS)).takeIf { it.isNotEmpty() }
     ctx.requireActions()?.let { return it }
-    val repeat = days(args.list("giorni"))
     val label = args.str("etichetta")
     val intent = Intent(AlarmClock.ACTION_SET_ALARM)
       .putExtra(AlarmClock.EXTRA_HOUR, time.hour)
@@ -89,7 +92,7 @@ class SvegliaCreaTool : AiTool<PampaiToolContext> {
       .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
       .putExtra(AlarmClock.EXTRA_VIBRATE, true)
     label?.let { intent.putExtra(AlarmClock.EXTRA_MESSAGE, it) }
-    repeat?.let { intent.putIntegerArrayListExtra(AlarmClock.EXTRA_DAYS, it) }
+    repeat?.let { intent.putIntegerArrayListExtra(AlarmClock.EXTRA_DAYS, ArrayList(it)) }
     if (!Device.launch(ctx, intent)) return ToolOutput.error("nessuna app Orologio risponde alle sveglie su questo telefono")
     val nextDate = nextAlarmDate(ctx.nowDateTime, time, repeat)
     val repeatNames = repeat.orEmpty().mapNotNull { CALENDAR_TO_WEEKDAY[it]?.second }.distinct()
@@ -231,8 +234,8 @@ class TimerCreaTool : AiTool<PampaiToolContext> {
   }
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
-    val seconds = Durations.parseSeconds(args.str("durata")) ?: return ToolOutput.error("durata non capita: usa \"10 minuti\", \"1 ora e 30\", \"45 secondi\"")
-    if (seconds <= 0 || seconds > 24 * 3600) return ToolOutput.error("la durata deve stare fra 1 secondo e 24 ore")
+    val seconds = Durations.parseSeconds(args.str("durata")) ?: return badArguments("durata non chiara. Scrivila cosi': \"10 minuti\", \"1 ora e 30\", \"45 secondi\"")
+    if (seconds <= 0 || seconds > 24 * 3600) return badArguments("la durata deve stare fra 1 secondo e 24 ore")
     ctx.requireActions()?.let { return it }
     val intent = Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, seconds).putExtra(AlarmClock.EXTRA_SKIP_UI, true)
     args.str("etichetta")?.let { intent.putExtra(AlarmClock.EXTRA_MESSAGE, it) }
@@ -264,35 +267,26 @@ class TimerEliminaTool : AiTool<PampaiToolContext> {
 
 /** Le durate come le dice la gente: "10 minuti", "1 ora e 30", "45 s", "1:30:00". */
 internal object Durations {
+  private val unit = Regex("(\\d+(?:\\.\\d{1,2})?|una|un|mezza|mezz)\\s*(ore|ora|h|minuti|minuto|min|m|secondi|secondo|sec|s)\\b")
+
+  /** `null` se anche solo un pezzo non si capisce: «2 giorni e 3 ore» non sono 3 ore. */
   fun parseSeconds(raw: String?): Int? {
-    // "un'ora", "mezz'ora": l'apostrofo diventa uno spazio, cosi' numero e unita' si separano.
-    val text = dev.pampa.pampai.core.assistant.tools.Text.normalize(raw ?: return null).replace("'", " ").replace(Regex(" +"), " ").trim()
-    if (text.isEmpty()) return null
-    Regex("^(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$").find(text)?.let { m ->
-      val a = m.groupValues[1].toInt()
-      val b = m.groupValues[2].toInt()
-      val c = m.groupValues[3].toIntOrNull()
-      return if (c != null) a * 3600 + b * 60 + c else a * 60 + b
+    // «1,5 ore»: la virgola si perderebbe, e resterebbero 5 ore. "un'ora", "mezz'ora": l'apostrofo diventa uno spazio.
+    val text = Text.normalize((raw ?: return null).replace(Regex("(\\d),(\\d)"), "$1.$2")).replace("'", " ").replace(Regex(" +"), " ").trim()
+      // "1 ora e 30" senza unita' dopo il 30: sono minuti.
+      .replace(Regex("(ore|ora) e (\\d{1,2})$"), "$1 $2 minuti").replace(Regex("(ore|ora) e mezz[ao]\\b"), "$1 30 minuti").replace(Regex("(minuti|minuto) e mezz[ao]\\b"), "$1 30 secondi")
+    Regex("(\\d{1,2}):([0-5]\\d)(?::([0-5]\\d))?").matchEntire(text)?.let { m ->
+      val (a, b, c) = m.destructured
+      return if (c.isEmpty()) a.toInt() * 60 + b.toInt() else a.toInt() * 3600 + b.toInt() * 60 + c.toInt()
     }
-    var total = 0
-    var found = false
-    val words = mapOf("un" to 1, "una" to 1, "mezz" to 0, "mezza" to 0)
-    Regex("(\\d+(?:[.,]\\d+)?|un|una|mezz|mezza)\\s*(ore|ora|h|minuti|minuto|min|m|secondi|secondo|sec|s)\\b").findAll(text).forEach { m ->
-      val n = m.groupValues[1].replace(',', '.').toDoubleOrNull() ?: words[m.groupValues[1]]?.toDouble() ?: 0.0
-      val value = if (m.groupValues[1].startsWith("mezz")) 0.5 else n
-      total += when (m.groupValues[2]) {
-        "ore", "ora", "h" -> (value * 3600).toInt()
-        "minuti", "minuto", "min", "m" -> (value * 60).toInt()
-        else -> value.toInt()
-      }
-      found = true
+    val pieces = unit.findAll(text).toList()
+    if (pieces.isEmpty()) return text.toIntOrNull()?.takeIf { it in 0..100_000 }?.let { it * 60 }
+    if (!Regex("(?: |e\\b)*").matches(unit.replace(text, " "))) return null
+    return pieces.sumOf { m ->
+      val (number, name) = m.destructured
+      val value = when { number.startsWith("mezz") -> 0.5; number.startsWith("un") -> 1.0; else -> number.toDouble() }
+      (value * when (name.first()) { 'o', 'h' -> 3600; 'm' -> 60; else -> 1 }).toInt()
     }
-    // "1 ora e 30" senza unita' dopo il 30: sono minuti.
-    Regex("(ore|ora)\\s+e\\s+(\\d{1,2})$").find(text)?.let { total += it.groupValues[2].toInt() * 60 }
-    if (Regex("(ore|ora)\\s+e\\s+mezz").containsMatchIn(text)) total += 1800
-    if (Regex("(minuti|minuto)\\s+e\\s+mezz").containsMatchIn(text)) total += 30
-    if (!found) text.toIntOrNull()?.let { return it * 60 }
-    return if (found) total else null
   }
 
   fun label(seconds: Int): String {

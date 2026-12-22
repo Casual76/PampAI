@@ -179,8 +179,8 @@ class DataCalcolaTool : AiTool<PampaiToolContext> {
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     val today = ctx.today
-    val date = args.str("data")?.let { Dates.parse(it, today) ?: return badArguments(Dates.unclear(today)) } ?: today
-    val other = args.str("a")?.let { Dates.parse(it, today) ?: return badArguments(Dates.unclear(today)) }
+    val date = args.str("data")?.let { Dates.parse(it, today) ?: return badArguments(Dates.unclearDay(today)) } ?: today
+    val other = args.str("a")?.let { Dates.parse(it, today) ?: return badArguments(Dates.unclearDay(today)) }
     val add = args.double("aggiungi_giorni")?.toLong()
     return ToolText.output {
       line("data", "${Dates.label(date)}, ${Dates.longDay(date.dayOfWeek)} ${date.dayOfMonth} ${date.month.getDisplayName(java.time.format.TextStyle.FULL, Locale.ITALIAN)} ${date.year}")

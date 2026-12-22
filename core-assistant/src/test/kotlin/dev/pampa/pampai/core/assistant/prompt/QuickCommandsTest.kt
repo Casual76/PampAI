@@ -71,6 +71,9 @@ class QuickCommandsTest {
     assertEquals("23:00", alarmAt("sveglia alle 11 di notte"))
     assertEquals("21:30", alarmAt("sveglia alle 9 e mezza stasera"))
     assertEquals("01:00", alarmAt("sveglia alle 1 di notte"))
+    assertEquals("06:30", alarmAt("svegliami domattina alle 6 e mezzo"))
+    assertEquals("14:30", alarmAt("sveglia alle 14 e mezzo"))
+    assertEquals("00:00", alarmAt("sveglia alle mezzanotte"))
     assertEquals("18:15", alarmAt("sveglia alle 6 e un quarto di sera"))
     // "Domattina" e "domani mattina" dicono gia' la mattina.
     assertEquals("07:15", alarmAt("svegliami domattina alle 7.15"))

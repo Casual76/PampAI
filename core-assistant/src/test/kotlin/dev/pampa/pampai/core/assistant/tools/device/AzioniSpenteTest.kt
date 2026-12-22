@@ -232,6 +232,36 @@ class AzioniSpenteTest {
     assertEquals(listOf(at, at, at), times)
   }
 
+  /** Dove serve solo il giorno l'esempio non ha un'ora: il modello ne aggiungerebbe una finta. */
+  @Test fun dayArgumentsAreTaughtWithoutAnHour() = runBlocking {
+    val ctx = context(actions = true)
+    val calculate = dev.pampa.pampai.core.assistant.tools.calc.DataCalcolaTool()
+    val errors = listOf(EventiCalendarioTool().run(args("da" to "boh"), ctx), EventiCalendarioTool().run(args("a" to "boh"), ctx), calculate.run(args("data" to "boh"), ctx), calculate.run(args("data" to "oggi", "a" to "boh"), ctx))
+    for (out in errors) assertTrue(out.text, out.text.contains("2026-12-23 (AAAA-MM-GG)") && !out.text.contains("HH:MM") && !out.text.contains("18:30"))
+  }
+
+  /** Tutti i giorni o nessuna sveglia: un giorno non capito non trasforma una sveglia ripetuta in una singola. */
+  @Test fun alarmDaysAreAllUnderstoodOrNothingStarts() = runBlocking {
+    val component = android.content.ComponentName("com.android.deskclock", "com.android.deskclock.Prova")
+    shadowOf(app.packageManager).apply {
+      addActivityIfNotPresent(component)
+      addIntentFilterForActivity(component, android.content.IntentFilter(android.provider.AlarmClock.ACTION_SET_ALARM).apply { addCategory(android.content.Intent.CATEGORY_DEFAULT) })
+    }
+    val ctx = context(actions = true)
+    fun alarm(vararg days: String) = runBlocking { SvegliaCreaTool().run(JsonObject(mapOf("ora" to JsonPrimitive("07:00"), "giorni" to kotlinx.serialization.json.JsonArray(days.map { JsonPrimitive(it) }))), ctx) }
+    fun started() = shadowOf(app).nextStartedActivity?.let { it.getIntegerArrayListExtra(android.provider.AlarmClock.EXTRA_DAYS)?.toList().orEmpty() }
+    val expected = mapOf(
+      listOf("lun", "mer", "ven") to listOf(2, 4, 6), listOf("lunedì", "Martedi'", "gio.") to listOf(2, 3, 5), listOf("feriali") to listOf(2, 3, 4, 5, 6), listOf("weekend") to listOf(7, 1),
+      listOf("tutti i giorni") to listOf(2, 3, 4, 5, 6, 7, 1), listOf("sab", "sabato") to listOf(7), emptyList<String>() to emptyList(), listOf("") to emptyList(),
+    )
+    for ((days, ids) in expected) { alarm(*days.toTypedArray()); assertEquals("$days", ids, started()) }
+    for (days in listOf(listOf("lun", "boh"), listOf("lunedi' e mercoledi'"), listOf("mon"), listOf("lun–ven"), listOf("domani"), listOf("?"))) {
+      val out = alarm(*days.toTypedArray())
+      assertTrue("$days: ${out.text}", out.text.contains("giorni non chiari") && out.result?.error?.retryable == true)
+      assertNull("$days: nessuna sveglia", started())
+    }
+  }
+
   /** Il modello deve sapere come scrivere: ogni argomento con un giorno o un'ora lo dice, e in poche parole. */
   @Test fun everyDateArgumentSaysHowToWriteIt() {
     val fields = calendarTools().associate { it.name to it.parameters } + listOf(PromemoriaCreaTool(), SvegliaCreaTool(), SvegliaDisattivaTool(), dev.pampa.pampai.core.assistant.tools.calc.DataCalcolaTool(), dev.pampa.pampai.core.assistant.tools.calc.FusoOrarioTool()).associate { it.name to it.parameters }

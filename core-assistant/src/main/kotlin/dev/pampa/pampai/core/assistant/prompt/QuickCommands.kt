@@ -234,7 +234,8 @@ object QuickCommands {
     }
     alarm.find(text)?.let { m ->
       val at = alarmTime(m.groupValues[1], m.groupValues[2], morningDay.containsMatchIn(text)) ?: return null
-      if (tomorrowWord.containsMatchIn(text) && at.isAfter(now)) return null
+      // Mezzanotte di domani e' l'inizio o la fine? Come per gli strumenti, non si indovina.
+      if (tomorrowWord.containsMatchIn(text) && (at.isAfter(now) || m.groupValues[1] == "mezzanotte")) return null
       return Match(Kind.ALARM, "sveglia_crea", mapOf("ora" to at.toString()))
     }
 
