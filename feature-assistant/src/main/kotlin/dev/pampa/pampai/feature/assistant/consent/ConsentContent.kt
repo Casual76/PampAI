@@ -9,6 +9,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.ui.fluid.FluidButton
@@ -32,11 +33,11 @@ fun LazyListScope.consentItems(
       Text("Due parole su cosa fa dei tuoi dati, e cosa non fa mai da sola.", style = MaterialTheme.typography.bodyMedium)
     }
   }
-  item { FluidSectionHeader(title = "Cosa parte dal telefono") }
+  item { FluidSectionHeader(title = "Cosa parte dal ${deviceWord()}") }
   item {
     ConsentCard(
       "Le tue domande (scritte, o trascritte dalla voce), gli allegati che metti in chat, e i dati che gli strumenti leggono per rispondere: " +
-        "dalle app Pampa collegate (registro, meteo, autobus, musica, store), dal telefono (calendario, contatti, notifiche, posizione) e dal web, solo quando la domanda li richiede. " +
+        "dalle app Pampa collegate (registro, meteo, autobus, musica, store), dal ${deviceWord()} (calendario, contatti, notifiche, posizione) e dal web, solo quando la domanda li richiede. " +
         "Quando la richiami dal tasto di accensione, lo schermo entra solo se glielo chiedi o se Aria decide che le serve.",
     )
   }
@@ -44,13 +45,14 @@ fun LazyListScope.consentItems(
   item {
     ConsentCard(
       "Verso il servizio che hai scelto e verificato con la tua chiave: Groq, Google (Gemini) o OpenRouter. " +
-        "Non c'è nessun server di PampAI in mezzo: i dati vanno dal telefono al servizio e basta, e valgono le regole di quel servizio sulla tua chiave.",
+        "Se aggiungi anche una chiave di Mistral, lì può andare solo la voce da trascrivere. " +
+        "Non c'è nessun server di PampAI in mezzo: i dati vanno dal ${deviceWord()} al servizio e basta, e valgono le regole di quel servizio sulla tua chiave.",
     )
   }
   item { FluidSectionHeader(title = "Cosa resta qui") }
   item {
     ConsentCard(
-      "Le conversazioni e la memoria di Aria, salvate su questo telefono: le puoi rileggere, continuare o cancellare quando vuoi. " +
+      "Le conversazioni e la memoria di Aria, salvate su questo ${deviceWord()}: le puoi rileggere, continuare o cancellare quando vuoi. " +
         "Le chiavi, cifrate nel Keystore del dispositivo. I consumi per servizio, contati qui per te.",
     )
   }
@@ -58,7 +60,7 @@ fun LazyListScope.consentItems(
   item {
     ConsentCard(
       "Non chiama, non installa, non cancella e non prenota niente senza che tu confermi con un tasto o a voce. " +
-        "Le azioni che decidi di fidarti (un timer, la torcia) le fa senza chiedere, e sei tu a scegliere quali. È spenta finché non la accendi qui.",
+        "Le azioni di cui decidi di fidarti (un timer, la torcia) le fa senza chiedere, e sei tu a scegliere quali. È spenta finché non la accendi qui.",
     )
   }
   item {
@@ -73,6 +75,10 @@ fun LazyListScope.consentItems(
     }
   }
 }
+
+/** «tablet» o «telefono», secondo dove si legge. */
+@Composable
+internal fun deviceWord(): String = if (LocalConfiguration.current.smallestScreenWidthDp >= 600) "tablet" else "telefono"
 
 @Composable
 private fun ConsentCard(text: String) {

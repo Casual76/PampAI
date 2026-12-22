@@ -139,7 +139,7 @@ internal fun settingsLinks(
       "telefono azioni esegui offline $TODAY_SETTINGS_WORDS" + if (followUpsAvailable) " $FOLLOW_UPS_WORDS" else "")
     if (hasAssistApps) link("consensi", AriaGlyph.Apps, "Consensi e cronologia per ogni app",
       "accessi blocca revoca assistenza dalle app richieste", "App che usano PampAI")
-    link("aspetto", AriaGlyph.Appearance, "Tema, colori e vetro", "scuro chiaro nero sfondo accento animazioni movimento interfaccia")
+    link("aspetto", AriaGlyph.Appearance, "Tema, colori e vibrazione", "scuro chiaro nero sfondo accento animazioni movimento interfaccia")
     link("informazioni", AriaGlyph.Info, "Versione, aggiornamenti e licenze", "aggiorna sorgente codice github beta")
     // Pagine raggiungibili anche direttamente cercando il nome del controllo.
     link("predefiniti", AriaGlyph.Tune, defaults.joinToString("\n").ifBlank { "Stile e modelli per ogni servizio" },

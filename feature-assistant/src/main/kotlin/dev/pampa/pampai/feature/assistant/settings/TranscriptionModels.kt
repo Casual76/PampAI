@@ -39,10 +39,11 @@ internal fun LazyListScope.transcriptionItems(
   onOpenSection: (String) -> Unit,
 ) {
   val order = (state.settings.sttOrder + ProviderId.transcriptionOrder).distinct()
-  item(key = "transcription-header") {
+  val verified = state.verified
+  // Senza servizi verificati non c'e' un ordine da mostrare, quindi nemmeno il suo titolo.
+  if (verified.isNotEmpty()) item(key = "transcription-header") {
     FluidSectionHeader(stringResource(R.string.stt_order), detail = stringResource(R.string.stt_order_detail))
   }
-  val verified = state.verified
   if (verified.isNotEmpty()) item(key = "transcription-order") {
     val only = verified.singleOrNull()
     if (only != null) {
@@ -174,7 +175,7 @@ private fun BillingRow(id: ProviderId, key: KeyState, viewModel: AssistantSettin
         FluidAlertAction(answer.answer(), {
           shown = null
           scope.launch { failed = !runCatching { viewModel.setBilling(current, answer) }.getOrDefault(false) }
-        }, FluidAlertAction.Emphasis.Preferred)
+        }, if (answer == AiKeyBilling.Billing) FluidAlertAction.Emphasis.Preferred else FluidAlertAction.Emphasis.Normal)
       } + FluidAlertAction(stringResource(R.string.billing_cancel), { shown = null }, FluidAlertAction.Emphasis.Normal),
     )
   }
