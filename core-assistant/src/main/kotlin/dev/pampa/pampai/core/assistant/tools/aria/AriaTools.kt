@@ -65,6 +65,7 @@ class RicordaTool : AiTool<PampaiToolContext> {
       ctx.confirmSafety(name, "Ricordare questo?", text)?.let { return it }
       safetyConfirmed = true
     }
+    ctx.confirmRepeat()?.let { return it }
     val now = ctx.now()
     val tracedApp = ctx.traces.lastOrNull { it.app != null }?.app
     val source = AiMemorySource.tool(

@@ -1,6 +1,8 @@
 package dev.pampa.pampai.core.assistant.runtime
 
 import dev.antigravity.fluidengine.ai.provider.ToolCall
+import dev.antigravity.fluidengine.ai.tools.ToolOutcome
+import dev.pampa.pampai.core.assistant.db.OperationEntity
 import dev.pampa.pampai.core.assistant.receipts.RepeatDoubt
 import dev.pampa.pampai.core.assistant.receipts.RepeatWish
 import kotlinx.serialization.json.buildJsonObject
@@ -10,38 +12,56 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Che cosa vuole la domanda dopo una risposta interrotta: nel dubbio decide la persona. */
+/**
+ * Che cosa vuole la domanda dopo una risposta interrotta: due elenchi chiusi, a frase intera; il resto lo decide la persona.
+ * Seconda revisione del 22/12: prima si cercavano parole dentro la frase, e «accendila di nuovo», «metti un altro timer» e
+ * simili ripartivano da soli insieme a «mi fai un altro esempio?». Ora chiedono tutti.
+ */
 class RepeatWishesTest {
   private fun check(wish: RepeatWish, vararg questions: String) = questions.forEach { assertEquals(it, wish, RepeatWishes.of(it)) }
 
-  @Test fun goingOnIsNotRepeating() = check(
+  @Test fun pureResume() = check(
     RepeatWish.CONTINUE,
-    "Continua", "continua la storia", "Continua, per favore.", "Ok, vai avanti!", "Prosegui con il racconto", "Riprendi da dove eri rimasta",
-    "Finisci la risposta", "Avanti", "E poi?", "Vai", "Aria, continua pure", "continua...",
+    "Continua", "continua la storia", "Continua, per favore.", "Ok, vai avanti!", "Prosegui", "Aria, continua pure", "continua...", "Sì, continua",
+    "Riprendi da dove eri rimasta", "Finisci la risposta", "Dai, continua il racconto, grazie mille",
   )
 
-  @Test fun askingAgainIsExplicit() = check(
+  @Test fun pureRedo() = check(
     RepeatWish.AGAIN,
-    "Accendila di nuovo", "Riaccendi la luce", "Rifallo", "Rimetti il timer", "metti un altro timer", "Spegnila un'altra volta",
-    "Manda di nuovo il messaggio", "Aprila ancora una volta", "rifai l'evento",
+    "rifallo", "Rifallo, grazie", "Fallo di nuovo!", "fallo un'altra volta", "Fallo un’altra volta", "Riprova", "Ok, riprova", "Ripeti l'azione",
   )
 
-  @Test fun everythingElseIsUnclear() = check(
+  @Test fun everythingElseAsks() = check(
     RepeatWish.UNCLEAR,
-    "", "Sì", "Fatto?", "Accendi la luce", "Raccontami di nuovo la storia", "Rifai la storia", "Non accenderla di nuovo",
-    "Continua, ma non riaccenderla", "Continua e metti un altro timer", "Continua la storia e poi spegni tutto", "E poi metti un timer",
-    "Termina il timer", "Continua la musica", "Cerca di nuovo", "Accendila di nuovo e cerca una ricetta", "Dimmi di più", "Riprova",
-    "Perché si è spenta?", "Ripeti", "Spiegami meglio il punto 2",
+    // Le frasi della seconda revisione.
+    "Mi fai un altro esempio?", "Continua per altri 10 minuti", "Continua, mi sono perso", "Vai avanti di una traccia",
+    "mettine un'altra uguale", "ancora 10 minuti", "sì", "manda anche a Luca",
+    // Sembrano chiare, ma dipende da che cosa era partito.
+    "Accendila di nuovo", "Riaccendi la luce", "Rimetti il timer", "metti un altro timer", "Manda di nuovo il messaggio", "rifai l'evento",
+    // Riprese con qualcosa in più, o che potrebbero parlare della musica.
+    "Continua, ma non riaccenderla", "Continua e metti un altro timer", "Continua. Rifallo", "Continua la musica", "Riprendi", "Avanti", "Vai",
+    "Vai avanti veloce", "Finisci", "Prosegui con il timer", "Continua a farlo", "Continua fino alle 8", "Non continuare", "Continua?",
+    // Rifacimenti con un oggetto, una condizione o un dubbio.
+    "Rifalla", "Rifallo più corto", "Rifallo domani", "Non rifallo", "Rifallo?", "Riprova tra 5 minuti", "Riprova la storia", "Riprova e continua",
+    "Fallo di nuovo ma in inglese", "Ripeti", "Ripeti la storia", "Ripetimi l'azione del film", "Di nuovo",
+    "", "?", "Fatto?", "Accendi la luce", "Raccontami di nuovo la storia", "E poi?", "Dimmi di più",
   )
 
-  /** Il foglio dice quale azione e perche' si chiede; mai un segreto. */
-  @Test fun theSheetSaysWhich() {
-    fun doubt(name: String, value: String, same: Boolean = true, concluded: Boolean = true) =
-      RepeatWishes.confirmation(RepeatDoubt(ToolCall("c", name, buildJsonObject { put("valore", value) }), same, concluded))
-    assertEquals("Ripetere questa azione?" to "Azione: un timer (10 minuti).\nL'avevo già fatta prima che la risposta si fermasse.", doubt("timer_crea", "10 minuti"))
-    assertTrue(doubt("cv_apri", "x", concluded = false).second.startsWith("Azione: cv apri (x).\nEra già partita"))
-    assertEquals("Fare anche questa azione?", doubt("timer_crea", "5 minuti", same = false).first)
-    assertFalse(doubt("nota_finta", "la password e' parola-di-prova-inventata").second.contains("parola-di-prova"))
-    assertTrue(doubt("nota_finta", "a".repeat(900)).second.length < 260)
+  private fun row(tool: String, args: String, outcome: ToolOutcome?) = OperationEntity("op-$args", 1, "1", 2, "a", args, tool, args, true, outcome?.name ?: "DISPATCHED", 1, 1)
+  private fun call(tool: String, value: String) = ToolCall("c", tool, buildJsonObject { put("valore", value) })
+
+  /** Il foglio dice che cosa era già partito e che cosa partirebbe adesso; mai un segreto. */
+  @Test fun theSheetSaysBeforeAndNow() {
+    fun sheet(value: String, vararg before: OperationEntity) = RepeatSheet.detail(RepeatDoubt(call("timer_crea", value), before.toList()))
+    assertEquals(
+      "Prima che la risposta si fermasse era già partito:\n• un timer (10 minuti), già inviato\nAdesso partirebbe:\n• un timer (600 secondi)",
+      sheet("600 secondi", row("timer_crea", """{"durata":"10 minuti"}""", ToolOutcome.ACCEPTED)),
+    )
+    assertTrue(sheet("x", row("timer_crea", "{}", null)).contains("• un timer, ma non so com'è finito"))
+    val many = sheet("x", *(1..5).map { row("timer_crea", """{"durata":"$it minuti"}""", ToolOutcome.COMPLETED) }.toTypedArray())
+    assertTrue(many, many.contains("e altre 2") && many.contains("(5 minuti), già fatto") && !many.contains("(2 minuti)"))
+    val secret = sheet("la password e' parola-di-prova-inventata", row("timer_crea", """{"nota":"la password e' altra-parola-inventata"}""", ToolOutcome.COMPLETED))
+    assertFalse(secret, secret.contains("parola-di-prova") || secret.contains("altra-parola"))
+    assertTrue(sheet("a".repeat(900)).length < 400)
   }
 }

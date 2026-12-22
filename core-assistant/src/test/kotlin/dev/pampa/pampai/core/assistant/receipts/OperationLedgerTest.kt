@@ -149,7 +149,11 @@ class OperationLedgerTest {
     } finally { db.close() }
   }
 
-  /** Dopo una risposta interrotta (revisione del 22/12): la tabella delle ripetizioni, sul registro. */
+  /**
+   * Dopo una risposta interrotta (seconda revisione del 22/12): la tabella delle ripetizioni, sul registro. Conta lo
+   * strumento, non gli argomenti: chiedono anche quelli diversi, che prima partivano da soli. Con «continua» non parte
+   * niente e non si chiede niente, neanche se l'esito di prima e' incerto.
+   */
   @Test fun interruptedWritesAreCheckedByWish() = runBlocking {
     val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
     try {
@@ -176,14 +180,26 @@ class OperationLedgerTest {
       assertTrue("dubbio, si'", next("fatta", RepeatWish.UNCLEAR, yes = true)); assertEquals(1, asked)
       assertTrue("un comando rapido e' un ordine", next("fatta", RepeatWish.CONTINUE, explicit = true)); assertEquals(0, asked)
       assertTrue("respinta: non era partita", next("respinta", RepeatWish.CONTINUE)); assertEquals(0, asked)
-      assertFalse("sospesa: si chiede", next("sospesa", RepeatWish.CONTINUE)); assertEquals(1, asked)
+      assertFalse("sospesa: non riparte", next("sospesa", RepeatWish.CONTINUE)); assertEquals(0, asked)
+      assertFalse("sospesa: negli altri casi si chiede", next("sospesa", RepeatWish.UNCLEAR)); assertEquals(1, asked)
       assertTrue("un'altra domanda non c'entra", next("mai-vista", RepeatWish.CONTINUE)); assertEquals(0, asked)
       val other = ToolCall("altro", "evento_crea", buildJsonObject { put("titolo", "Un altro") })
-      assertTrue("argomenti diversi in una richiesta nuova", next("fatta", RepeatWish.UNCLEAR, call = other)); assertEquals(0, asked)
+      assertFalse("argomenti diversi: si chiede", next("fatta", RepeatWish.UNCLEAR, call = other)); assertEquals(1, asked)
+      assertFalse("argomenti diversi e «continua»: non parte", next("fatta", RepeatWish.CONTINUE, call = other)); assertEquals(0, asked)
+      assertTrue("un altro strumento non c'entra", next("fatta", RepeatWish.UNCLEAR, call = ToolCall("volume", "volume", buildJsonObject { })))
+      assertEquals(0, asked)
       val spelled = ToolCall("scritto", "evento_crea", buildJsonObject { put("titolo", " PROVA "); put("note", "") })
       assertFalse("la stessa scritta diversa", next("fatta", RepeatWish.CONTINUE, call = spelled)); assertEquals(0, asked)
 
-      // Con due azioni diverse «di nuovo» non dice quale: si chiede.
+      // «Rifallo» vale per una volta: la seconda azione dello stesso strumento chiede.
+      val redo = ledger.attempt(1, "rifatta", 200, { true }, InterruptedBefore(setOf("fatta"), RepeatWish.AGAIN))
+      asked = 0
+      redo.prepare(call()) { asked++; true }
+      assertEquals(0, asked)
+      blocked { redo.prepare(other) { asked++; false } }
+      assertEquals(1, asked)
+
+      // Con due azioni «rifallo» non dice quale: si chiede.
       ledger.attempt(1, "fatta-bis", 3, { true }).let { it.onOutput(other, it.prepare(other), done) }
       val two = ledger.attempt(1, "dopo-due", 300, { true }, InterruptedBefore(setOf("fatta", "fatta-bis"), RepeatWish.AGAIN))
       asked = 0
@@ -224,6 +240,38 @@ class OperationLedgerTest {
       val e = blocked { attempt.prepare(call("continua")) { fail("non si chiede"); true } }
       assertEquals(ToolOutcome.COMPLETED, e.previous.toReceipt().result.outcome)
       assertFalse(e.message!!, e.message!!.contains("Prova"))
+    } finally { db.close() }
+  }
+
+  /** Che cosa legge il modello: l'esito di prima con le sue parole, oppure «non partita». Mai un errore che dice «fatta». */
+  @Test fun theModelReadsACoherentOutcome() = runBlocking {
+    val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+    try {
+      val ledger = OperationLedger(db)
+      suspend fun continuing(state: ToolOutcome?, asked: ToolCall = call("continua")): String {
+        val lineage = "prima-$state-${asked.id}"
+        ledger.attempt(1, lineage, 2, { true }).let { first ->
+          val execution = first.prepare(call())
+          state?.let { first.onOutput(call(), execution, ToolOutput("esito", result = ToolResultDetails(it))) }
+        }
+        val e = blocked { ledger.attempt(1, "dopo-$lineage", 4, { true }, InterruptedBefore(setOf(lineage), RepeatWish.CONTINUE)).prepare(asked) }
+        return e.output.modelText(4_000)
+      }
+      val other = ToolCall("altra", "evento_crea", buildJsonObject { put("titolo", "Un altro") })
+      val done = continuing(ToolOutcome.COMPLETED)
+      val sent = continuing(ToolOutcome.ACCEPTED)
+      val unknown = continuing(null)
+      val different = continuing(ToolOutcome.COMPLETED, other)
+      assertTrue(done, done.startsWith("[esito: fatto]") && done.contains("gia' fatta"))
+      assertTrue(sent, sent.startsWith("[esito: accettato") && sent.contains("gia' inviata") && !sent.contains("gia' fatta"))
+      assertTrue(unknown, unknown.startsWith("[esito incerto") && unknown.contains("non si sa com'e' finita"))
+      assertTrue(different, different.startsWith("[esito: errore") && different.contains("non partita") && !different.contains("gia' fatta"))
+      listOf(done, sent, unknown).forEach { assertFalse(it, it.contains("errore")) }
+      // La stessa regola per «Rigenera»: la stessa azione ha la sua ricevuta, un'altra non parte.
+      val again = blocked { ledger.attempt(1, "prima-COMPLETED-continua", 9, { true }).prepare(call("rigenera")) }.output.modelText(4_000)
+      val changed = blocked { ledger.attempt(1, "prima-COMPLETED-continua", 10, { true }).prepare(other) }.output.modelText(4_000)
+      assertTrue(again, again.startsWith("[esito: fatto]"))
+      assertTrue(changed, changed.startsWith("[esito: errore") && changed.contains("non partita"))
     } finally { db.close() }
   }
 

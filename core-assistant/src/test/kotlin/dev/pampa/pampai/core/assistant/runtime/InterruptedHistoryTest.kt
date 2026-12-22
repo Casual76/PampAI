@@ -155,6 +155,9 @@ class InterruptedHistoryTest {
 
   private fun HistoryHarness.sent(): String = streamRequests.last().allText()
 
+  /** L'ultimo risultato di uno strumento, come l'ha letto il modello. */
+  private fun HistoryHarness.told(): String = streamRequests.last().messages.filterIsInstance<Message.ToolResult>().last().content
+
   private val privateItem = RetrievedProfile(ProfileItem("p-fermo", "cv.grades", "8", "OBSERVATION", "job-1", 1_000L), emptyList(), emptyList())
 
   // ── un'azione gia' fatta e il turno dopo (revisione del 22/12) ─────────────────────────────────────────────────────
@@ -201,7 +204,7 @@ class InterruptedHistoryTest {
       assertNotNull(h.ask(cid, "Continua la storia").answer)
       assertEquals("esecuzioni della luce dopo Continua", 1, light.runs.get())
       val told = h.streamRequests.last().messages.filterIsInstance<Message.ToolResult>().last().content
-      assertTrue(told, told.contains("gia' fatta") && told.contains(ToolOutcome.COMPLETED.name))
+      assertTrue(told, told.startsWith("[esito: fatto]") && told.contains("gia' fatta") && !told.contains("errore"))
     }
     assertNull("nessuna domanda alla persona", h.confirmations.current.value)
     // Una sola ricevuta, quella di prima.
@@ -223,7 +226,7 @@ class InterruptedHistoryTest {
     val light = FakeLight()
     val (h, cid) = storyStopped("di-nuovo.db", light)
     h.asksForLight()
-    assertNotNull(h.ask(cid, "Accendila di nuovo").answer)
+    assertNotNull(h.ask(cid, "Rifallo, grazie").answer)
     assertEquals(2, light.runs.get())
     h.asksForLight("""{"stanza":"CUCINA-FINTA"}""")
     assertNotNull(h.ask(cid, "Accendi la luce in cucina").answer)
@@ -242,8 +245,8 @@ class InterruptedHistoryTest {
     val (title, detail) = h.askAndAnswer(cid, "Raccontami di nuovo la storia", yes = false)
     assertEquals(1, light.runs.get())
     assertEquals(3, calls)
-    assertEquals("Ripetere questa azione?", title)
-    assertTrue(detail, detail!!.contains("luce finta (CAMERA-FINTA)") && detail.contains("L'avevo già fatta prima che la risposta si fermasse"))
+    assertEquals("Fare di nuovo questa azione?", title)
+    assertTrue(detail, detail!!.contains("era già partito:\n• luce finta (CAMERA-FINTA), già fatto") && detail.contains("Adesso partirebbe:\n• luce finta (CAMERA-FINTA)"))
 
     val other = FakeLight()
     val (h2, cid2) = storyStopped("dubbio-si.db", other)
@@ -252,19 +255,23 @@ class InterruptedHistoryTest {
     assertEquals(2, other.runs.get())
   }
 
-  /** «Continua» con argomenti diversi puo' essere il passo dopo o la stessa cosa detta in un altro modo: si chiede. */
-  @Test fun continueWithOtherArgumentsAsks() = runBlocking {
+  /** «Continua» non fa partire lo stesso strumento, neanche con altri argomenti: Aria dice che non e' partito, e poi si chiede. */
+  @Test fun continueNeverStartsTheSameToolAgain() = runBlocking {
     val light = FakeLight()
     val (h, cid) = storyStopped("continua-altro.db", light)
     h.asksForLight("""{"stanza":"camera da letto"}""")
-    val (title, detail) = h.askAndAnswer(cid, "Continua", yes = false)
+    assertNotNull(h.ask(cid, "Continua").answer)
     assertEquals(1, light.runs.get())
-    assertEquals("Fare anche questa azione?", title)
-    assertTrue(detail, detail!!.contains("simile"))
+    assertTrue(h.told(), h.told().contains("non partita") && !h.told().contains("gia' fatta"))
+    // La persona la vuole davvero: un tocco.
+    h.asksForLight("""{"stanza":"camera da letto"}""")
+    val (_, detail) = h.askAndAnswer(cid, "Sì, accendi anche quella", yes = true)
+    assertTrue(detail, detail!!.contains("(CAMERA-FINTA)") && detail.contains("(camera da letto)"))
+    assertEquals(2, light.runs.get())
   }
 
-  /** Fermata mentre l'azione era a meta': non si sa com'e' finita, e «continua» non basta a rifarla. */
-  @Test fun continueAfterAnUnknownOutcomeAsks() = runBlocking {
+  /** Fermata mentre l'azione era a meta': non si sa com'e' finita. «Continua» non la rifa' e lo dice; poi si chiede. */
+  @Test fun unknownOutcomeIsNotRepeatedByItself() = runBlocking {
     val stuck = object : AiTool<PampaiToolContext> by FakeLight() {
       val runs = AtomicInteger()
       val entered = CompletableDeferred<Unit>()
@@ -282,9 +289,176 @@ class InterruptedHistoryTest {
     job.cancelAndJoin()
     h.settle()
     h.asksForLight()
-    val (_, detail) = h.askAndAnswer(cid, "Continua", yes = true)
-    assertTrue(detail, detail!!.contains("non so com'è finita"))
+    assertNotNull(h.ask(cid, "Continua").answer)
+    assertEquals(1, stuck.runs.get())
+    assertTrue(h.told(), h.told().startsWith("[esito incerto") && h.told().contains("non si sa com'e' finita"))
+    h.asksForLight()
+    val (_, detail) = h.askAndAnswer(cid, "Accendila", yes = true)
+    assertTrue(detail, detail!!.contains("non so com'è finito"))
     assertEquals(2, stuck.runs.get())
+  }
+
+  // ── lo stesso strumento dopo uno stop: chiede, tranne due casi (seconda revisione del 22/12) ──────────────────────
+
+  /** Uno strumento inventato col nome di uno vero. [sheet]: chiede gia' una sua conferma, come `evento_crea`. */
+  private class FakeAction(override val name: String, private val outcome: ToolOutcome = ToolOutcome.ACCEPTED, private val sheet: Boolean = false) : AiTool<PampaiToolContext> {
+    val calls = java.util.concurrent.CopyOnWriteArrayList<String>()
+    override val group = PampaiGroup.ARIA
+    override val description = "Strumento inventato"
+    override val parameters = Schema.obj(mapOf("durata" to Schema.str("durata"), "titolo" to Schema.str("titolo")))
+    override val isAction = true
+    override val needsConfirmation get() = sheet
+    override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
+      if (sheet) ctx.confirm(name, "Creare l'evento?", "Domani alle 9")?.let { return it }
+      calls += args.toString()
+      return ToolOutput("esito inventato", result = ToolResultDetails(outcome))
+    }
+  }
+
+  /** Una chat con una risposta fermata dopo che erano partite [writes] (strumento, stato, argomenti). */
+  private suspend fun stoppedAfter(name: String, tool: FakeAction, vararg writes: Triple<String, String, String>): Pair<HistoryHarness, Long> {
+    val db = database(name)
+    val h = HistoryHarness(context, db, scope, holder = holderOf(tool))
+    val cid = h.newChat()
+    val turn = h.conversations.turn(cid, "Metti un timer di 10 minuti e fammi un esempio di esercizio", 2_000)
+    writes.forEach { (called, state, args) -> write(db, turn, called, state, args) }
+    h.conversations.stop(turn, "Come primo esempio di esercizio puoi provare")
+    return h to cid
+  }
+
+  private val ten = Triple("timer_crea", ToolOutcome.ACCEPTED.name, """{"durata":"10 minuti"}""")
+
+  /** Il servizio chiama [tool] una volta per ognuno di [args], un giro per volta, poi risponde. */
+  private fun HistoryHarness.asksFor(tool: FakeAction, vararg args: String) {
+    val left = ArrayDeque(args.toList())
+    streamHandler = {
+      left.removeFirstOrNull()?.let { HistoryHarness.toolCall(tool.name, it, "c-${UUID.randomUUID()}") }
+        ?: listOf(HistoryHarness.text("Ecco una risposta inventata."), HistoryHarness.finish())
+    }
+  }
+
+  /** Frasi che nominano altro, durate scritte in un altro modo, riprese con una quantita': una domanda, e poi decide la persona. */
+  @Test fun anyOtherPhraseAsksFirst() = runBlocking {
+    val cases = listOf(
+      "Mi fai un altro esempio?" to "10 minuti", "Continua, mi sono perso" to "600 secondi", "Continua per altri 10 minuti" to "10 minuti",
+      "Accendilo di nuovo" to "10 minuti", "Metti un altro timer di 5 minuti" to "5 minuti", "Ancora" to "10 min",
+      "Non capisco, me lo rispieghi?" to "10 minuti", "Rifallo più semplice" to "10 minuti", "Grazie" to "0:10:00",
+    )
+    cases.forEachIndexed { n, (question, duration) ->
+      val timer = FakeAction("timer_crea")
+      val (h, cid) = stoppedAfter("frase-$n.db", timer, ten)
+      val yes = n % 2 == 0
+      h.asksFor(timer, """{"durata":"$duration"}""")
+      val (title, detail) = h.askAndAnswer(cid, question, yes)
+      assertEquals(question, if (yes) 1 else 0, timer.calls.size)
+      assertEquals("Fare di nuovo questa azione?", title)
+      assertTrue(detail, detail!!.contains("un timer (10 minuti), già inviato") && detail.contains("un timer ($duration)"))
+      assertEquals(question, yes, h.told().contains("esito inventato"))
+      if (!yes) assertTrue(h.told(), h.told().contains("non partita") && h.told().contains("non ha confermato"))
+    }
+  }
+
+  /** «Rifallo» parte subito solo se prima dello stop l'azione era una sola. */
+  @Test fun redoIsFreeOnlyWithOneAction() = runBlocking {
+    val one = FakeAction("timer_crea")
+    val (h, cid) = stoppedAfter("rifallo-uno.db", one, ten)
+    h.asksFor(one, """{"durata":"10 minuti"}""")
+    assertNotNull(h.ask(cid, "Fallo di nuovo").answer)
+    assertEquals(1, one.calls.size)
+
+    val two = FakeAction("timer_crea")
+    val (h2, cid2) = stoppedAfter("rifallo-due.db", two, ten, Triple("torcia", ToolOutcome.COMPLETED.name, """{"stato":"on"}"""))
+    h2.asksFor(two, """{"durata":"10 minuti"}""")
+    h2.askAndAnswer(cid2, "Fallo di nuovo", yes = false)
+    assertEquals(0, two.calls.size)
+  }
+
+  /** Un salto di brano di tre giorni prima: «vai avanti di una traccia» non e' «vai avanti». */
+  @Test fun nextTrackDaysLaterAsks() = runBlocking {
+    val music = FakeAction("musica_controllo")
+    val (h, cid) = stoppedAfter("traccia.db", music, Triple("musica_controllo", ToolOutcome.ACCEPTED.name, """{"durata":"avanti"}"""))
+    h.asksFor(music, """{"durata":"avanti"}""")
+    h.askAndAnswer(cid, "Vai avanti di una traccia", yes = true)
+    assertEquals(1, music.calls.size)
+  }
+
+  /** Lo strumento che chiede gia' da se' mostra un foglio solo, con dentro l'avviso; anche se e' fra le azioni fidate. */
+  @Test fun aToolWithItsOwnSheetAsksOnce() = runBlocking {
+    for (trusted in listOf(emptySet(), setOf("evento_crea"))) {
+      val event = FakeAction("evento_crea", ToolOutcome.COMPLETED, sheet = true)
+      val (h, cid) = stoppedAfter("evento-${trusted.size}.db", event, Triple("evento_crea", ToolOutcome.COMPLETED.name, """{"titolo":"Dentista"}"""))
+      h.ai = h.ai.copy(actionsEnabled = true)
+      h.pampai = dev.pampa.pampai.core.assistant.settings.PampaiSettings(quickCommands = false, trustedActions = trusted)
+      val sheets = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String?>>()
+      val answering = scope.launch { h.confirmations.current.filterNotNull().collect { sheets += it.title to it.detail; h.confirmations.resolve(it.id, true) } }
+      h.asksFor(event, """{"titolo":"Oculista"}""")
+      assertNotNull(h.ask(cid, "Metti anche l'oculista").answer)
+      answering.cancel()
+      val (title, detail) = sheets.single()
+      assertEquals("Creare l'evento?", title)
+      assertTrue(detail, detail!!.startsWith("Domani alle 9\nPrima che la risposta si fermasse era già partito:") && detail.contains("(Dentista), già fatto"))
+      assertEquals(1, event.calls.size)
+      // Nella domanda dopo tutto torna come prima: il foglio di sempre, o nessuno per un'azione fidata.
+      sheets.clear()
+      val after = scope.launch { h.confirmations.current.filterNotNull().collect { sheets += it.title to it.detail; h.confirmations.resolve(it.id, true) } }
+      h.asksFor(event, """{"titolo":"Pediatra"}""")
+      assertNotNull(h.ask(cid, "E il pediatra").answer)
+      after.cancel()
+      assertEquals(if (trusted.isEmpty()) listOf("Creare l'evento?" to "Domani alle 9") else emptyList<Pair<String, String?>>(), sheets.toList())
+      assertEquals(2, event.calls.size)
+    }
+  }
+
+  /** A voce, da bloccato e da un'altra app il foglio non si puo' mostrare: non parte, Aria lo dice, e chiederlo ancora basta. */
+  @Test fun withoutASheetItDoesNotStart() = runBlocking {
+    val places = listOf<Pair<String, (AssistantRequest) -> AssistantRequest>>(
+      "voce" to { it.copy(mode = AskMode.VOICE) },
+      "bloccato" to { it.copy(surface = dev.pampa.pampai.core.assistant.tools.Surface.SESSION, locked = true) },
+      "altra app" to { it.copy(fromExternalApp = true) },
+    )
+    for ((place, configure) in places) {
+      val timer = FakeAction("timer_crea")
+      val (h, cid) = stoppedAfter("senza-foglio-${place.hashCode()}.db", timer, ten)
+      val sheets = AtomicInteger()
+      val watching = scope.launch { h.confirmations.current.filterNotNull().collect { sheets.incrementAndGet(); h.confirmations.resolve(it.id, true) } }
+      h.asksFor(timer, """{"durata":"10 minuti"}""")
+      assertNotNull(place, h.ask(cid, "Metti il timer", configure).answer)
+      assertEquals(place, 0, timer.calls.size)
+      assertTrue("$place: ${h.told()}", h.told().contains("non partita") && h.told().contains("chieda di nuovo"))
+      // «Rifallo» e una seconda richiesta sono ordini chiari anche li'.
+      h.asksFor(timer, """{"durata":"10 minuti"}""")
+      assertNotNull(place, h.ask(cid, "Metti il timer di 10 minuti", configure).answer)
+      assertEquals(place, 1, timer.calls.size)
+      assertEquals(place, 0, sheets.get())
+      watching.cancel()
+    }
+  }
+
+  /** Due chiamate diverse nello stesso turno: due domande, ognuna per la sua azione. Un no non torna con la stessa chiamata. */
+  @Test fun everyActionOfTheTurnIsAsked() = runBlocking {
+    val timer = FakeAction("timer_crea")
+    val (h, cid) = stoppedAfter("due-domande.db", timer, ten)
+    val sheets = java.util.concurrent.CopyOnWriteArrayList<String>()
+    val answering = scope.launch { h.confirmations.current.filterNotNull().collect { sheets += it.detail!!.substringAfter("Adesso partirebbe:"); h.confirmations.resolve(it.id, sheets.size == 2) } }
+    h.asksFor(timer, """{"durata":"10 minuti"}""", """{"durata":"10 minuti"}""", """{"durata":"3 minuti"}""")
+    assertNotNull(h.ask(cid, "Fammi un altro esempio").answer)
+    answering.cancel()
+    assertEquals(listOf("\n• un timer (10 minuti)", "\n• un timer (3 minuti)"), sheets.toList())
+    assertEquals(listOf("""{"durata":"3 minuti"}"""), timer.calls.toList())
+  }
+
+  /** Nella copia di una chat la ricevuta di un'app collegata vale ancora, anche dopo un «continua» finito bene. */
+  @Test fun copiedReceiptStillCounts() = runBlocking {
+    val playlist = FakeAction("fluidify_playlist_append", ToolOutcome.COMPLETED)
+    val (h, cid) = stoppedAfter("copia-ricevuta.db", playlist, Triple("fluidify_playlist_append", ToolOutcome.COMPLETED.name, "{}"))
+    val follow = h.conversations.turn(cid, "Continua", 4_000)
+    h.conversations.complete(follow.assistantId, "Ecco il resto", emptyList())
+    val copy = (h.conversations.copyBranch(cid, follow.assistantId, 10_000) as CopyResult.Copied).conversationId
+    h.asksFor(playlist, "{}")
+    assertNotNull(h.ask(copy, "Continua").answer)
+    assertEquals(0, playlist.calls.size)
+    assertTrue(h.told(), h.told().contains("gia' fatta"))
+    assertEquals(1, h.db.operations().writesOf(copy).size)
   }
 
   /** «Modifica e rinvia» di una domanda interrotta: la luce era gia' accesa, e la domanda nuova la nomina ancora. */

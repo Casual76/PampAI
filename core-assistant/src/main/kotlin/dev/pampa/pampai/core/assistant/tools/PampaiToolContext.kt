@@ -19,8 +19,11 @@ import dev.pampa.pampai.core.assistant.runtime.PampaiConfirmationGate
 import dev.pampa.pampai.core.assistant.screen.ScreenContextStore
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
 import dev.pampa.pampai.core.assistant.variant.PampaiVariant
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -50,6 +53,17 @@ class EarlierMessages(
   /** Le pagine web fonti delle risposte. */
   val addresses: List<String> = emptyList(),
 )
+
+/**
+ * Un'azione che ne ripete forse una partita prima che la risposta si fermasse: la persona deve saperlo prima che parta. Sta
+ * nel contesto della chiamata; il foglio che lo strumento mostra gia' da se' ci aggiunge [line], altrimenti
+ * [PampaiToolContext.confirmRepeat] ne mostra uno con [title] e [detail].
+ */
+class RepeatNotice(val title: String, val detail: String, val line: String) : AbstractCoroutineContextElement(Key) {
+  @Volatile internal var shown = false
+
+  companion object Key : CoroutineContext.Key<RepeatNotice>
+}
 
 /**
  * Cosa un tool puo' toccare mentre gira: il telefono, l'ora, la memoria, le conversazioni, le
@@ -366,7 +380,19 @@ class PampaiToolContext private constructor(
   /** Come [confirmSafety], ma vale solo il tocco sullo schermo: né le azioni fidate né un sì a voce lo sostituiscono. */
   suspend fun confirmTouch(tool: String, title: String, detail: String?): ToolOutput? = ask(tool, title, detail, touch = true)
 
+  /** Per chi chiede solo in certi casi: se c'e' un [RepeatNotice] non ancora mostrato, si chiede adesso. */
+  suspend fun confirmRepeat(): ToolOutput? {
+    val notice = currentCoroutineContext()[RepeatNotice]?.takeUnless { it.shown } ?: return null
+    notice.shown = true
+    return confirmSafety(PampaiConfirmationGate.REPEAT, notice.title, notice.detail)
+  }
+
   private suspend fun ask(tool: String, title: String, detail: String?, touch: Boolean): ToolOutput? {
+    // Con l'avviso di una ripetizione si chiede sempre, anche per un'azione fidata.
+    currentCoroutineContext()[RepeatNotice]?.takeUnless { it.shown }?.let { notice ->
+      notice.shown = true
+      return ask(PampaiConfirmationGate.REPEAT, title, listOfNotNull(detail, notice.line).joinToString("\n"), touch)
+    }
     // F12.pampai.4d (N-7/N2): con [confirmOverride] il sì si chiede li', mai al cancello della chat (e mai con le azioni
     // fidate). Su [Surface.ASSIST] senza override fallisce comunque chiuso (mai ricaduta su PampaiConfirmationGate).
     val override = confirmOverride

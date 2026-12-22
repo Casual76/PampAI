@@ -81,6 +81,7 @@ class ApriUrlTool : AiTool<PampaiToolContext> {
       is AddressCheck.Open -> check.address
       is AddressCheck.Stop -> return check.output
     }
+    ctx.confirmRepeat()?.let { return it }
     if (!Device.launch(ctx, Intent(Intent.ACTION_VIEW, Uri.parse(url)))) return ToolOutput.error("nessuna app apre questo link")
     return ToolText.output { line("fatto", "aperto $url") }
   }

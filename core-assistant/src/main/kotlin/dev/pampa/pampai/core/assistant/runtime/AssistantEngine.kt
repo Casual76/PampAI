@@ -17,7 +17,6 @@ import dev.pampa.pampai.core.assistant.receipts.OperationLedger
 import dev.pampa.pampai.core.assistant.receipts.ReceiptActions
 import dev.pampa.pampai.core.assistant.receipts.InterruptedBefore
 import dev.pampa.pampai.core.assistant.receipts.LedgerAttempt
-import dev.pampa.pampai.core.assistant.receipts.RepeatDoubt
 import dev.pampa.pampai.core.assistant.receipts.RepeatWish
 import dev.antigravity.fluidengine.ai.provider.ToolCall
 import dev.antigravity.fluidengine.ai.tools.ToolExecution
@@ -433,6 +432,7 @@ class AssistantEngine @Inject constructor(
     val started: Turn,
     val editedShared: Boolean,
     val toolAttempt: LedgerAttempt,
+    val guard: RepeatGuard,
   ) {
     val messageId: Long get() = started.assistantId
   }
@@ -586,7 +586,7 @@ class AssistantEngine @Inject constructor(
     run.turnBase = conversation.exchanges.size
     run.summaryBefore = conversation.summary
     // P-09: l'anello parte dal primo giro vero (dopo router, precaricamento, riassunto e ripieghi degli allegati).
-    val asked = withContext(turnPrivacy) {
+    val asked = withContext(turnPrivacy + begun.guard) {
       ask.orchestrator.askWithRequestPreview(ask.input, progress) { preview ->
         val prepared = ContextMeter.fromPreview(preview, history.first, history.ordered)
         run.estimate = prepared
@@ -684,7 +684,9 @@ class AssistantEngine @Inject constructor(
       .takeIf { it.isNotEmpty() }
       ?.let { InterruptedBefore(it, if (request.source == "share" && !request.shareConfirmed) RepeatWish.UNCLEAR else RepeatWishes.of(run.question)) }
     val toolAttempt = operationLedger.attempt(started.conversationId, started.questionId.toString(), started.assistantId, isWrite = { SourceBridgePolicy.actionFor(it, registry.find(it)?.isAction == true) }, interrupted = interrupted, reconcile = receiptActions::reconcile)
-    return BegunTurn(conversationId, sessionGeneration, started, editedShared, toolAttempt)
+    // A voce, da bloccato o da un'altra app il foglio di una ripetizione non si puo' mostrare.
+    val canAsk = request.mode != AskMode.VOICE && !run.locked && !request.fromExternalApp && request.surface != Surface.ASSIST
+    return BegunTurn(conversationId, sessionGeneration, started, editedShared, toolAttempt, RepeatGuard(toolAttempt, canAsk))
   }
 
   /**
@@ -1034,7 +1036,7 @@ class AssistantEngine @Inject constructor(
     // F12.pampai.6c (C7): con la pillola «Cerca sul web» il gruppo del web entra nel primo giro come quello di un plugin.
     val forcedGroups = tools.pluginGroups + forcedWebGroups(request.forceWebSearch, requestRegistry)
     val groups = initialGroups(pre, preGroups, forcedGroups.distinct(), skipRouter, requestRegistry)
-    val orchestrator = AiOrchestrator(requestRegistry, catalog.router, diagnostics, config = config(request.surface), usageSink = usageSink)
+    val orchestrator = AiOrchestrator(begun.guard.guarded(requestRegistry), catalog.router, diagnostics, config = config(request.surface), usageSink = usageSink)
     val stagedReads = java.util.Collections.synchronizedList(mutableListOf<Triple<ToolCall, ToolExecution?, ToolOutput>>())
     // C3/R4: i ricordi con una fonte (prove, app, ricerca) nel prompt devono restare vivi e con grant abilitati in
     // `aria_grants` a ogni invio, dopo lo stream e fino al commit della risposta.
@@ -1093,7 +1095,7 @@ class AssistantEngine @Inject constructor(
       // quando l'utente l'ha scelto lui per questa domanda ("rigenera con...").
       pinProvider = pinProvider,
       prepareToolExecution = { call ->
-        if (SourceBridgePolicy.actionFor(call.name, registry.find(call.name)?.isAction == true)) toolAttempt.prepare(call) { doubt -> confirmRepeat(doubt, tools.toolContext, registry) }
+        if (SourceBridgePolicy.actionFor(call.name, registry.find(call.name)?.isAction == true)) begun.guard.prepare(call, registry.find(call.name), tools.toolContext)
         else ToolExecution(java.util.UUID.randomUUID().toString())
       },
       onToolOutput = { call, execution, output ->
@@ -1108,17 +1110,6 @@ class AssistantEngine @Inject constructor(
       turnContext = turnContextText,
       followUps = followUps,
     ).also { observeAskInput?.invoke(it) }
-  }
-
-  /**
-   * Una ripetizione dubbia dopo una risposta interrotta: decide la persona, anche per un'azione fidata. Se e' solo un'azione
-   * simile e lo strumento chiede gia' lui, basta la sua domanda.
-   */
-  private suspend fun confirmRepeat(doubt: RepeatDoubt, ctx: PampaiToolContext, registry: ToolRegistry<PampaiToolContext>): Boolean {
-    val name = doubt.call.name
-    if (!doubt.same && registry.find(name)?.needsConfirmation == true && name !in pampaiSettings.current().trustedActions) return true
-    val (title, detail) = RepeatWishes.confirmation(doubt)
-    return ctx.confirmSafety(PampaiConfirmationGate.REPEAT, title, detail) == null
   }
 
   /** Il salvataggio della risposta in Room, tutto nella transazione della privacy del turno. */
