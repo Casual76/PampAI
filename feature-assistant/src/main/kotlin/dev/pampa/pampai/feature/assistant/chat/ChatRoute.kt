@@ -135,6 +135,8 @@ fun ChatRoute(
   onOpenKeys: () -> Unit = onOpenSettings,
   /** F12.pampai.6b1 (§ 5.2) · La sezione dei modelli nelle impostazioni («Scegli a mano» della scelta guidata). */
   onOpenModels: () -> Unit = onOpenSettings,
+  /** «Cerca l'aggiornamento» nell'avviso in alto: la pagina «Informazioni», dove l'aggiornamento c'e' davvero. */
+  onOpenUpdate: () -> Unit = onOpenSettings,
   /**
    * Verifica 1 (chat, rilievo 1) · Vero quando la chat va dietro alla pagina «Conversazioni» del telefono: come il cassetto
    * del tablet, il riprovo da solo si mette in pausa e riparte tornando con Indietro, invece di fermarsi.
@@ -440,6 +442,7 @@ fun ChatRoute(
       copying = copying,
       locked = locked,
       versionsLocked = versionsLocked,
+      onOpenModels = { currentOnOpenModels() },
       onOpenKeys = { currentOnOpenKeys() },
       alternativeFor = { failure, tried -> alternativeProvider(failure, readyProviders, tried, currentSettings, currentCatalogues) },
       onCancelAutoRetry = viewModel::cancelAutoRetry,
@@ -464,6 +467,7 @@ fun ChatRoute(
   // item della lista (letta nella misura, non in composizione). La qualita' del vetro sullo scorrimento la da' la schermata,
   // anche all'overlay.
   val density = LocalDensity.current
+  val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
   val composerHeight = remember { mutableIntStateOf(0) }
 
   // Solo la voce accende il fondale. Il testo scorre su una superficie neutra.
@@ -638,7 +642,9 @@ fun ChatRoute(
             val selected = state.selection.selected(state.conversation?.id)
             item(
               id = "modello", placement = FluidToolbarPlacement.PinnedTrailing,
-              priority = FluidToolbarPriority.High, width = if (selected == null) 108.dp else 156.dp,
+              priority = FluidToolbarPriority.High,
+              // Con un titolo in barra (temporanea, ramo) lo spazio in piu' serve a lui.
+              width = modelChipWidth(named = selected != null, fontScale = if (state.temporary || fork != null) 1f else density.fontScale, screenWidthDp = screenWidthDp),
             ) {
               ExactModelControl(selection, state.conversation?.id, state.catalogues,
                 inToolbar = true, onManageModels = { currentOnOpenModels() }, settings = state.settings)
@@ -693,7 +699,7 @@ fun ChatRoute(
       ) {
         remoteBanner(remote)?.let { banner ->
           item(key = "remoto") {
-            ChatBanner(banner.title, banner.message, banner.urgent, action = if (banner.update) "Cerca l'aggiornamento" else null, onAction = onOpenSettings)
+            ChatBanner(banner.title, banner.message, banner.urgent, action = if (banner.update) "Cerca l'aggiornamento" else null, onAction = onOpenUpdate)
           }
         }
         if (state.isBlank) {
@@ -836,6 +842,15 @@ fun ChatRoute(
     onDone = { choice -> styleGuide = false; viewModel.applyModelStyle(choice) },
     onManual = { styleGuide = false; currentOnOpenModels() },
   )
+}
+
+/**
+ * La larghezza del chip del modello nella barra: cresce col testo, cosi' il nome si legge anche al 200 %, e lascia sempre il
+ * posto al tasto indietro (48 dp) e ai margini.
+ */
+internal fun modelChipWidth(named: Boolean, fontScale: Float, screenWidthDp: Int): Dp {
+  val base = if (named) 156f else 108f
+  return (base * (1f + (fontScale - 1f).coerceAtLeast(0f) * 0.6f)).coerceAtMost((screenWidthDp - 96f).coerceAtLeast(base)).dp
 }
 
 /** Il tag della pagina della chat (la FluidScreen). */

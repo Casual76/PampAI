@@ -11,6 +11,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.onClick
@@ -66,10 +67,17 @@ private fun ModelControlRow(label: String, modifier: Modifier, backdrop: GlassBa
     // F12.pampai.6b1 (D2 del collaudo sull'emulatore): al 200 % il nome andava a capo a meta' parola («Qwe» / «n 3....»).
     // Due righe solo se si va a capo fra parole intere; se una parola non ci sta, una riga sola con l'ellissi.
     var oneLine by remember(label, LocalDensity.current.fontScale) { mutableStateOf(false) }
+    // Se del nome si leggono al piu' tre lettere («M…») resta solo il segno del modello: il nome intero lo dice TalkBack, e
+    // si vede aprendo il menu.
+    var hidden by remember(label, LocalDensity.current.fontScale, LocalConfiguration.current.screenWidthDp) { mutableStateOf(false) }
     val ink = if (compact) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
-    Text(label, style = MaterialTheme.typography.labelMedium, color = ink,
+    if (hidden && identity != null) Spacer(Modifier.weight(1f))
+    else Text(label, style = MaterialTheme.typography.labelMedium, color = ink,
       maxLines = if (oneLine || compact) 1 else 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-      onTextLayout = { layout -> if (!oneLine && breaksInsideWord(label, layout)) oneLine = true })
+      onTextLayout = { layout ->
+        if (!oneLine && breaksInsideWord(label, layout)) oneLine = true
+        else if (layout.isLineEllipsized(0) && layout.getLineEnd(0, visibleEnd = true) <= 3) hidden = true
+      })
     FluidIcon(FluidIcons.KeyboardArrowDown, contentDescription = null, tint = ink, size = if (compact) 16.dp else 20.dp)
   }
 }

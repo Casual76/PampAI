@@ -24,7 +24,8 @@ internal val AriaAssistantStrings = FluidAssistantStrings(
 internal val AriaChatStrings = FluidChatStrings(
   queued = "In coda: parte quando Aria ha finito",
   composerPlaceholder = "Chiedi ad Aria",
-  composerBusyPlaceholder = "Intanto scrivi la prossima...",
+  // Corta: su due righe la barra cresceva a ogni Invio (telefoni fino a 400 dp).
+  composerBusyPlaceholder = "Scrivi la prossima…",
   composerEditing = "Modifica e rinvia...",
   assistantLabel = "Aria",
 )

@@ -101,6 +101,8 @@ internal class AnswerActions(
   val versionsLocked: Boolean = locked,
   /** F12.pampai.6b1 (C3) · «Apri le chiavi» sotto un limite del giorno o una chiave rifiutata. */
   val onOpenKeys: () -> Unit = {},
+  /** «Scegli il modello» sotto una risposta fallita perche' il modello non c'e' piu'. */
+  val onOpenModels: () -> Unit = {},
   /** Il servizio da proporre con «Usa ‹servizio›» per un fallimento e i servizi gia' provati ([alternativeProvider]). */
   val alternativeFor: (AriaFailure?, List<ProviderId>) -> ProviderId? = { _, _ -> null },
   /** «Annulla» sotto il conto del riprovo da solo. */

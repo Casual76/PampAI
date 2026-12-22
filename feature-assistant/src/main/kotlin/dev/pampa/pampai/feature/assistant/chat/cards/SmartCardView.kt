@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DirectionsBus
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -300,6 +302,7 @@ internal fun SmartCardView(
         card = selected.card,
         modifier = Modifier.fillMaxWidth().testTag(smartCardViewTag(selected.card)),
         compact = compact,
+        readAtMillis = busReadAt(selected.receipt),
       )
     }
 
@@ -326,6 +329,8 @@ internal fun SmartCardBody(
   card: SmartCard,
   modifier: Modifier = Modifier,
   compact: Boolean = false,
+  /** Quando sono stati letti i dati: conta per i passaggi dell'autobus, che dopo pochi minuti non valgono piu'. */
+  readAtMillis: Long? = null,
 ) {
   when (card) {
     is SmartCard.WeatherNow -> WeatherNowCardBody(card, compact, modifier)
@@ -341,7 +346,7 @@ internal fun SmartCardBody(
     is SmartCard.SchoolAgenda -> SchoolAgendaCardBody(card, compact, modifier)
     is SmartCard.SchoolTimetable -> SchoolTimetableCardBody(card, compact, modifier)
     is SmartCard.SchoolNotice -> SchoolNoticeCardBody(card, compact, modifier)
-    is SmartCard.BusDepartures -> BusDeparturesCardBody(card, compact, modifier)
+    is SmartCard.BusDepartures -> BusDeparturesCardBody(card, compact, modifier, readAtMillis)
     is SmartCard.CalendarEvent -> CalendarEventCardBody(card, compact, modifier)
     is SmartCard.CalendarDay -> CalendarDayCardBody(card, compact, modifier)
     is SmartCard.ClockAlarm -> ClockAlarmCardBody(card, compact, modifier)
@@ -412,7 +417,8 @@ internal fun cardGlyph(card: SmartCard): ImageVector = when (card) {
   is SmartCard.SchoolGrade, is SmartCard.SchoolAverage, is SmartCard.SchoolTimetable -> FluidIcons.School
   is SmartCard.SchoolAgenda -> FluidIcons.Checklist
   is SmartCard.SchoolNotice -> FluidIcons.Campaign
-  is SmartCard.BusDepartures -> FluidIcons.Schedule
+  // L'orologio e' gia' del timer: l'autobus ha il suo segno.
+  is SmartCard.BusDepartures -> Icons.Rounded.DirectionsBus
   is SmartCard.CalendarEvent, is SmartCard.CalendarDay -> FluidIcons.CalendarMonth
   is SmartCard.ClockAlarm -> FluidIcons.NotificationsActive
   is SmartCard.ClockTimer -> FluidIcons.Schedule

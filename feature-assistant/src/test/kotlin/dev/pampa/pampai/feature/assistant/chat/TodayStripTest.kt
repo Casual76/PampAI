@@ -190,7 +190,7 @@ class TodayStripTest {
 
   private val fullSnapshot = TodaySnapshot(
     tiles = listOf(weatherTile, busTile, calendarTile, schoolTile),
-    loadedAtMillis = 1_700_000_000_000L,
+    loadedAtMillis = System.currentTimeMillis(),
   )
 
   private val readOnlyHost = object : RemoteToolHost<PampaiToolContext> {
@@ -955,7 +955,7 @@ class TodayStripTest {
             if (showBusPreview.value) {
               item {
                 TodayStrip(
-                  snapshot = TodaySnapshot(listOf(busTile, allDayCalendarTile), loadedAtMillis = 1L),
+                  snapshot = TodaySnapshot(listOf(busTile, allDayCalendarTile), loadedAtMillis = System.currentTimeMillis()),
                   onTileClick = {},
                 )
               }

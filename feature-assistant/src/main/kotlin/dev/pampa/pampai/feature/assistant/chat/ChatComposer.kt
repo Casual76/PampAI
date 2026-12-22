@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
@@ -68,6 +69,7 @@ import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -684,9 +686,18 @@ internal fun Composer(
 
   // C7 · Il suggerimento della prima volta: una pillola discreta che presenta «Cosa vuoi fare» nel «+». Si segna come visto
   // appena compare, e resta finche' non si apre il «+», non lo si toglie o non parte una domanda.
+  // Aspetta il suo turno: non si impila sopra «Aggiungi una chiave» o «Aria e' spenta», e in orizzontale sul telefono non c'e'
+  // posto (toccava i suggerimenti). Finche' non si vede non si segna come visto.
+  val hintFits = state.hasKeys && !state.blockedByConsent && LocalConfiguration.current.screenHeightDp >= HINT_MIN_HEIGHT_DP
+  var hintArmed by rememberSaveable { mutableStateOf(false) }
   var hintVisible by rememberSaveable { mutableStateOf(false) }
-  LaunchedEffect(model.actionsHintSeen) {
-    if (!model.actionsHintSeen) {
+  LaunchedEffect(model.actionsHintSeen, hintFits) {
+    if (!hintFits) {
+      if (hintVisible) { hintVisible = false; hintArmed = true }
+    } else if (hintArmed) {
+      hintArmed = false
+      hintVisible = true
+    } else if (!model.actionsHintSeen) {
       hintVisible = true
       actions.onActionsHintShown()
     }
@@ -776,7 +787,7 @@ internal fun Composer(
     onStopListening = { if (transcribing) actions.onStop() else actions.onStopVoice() },
     onMute = actions.onStopSpeaking,
     pills = if (!hasPills) null else ({
-      settingsPill?.let { FluidComposerPill(Icons.Rounded.Key, it, accent = true, removable = false, trailingLink = Icons.Rounded.ChevronRight, onClick = actions.onOpenSettings) }
+      settingsPill?.let { FluidComposerPill(if (state.hasKeys) Icons.Rounded.PowerSettingsNew else Icons.Rounded.Key, it, accent = true, removable = false, trailingLink = Icons.Rounded.ChevronRight, onClick = actions.onOpenSettings) }
       if (editing != null) FluidComposerPill(Icons.Rounded.Edit, "Modifico il messaggio", accent = true, onClick = { composer.cancelEditing(state.messages) })
       // C7 · «Cerca sul web»: accentata, la X la toglie; parte con la domanda (anche in coda) e poi si spegne.
       if (model.webSearch) FluidComposerPill(Icons.Rounded.TravelExplore, ComposerActionKind.WebSearch.pillLabel, accent = true,
@@ -876,6 +887,8 @@ internal fun Composer(
 
 /** C7 · La frase del suggerimento della prima volta, e il suo tag. */
 internal const val ACTIONS_HINT = "Novità: nel + trovi «Cosa vuoi fare»"
+/** Sotto questa altezza (un telefono in orizzontale) il suggerimento della prima volta aspetta. */
+internal const val HINT_MIN_HEIGHT_DP = 480
 internal const val ACTIONS_HINT_TAG = "aria-actions-hint"
 
 /** Una foto che sta arrivando nel vassoio (P-07): un tentativo, col suo stato. */

@@ -386,8 +386,8 @@ class ChatBubblesTest {
       }
     }
     rule.mainClock.advanceTimeBy(100)
-    assertEquals("Groq ha raggiunto il limite: riprovo fra 1 min 15 s", AssistantTexts.statusLine(live))
-    rule.onNode(androidx.compose.ui.test.hasContentDescription("Groq ha raggiunto il limite: riprovo fra 1 minuto e 15 secondi"), useUnmergedTree = true).assertExists()
+    assertEquals("Groq al limite: 1 min 15 s", AssistantTexts.statusLine(live))
+    rule.onNode(androidx.compose.ui.test.hasContentDescription("Groq è al limite: riprovo fra 1 minuto e 15 secondi"), useUnmergedTree = true).assertExists()
   }
 
   /**
@@ -405,10 +405,10 @@ class ChatBubblesTest {
       }
     }
     rule.mainClock.advanceTimeBy(100)
-    assertEquals("Groq ha raggiunto il limite: riprovo fra 16 s", step.line)
+    assertEquals("Groq al limite: 16 s", step.line)
     val spoken = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ContentDescription)).fetchSemanticsNodes()
       .flatMap { it.config[SemanticsProperties.ContentDescription] }
-    assertTrue("$spoken", "Groq ha raggiunto il limite: riprovo fra 16 secondi" in spoken)
+    assertTrue("$spoken", "Groq è al limite: riprovo fra 16 secondi" in spoken)
     assertFalse("$spoken", step.line in spoken)
   }
 
