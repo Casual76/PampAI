@@ -7,8 +7,6 @@ import android.util.DisplayMetrics
 import android.view.WindowManager
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -17,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -36,6 +35,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import dev.antigravity.fluidengine.aiui.chat.FluidGlassRoundButton
@@ -48,7 +50,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -567,12 +569,26 @@ private fun SessionHeader(
  */
 @Composable
 private fun SessionAttachments(attachments: List<PendingAttachment>, onRemove: (Int) -> Unit) {
-  Row(
+  // Un allegato si riconosce da se stesso: due con lo stesso nome restano due, anche togliendone uno.
+  val keys = remember(attachments) {
+    val seen = HashMap<Int, Int>()
+    attachments.map { val id = System.identityHashCode(it); "$id-${seen.merge(id, 1, Int::plus)}" }
+  }
+  // L'ultimo aggiunto si porta in vista: fuori schermo, in una fila pigra, non c'e' ancora e non puo' farlo da se'.
+  val row = rememberLazyListState()
+  var shown by remember { mutableIntStateOf(0) }
+  LaunchedEffect(attachments.size) {
+    if (attachments.size > shown) row.scrollToItem(attachments.lastIndex)
+    shown = attachments.size
+  }
+  LazyRow(
+    state = row,
     horizontalArrangement = Arrangement.spacedBy(6.dp),
-    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, top = 16.dp),
+    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 16.dp),
+    modifier = Modifier.fillMaxWidth(),
   ) {
-    attachments.forEachIndexed { index, attachment ->
-      key(attachment) { AttachmentTile(attachment, onRemove = { onRemove(index) }, onOpen = null) }
+    itemsIndexed(attachments, key = { index, _ -> keys[index] }) { index, attachment ->
+      AttachmentTile(attachment, onRemove = { onRemove(index) }, onOpen = null)
     }
   }
 }
