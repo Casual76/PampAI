@@ -23,7 +23,10 @@ import dev.antigravity.fluidengine.ui.fluid.FluidSearchLabels
 import dev.antigravity.fluidengine.ui.fluid.toolbar.FluidToolbarTitleMode
 import dev.pampa.pampai.feature.assistant.chat.ariaBottomClearance
 
-private val SearchLabels = FluidSearchLabels(search = "Cerca nelle conversazioni", close = "Chiudi ricerca")
+/** Le stesse parole per il campo della ricerca, sul telefono e nel cassetto del tablet. */
+internal const val HistorySearchPrompt = "Cerca nelle conversazioni"
+
+private val SearchLabels = FluidSearchLabels(search = HistorySearchPrompt, close = "Chiudi ricerca")
 
 /** Un'intera destinazione del NavHost. La lista registra il fondale sotto ai due comandi in basso. */
 @Composable
@@ -50,7 +53,7 @@ internal fun PhoneHistoryPage(
     extraBottomPadding = 68.dp,
     onBack = onBack,
     toolbar = {
-      title(FluidToolbarTitleMode.None)
+      title(FluidToolbarTitleMode.Inline)
       action("aria-menu", Icons.Rounded.Menu, "Menu di Aria", menu = menu)
     },
     overlay = { backdrop ->
@@ -67,7 +70,7 @@ internal fun PhoneHistoryPage(
             onQueryChange = onQuery,
             modifier = if (expanded) Modifier.testTag(DrawerTags.Search) else Modifier,
             backdrop = backdrop,
-            placeholder = "Cerca nelle chat",
+            placeholder = HistorySearchPrompt,
             labels = SearchLabels,
             expanded = expanded,
             onExpandedChange = { open ->

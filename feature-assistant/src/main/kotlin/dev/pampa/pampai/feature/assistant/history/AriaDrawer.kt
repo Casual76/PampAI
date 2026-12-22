@@ -43,6 +43,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,6 +57,9 @@ import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
 import dev.antigravity.fluidengine.ui.fluid.FluidAlert
 import dev.antigravity.fluidengine.ui.fluid.FluidAlertAction
 import dev.antigravity.fluidengine.ui.fluid.FluidBadge
+import dev.antigravity.fluidengine.ui.fluid.FluidButton
+import dev.antigravity.fluidengine.ui.fluid.FluidButtonSize
+import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
 import dev.antigravity.fluidengine.ui.fluid.FluidContextAction
 import dev.antigravity.fluidengine.ui.fluid.FluidDrawer
 import dev.antigravity.fluidengine.ui.fluid.FluidDrawerState
@@ -172,13 +176,14 @@ internal fun AriaHistoryContent(
       pin = { viewModel.pin(it.id, !it.pinned) },
       openHit = { hit -> drawer?.close(); viewModel.openHit(hit, onOpen) },
       deleteAll = { deletingAll = true },
+      retrySearch = viewModel::retrySearch,
     )
   } else {
     null
   }
 
   val phone = drawer == null
-  val cards = phone && LocalConfiguration.current.screenWidthDp >= 350 && LocalDensity.current.fontScale <= 1.25f
+  val cards = phone && historyInTwoColumns(LocalConfiguration.current.screenWidthDp, LocalDensity.current.fontScale)
   val content: LazyListScope.() -> Unit = {
     if (rowActions != null && !locked) {
       drawerHistory(items, active, query, results, rowActions, cards = cards, showDeleteAll = !phone, pending = rows.pending)
@@ -248,7 +253,7 @@ internal fun AriaHistoryContent(
     FluidAlert(
       onDismissRequest = { deletingAll = false },
       title = "Eliminare tutto?",
-      message = "Tutte le ${items.size} conversazioni, con messaggi e allegati. Non si può annullare.",
+      message = deleteAllMessage(items.size),
       actions = listOf(
         FluidAlertAction("Annulla", { deletingAll = false }),
         FluidAlertAction("Elimina tutto", {
@@ -260,6 +265,23 @@ internal fun AriaHistoryContent(
   }
 }
 
+/**
+ * Le due colonne di schede solo dove una parola lunga ci sta intera: col testo ingrandito o su un telefono stretto, una riga
+ * per conversazione. A 360 dp ogni scheda ha 129 dp per il titolo, che bastano fino al testo di serie.
+ */
+internal fun historyInTwoColumns(widthDp: Int, fontScale: Float): Boolean =
+  widthDp >= 350 && (widthDp - HistoryTileChromeDp) / 2f >= HistoryTileTextDp * fontScale.coerceAtLeast(1f)
+
+/** I bordi della pagina e della riga, lo spazio fra le schede e i loro margini. */
+private const val HistoryTileChromeDp = 102
+
+/** La larghezza che serve a una parola di quattordici lettere col testo di serie. */
+private const val HistoryTileTextDp = 124f
+
+/** La domanda di «Elimina tutte le conversazioni»: con una sola non dice «Tutte le 1 conversazioni». */
+internal fun deleteAllMessage(count: Int): String =
+  (if (count == 1) "L'unica conversazione che hai" else "Tutte le $count conversazioni") + ", con messaggi e allegati. Non si può annullare."
+
 /** Cosa si puo' fare con una riga: aprirla, le voci del suo menu, un passaggio trovato, «elimina tutte». */
 internal class DrawerRowActions(
   val open: (Long) -> Unit,
@@ -270,12 +292,16 @@ internal class DrawerRowActions(
   val deleteAll: () -> Unit = {},
   val unread: Set<Long> = emptySet(),
   val deleteUnsent: (NewChat) -> Unit = {},
+  /** «Riprova» sotto una ricerca non riuscita. */
+  val retrySearch: () -> Unit = {},
 )
 
 /** I segni del cassetto per le prove. */
 internal object DrawerTags {
   const val Search = "aria-drawer-search"
   const val NewChat = "aria-drawer-new-chat"
+  const val HitsFor = "aria-drawer-hits-for"
+  const val SearchFailed = "aria-drawer-search-failed"
   fun conversation(id: Long) = "aria-drawer-conversation-$id"
   fun hit(messageId: Long) = "aria-drawer-hit-$messageId"
   fun hitTitle(conversationId: Long) = "aria-drawer-hit-title-$conversationId"
@@ -351,7 +377,7 @@ internal fun DrawerWorkspace(
       FluidTextField(
         value = query,
         onValueChange = onQuery,
-        placeholder = "Cerca nelle conversazioni",
+        placeholder = HistorySearchPrompt,
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag(DrawerTags.Search),
       )
     },
@@ -415,10 +441,17 @@ internal fun LazyListScope.drawerHistory(
     item(key = "new-${draft.key}") { NewChatRow(draft, active, actions.open, actions.deleteUnsent) }
   }
   if (asked.length >= DrawerSearchMinChars) {
+    // Fra una lettera e l'altra restano i risultati di prima, e la riga in cima dice sempre di quale parola sono: cambia
+    // insieme a loro, mai prima. Una riga di sotto apre la conversazione che c'e' scritta.
     val current = results.query == asked
-    val hits = if (current) results.hits else emptyList()
-    if (current && hits.isEmpty() && drafts.isEmpty()) {
-      item(key = "hits-none") { DrawerNote("Niente per \"$asked\"") }
+    val hits = results.hits
+    when {
+      current && results.failed -> item(key = "hits-failed") { SearchFailedNote(actions.retrySearch) }
+      hits.isNotEmpty() -> item(key = "hits-for") {
+        DrawerNote("Risultati per «${results.query}»", Modifier.testTag(DrawerTags.HitsFor))
+      }
+      !current -> item(key = "hits-none") { DrawerNote("Cerco «$asked»…") }
+      drafts.isEmpty() -> item(key = "hits-none") { DrawerNote("Niente per «$asked»") }
     }
     // Un gruppo per conversazione, nell'ordine del primo passaggio trovato.
     hits.groupBy { it.conversationId }.forEach { (conversationId, found) ->
@@ -438,7 +471,7 @@ internal fun LazyListScope.drawerHistory(
           },
           // Giro 3: 48 dp come le altre righe toccabili del cassetto.
           minHeight = FluidSidebarDefaults.ComfortableRowHeight,
-          modifier = Modifier.testTag(DrawerTags.hitTitle(conversationId)),
+          modifier = Modifier.testTag(DrawerTags.hitTitle(conversationId)).opensChat(),
         )
       }
       // La chiave e' il messaggio: conversazione e ora potevano ripetersi.
@@ -536,7 +569,7 @@ internal fun drawerHitSnippet(hit: SearchHit): FluidSearchSnippet {
  * - due righe al testo di serie, **tre** col testo grande (dal 130%, la soglia dell'engine `fluidSidebarWrapLines`);
  * - l'inchiostro `onSurface` **pieno**, lo stesso del testo principale di `FluidSidebarRow`: con l'alfa 0,85 sul vetro
  *   faceva circa 3,8:1, sotto i 4,5:1 che l'engine promette (e il grigio del tema scendeva a ~2,2:1);
- * - il ruolo e lo stato delle righe dell'engine: `Role.Tab`, non scelta.
+ * - TalkBack la annuncia come un tasto (`Role.Button`): apre una conversazione, non e' una scheda di un gruppo.
  */
 /**
  * Riga di un passaggio cercato nel cassetto. Valutata anche l'adozione di `FluidSidebarRow(AnnotatedString)` (R38 · P-57,
@@ -551,8 +584,7 @@ private fun DrawerHitRow(hit: SearchHit, onClick: () -> Unit, modifier: Modifier
     modifier = modifier
       .fillMaxWidth()
       .fluidClip(shape)
-      .fluidPressable(onClick = onClick, pressedScale = 0.98f, role = Role.Tab)
-      .semantics { selected = false }
+      .fluidPressable(onClick = onClick, pressedScale = 0.98f, role = Role.Button)
       .heightIn(min = FluidSidebarDefaults.ComfortableRowHeight)
       .padding(start = 12.dp + FluidSidebarDefaults.IndentPerLevel, end = 12.dp, top = 8.dp, bottom = 8.dp),
     contentAlignment = Alignment.CenterStart,
@@ -579,15 +611,33 @@ internal fun drawerHitLines(fontScale: Float): Int = if (fontScale >= LargeTextS
  */
 internal const val LargeTextScale = 1.3f
 
+/** La ricerca non e' riuscita: lo dice, e si riprova da qui. */
 @Composable
-private fun DrawerNote(text: String) {
+private fun SearchFailedNote(onRetry: () -> Unit) {
+  Column(Modifier.fillMaxWidth().testTag(DrawerTags.SearchFailed)) {
+    DrawerNote("Non sono riuscita a cercare. Le tue conversazioni ci sono ancora.")
+    FluidButton(
+      text = "Riprova",
+      onClick = onRetry,
+      style = FluidButtonStyle.Tinted,
+      size = FluidButtonSize.Small,
+      modifier = Modifier.padding(start = 12.dp, bottom = 8.dp),
+    )
+  }
+}
+
+@Composable
+private fun DrawerNote(text: String, modifier: Modifier = Modifier) {
   Text(
     text = text,
     style = MaterialTheme.typography.bodyMedium,
     color = MaterialTheme.colorScheme.onSurfaceVariant,
-    modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+    modifier = modifier.padding(horizontal = 12.dp, vertical = 14.dp),
   )
 }
+
+/** `FluidSidebarRow` si annuncia come una scheda di un gruppo: una riga che apre una chat e' un tasto. */
+private fun Modifier.opensChat(): Modifier = semantics { role = Role.Button }
 
 @Composable
 private fun ConversationRow(conversation: Conversation, active: Long?, actions: DrawerRowActions) {
@@ -599,6 +649,7 @@ private fun ConversationRow(conversation: Conversation, active: Long?, actions: 
     minHeight = FluidSidebarDefaults.ComfortableRowHeight,
     modifier = Modifier
       .testTag(DrawerTags.conversation(conversation.id))
+      .opensChat()
       .semantics { customActions = conversationAccessibility(conversation, actions) },
     trailing = {
       // .6b2-bis (§ 6.8) · Il segno del ramo prima di «…».
@@ -615,7 +666,7 @@ private fun ConversationRow(conversation: Conversation, active: Long?, actions: 
 private fun RowMenuButton(actions: () -> List<FluidContextAction>) {
   val menu = rememberFluidContextMenu(actions = actions)
   Box(
-    Modifier.size(40.dp).fluidContextMenuAnchor(menu)
+    Modifier.size(48.dp).fluidContextMenuAnchor(menu)
       .fluidPressable(onClick = { menu.open() }, role = Role.Button, haptic = null, grip = FluidPressGrip.YieldsToScroll),
     contentAlignment = Alignment.Center,
   ) {
@@ -694,6 +745,7 @@ private fun NewChatRow(chat: NewChat, active: Long?, open: (Long) -> Unit, delet
     onClick = { open(chat.key) },
     minHeight = FluidSidebarDefaults.ComfortableRowHeight,
     modifier = Modifier.testTag(DrawerTags.conversation(chat.key))
+      .opensChat()
       .semantics { remove?.let { customActions = listOf(CustomAccessibilityAction("Elimina") { it(); true }) } },
     trailing = menu?.let { { RowMenuButton(it) } },
     contextActions = menu,
@@ -715,9 +767,10 @@ internal fun RecentChats(rows: ChatRows, unread: Set<Long>, open: (Long) -> Unit
         detail = date.format(Date(chat.updatedAtMillis)),
         trailing = if (chat.id in unread) ({ UnreadDot() }) else null,
         minHeight = FluidSidebarDefaults.ComfortableRowHeight,
+        modifier = Modifier.opensChat(),
       )
     }
-    FluidSidebarRow(label = "Tutte le chat", selected = false, onClick = all,
+    FluidSidebarRow(label = "Tutte le chat", selected = false, onClick = all, modifier = Modifier.opensChat(),
       minHeight = FluidSidebarDefaults.ComfortableRowHeight)
   }
 }

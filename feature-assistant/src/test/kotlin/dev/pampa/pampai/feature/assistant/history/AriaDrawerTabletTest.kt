@@ -235,8 +235,8 @@ class AriaDrawerTabletTest {
   }
 
   /**
-   * Giro 3: il titolo della conversazione trovata e' alto 48 dp come le altre righe; il passaggio ha il ruolo delle
-   * righe dell'engine (Tab, non scelta), due righe e l'inchiostro `onSurface` pieno, non il grigio del tema.
+   * Giro 3: il titolo della conversazione trovata e' alto 48 dp come le altre righe; il passaggio e' un tasto (apre una
+   * conversazione, non e' una scheda di un gruppo), con due righe e l'inchiostro `onSurface` pieno, non il grigio del tema.
    */
   @Test
   fun searchHitRowsMatchEngineRows() {
@@ -245,8 +245,8 @@ class AriaDrawerTabletTest {
     val title = rule.onNodeWithTag(DrawerTags.hitTitle(2)).fetchSemanticsNode().boundsInRoot
     assertTrue("titolo alto ${title.height / density} dp", title.height / density >= 48f - 0.5f)
     val row = rule.onNodeWithTag(DrawerTags.hit(21)).fetchSemanticsNode()
-    assertEquals(Role.Tab, row.config[SemanticsProperties.Role])
-    assertEquals(false, row.config[SemanticsProperties.Selected])
+    assertEquals(Role.Button, row.config[SemanticsProperties.Role])
+    assertEquals(Role.Button, rule.onNodeWithTag(DrawerTags.hitTitle(2)).fetchSemanticsNode().config[SemanticsProperties.Role])
     val layout = hitLayout()
     assertEquals(2, layout.layoutInput.maxLines)
     // Giro 5: il colore vero del testo e' `onSurface` pieno, come il testo principale di `FluidSidebarRow` (con 0,85 era ~3,8:1).
@@ -297,9 +297,10 @@ class AriaDrawerTabletTest {
     // I titoli delle sezioni (FluidSidebarSection) si scrivono in maiuscolo.
     rule.onNodeWithText("Fissate", ignoreCase = true).assertIsDisplayed()
     rule.onNodeWithTag(DrawerTags.conversation(2)).assertIsDisplayed()
-    // Le righe sono quelle della barra laterale dell'engine (ruolo Tab), quella attiva e' scelta.
+    // Le righe sono quelle della barra laterale dell'engine; quelle delle chat sono tasti, quella attiva e' scelta.
     val tabs = rule.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)).fetchSemanticsNodes()
-    assertTrue("righe FluidSidebarRow: ${tabs.size}", tabs.size >= 6)
+    assertTrue("righe FluidSidebarRow: ${tabs.size}", tabs.size >= 4)
+    assertEquals(Role.Button, rule.onNodeWithTag(DrawerTags.conversation(2)).fetchSemanticsNode().config[SemanticsProperties.Role])
     val selected = rule.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.Selected, true)).fetchSemanticsNodes()
     assertEquals(1, selected.size)
     // Un cassetto, non un pannello largo: al piu' 360 dp, sul bordo d'inizio della finestra larga.

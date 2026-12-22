@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -24,10 +25,16 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** Il risultato di una ricerca nel cassetto: per quale domanda (gia' ripulita) e cosa ha trovato. */
-data class HistorySearch(val query: String = "", val hits: List<SearchHit> = emptyList())
+data class HistorySearch(
+  val query: String = "",
+  val hits: List<SearchHit> = emptyList(),
+  /** La ricerca di [query] non e' riuscita: non si sa se c'e' qualcosa, quindi mai «Niente per…». */
+  val failed: Boolean = false,
+)
 
 internal data class ReplyTitle(val id: Long, val title: String)
 
@@ -95,6 +102,9 @@ class HistoryViewModel @Inject constructor(
 
   private val resultsFlow = MutableStateFlow(HistorySearch())
 
+  /** Cresce a ogni «Riprova»: la stessa parola si cerca di nuovo. */
+  private val searchRetries = MutableStateFlow(0)
+
   /** L'ultima ricerca fatta: [HistorySearch.query] dice a quale domanda rispondono i risultati. */
   val results: StateFlow<HistorySearch> = resultsFlow
 
@@ -104,18 +114,18 @@ class HistoryViewModel @Inject constructor(
 
   init {
     viewModelScope.launch {
-      queryFlow.map { it.trim() }.debounce(SearchDebounceMillis).distinctUntilChanged().collectLatest { q ->
+      val words = queryFlow.map { it.trim() }.debounce(SearchDebounceMillis).distinctUntilChanged()
+      combine(words, searchRetries) { q, _ -> q }.collectLatest { q ->
         resultsFlow.value = if (q.length < DrawerSearchMinChars) {
           HistorySearch(q)
         } else {
-          val found = try {
-            conversations.search(q, limit = SearchLimit)
+          try {
+            HistorySearch(q, conversations.search(q, limit = SearchLimit))
           } catch (e: CancellationException) {
             throw e
           } catch (ignored: Exception) {
-            emptyList()
+            HistorySearch(q, failed = true)
           }
-          HistorySearch(q, found)
         }
       }
     }
@@ -123,6 +133,12 @@ class HistoryViewModel @Inject constructor(
 
   fun setQuery(query: String) {
     queryFlow.value = query
+  }
+
+  /** «Riprova» sotto una ricerca non riuscita. Intanto la pagina dice che sta cercando. */
+  fun retrySearch() {
+    resultsFlow.value = HistorySearch()
+    searchRetries.update { it + 1 }
   }
 
   fun pin(id: Long, pinned: Boolean) = viewModelScope.launch { conversations.setPinned(id, pinned) }
