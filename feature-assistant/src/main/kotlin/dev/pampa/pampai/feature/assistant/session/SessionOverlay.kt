@@ -7,7 +7,10 @@ import android.util.DisplayMetrics
 import android.view.WindowManager
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +47,7 @@ import dev.antigravity.fluidengine.aiui.chat.FluidGlassRoundButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -58,6 +62,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -568,6 +573,7 @@ private fun SessionHeader(
  * Gli allegati in attesa, sopra la barra: gli stessi riquadri della chat ([AttachmentTile]). Si tolgono solo dalla X, che ha il
  * suo bersaglio di 48 dp e il suo nome per TalkBack; sporge sopra il riquadro, da qui il margine in alto.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SessionAttachments(attachments: List<PendingAttachment>, onRemove: (Int) -> Unit) {
   // Un allegato si riconosce da se stesso: due con lo stesso nome restano due, anche togliendone uno.
@@ -575,21 +581,38 @@ private fun SessionAttachments(attachments: List<PendingAttachment>, onRemove: (
     val seen = HashMap<Int, Int>()
     attachments.map { val id = System.identityHashCode(it); "$id-${seen.merge(id, 1, Int::plus)}" }
   }
-  // L'ultimo aggiunto si porta in vista: fuori schermo, in una fila pigra, non c'e' ancora e non puo' farlo da se'.
+  // L'ultimo aggiunto lo porta in vista la fila: fuori schermo, in una fila pigra, non c'e' ancora e non puo' farlo da se'.
   val row = rememberLazyListState()
+  val reducedMotion = LocalFluidMotionPolicy.current.reducedMotion
   var shown by remember { mutableIntStateOf(0) }
   LaunchedEffect(attachments.size) {
-    if (attachments.size > shown) row.scrollToItem(attachments.lastIndex)
+    val before = shown
     shown = attachments.size
+    when {
+      attachments.size <= before -> Unit
+      before == 0 || reducedMotion -> row.scrollToItem(attachments.lastIndex)
+      else -> row.animateScrollToItem(attachments.lastIndex)
+    }
   }
-  LazyRow(
-    state = row,
-    horizontalArrangement = Arrangement.spacedBy(6.dp),
-    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 16.dp),
-    modifier = Modifier.fillMaxWidth(),
-  ) {
-    itemsIndexed(attachments, key = { index, _ -> keys[index] }) { index, attachment ->
-      AttachmentTile(attachment, onRemove = { onRemove(index) }, onOpen = null)
+  // Un riquadro si porta in vista appena disegnato, e qui si ridisegna ogni volta che rientra: sposterebbe la fila sotto il dito.
+  // Lo si ascolta solo quando la tastiera lo sceglie.
+  var focused by remember { mutableStateOf(false) }
+  val onlyFocus = remember {
+    object : BringIntoViewSpec {
+      override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float =
+        if (focused) super.calculateScrollDistance(offset, size, containerSize) else 0f
+    }
+  }
+  CompositionLocalProvider(LocalBringIntoViewSpec provides onlyFocus) {
+    LazyRow(
+      state = row,
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+      contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 16.dp),
+      modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.hasFocus },
+    ) {
+      itemsIndexed(attachments, key = { index, _ -> keys[index] }) { index, attachment ->
+        AttachmentTile(attachment, onRemove = { onRemove(index) }, onOpen = null)
+      }
     }
   }
 }

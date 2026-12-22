@@ -5,12 +5,17 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -22,6 +27,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
 import dev.antigravity.fluidengine.ai.provider.ProviderId
@@ -143,7 +149,14 @@ class SessionNarrowPopupTest {
     mount(AssistantState.Idle, attachments = photos, scale = 1f)
     val drawn = rule.onAllNodesWithTag(ATTACHMENT_TAG).fetchSemanticsNodes().size
     assertTrue("$drawn", drawn in 1..6)
-    rule.onNodeWithContentDescription("Togli ${photos.last().name}").assertExists()
+    rule.onNodeWithContentDescription("Togli ${photos.last().name}").assertIsDisplayed()
+
+    // Tornando indietro la fila resta dove la si lascia: i riquadri che rientrano a meta' non la spostano.
+    val row = rule.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasTestTag(ATTACHMENT_TAG))).fetchSemanticsNode()
+    rule.runOnUiThread { row.config[SemanticsActions.ScrollToIndex].action!!(4) }
+    settle()
+    val fifth = rule.onNode(hasTestTag(ATTACHMENT_TAG) and hasAnyDescendant(hasContentDescription("Togli ${photos[4].name}"))).fetchSemanticsNode()
+    assertEquals(with(rule.density) { 12.dp.toPx() }, fifth.positionInRoot.x - row.positionInRoot.x, 1f)
   }
 
   /** Una foto da 48 megapixel diventa una miniatura della misura del riquadro. */
