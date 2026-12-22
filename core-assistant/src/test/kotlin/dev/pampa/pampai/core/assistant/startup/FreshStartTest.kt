@@ -2,6 +2,7 @@ package dev.pampa.pampai.core.assistant.startup
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import dev.pampa.pampai.core.assistant.assist.files.AssistPendingQuestions
 import dev.pampa.pampai.core.assistant.db.ARCHIVE_STATE_FILE
 import dev.pampa.pampai.core.assistant.db.DatabaseProblem
 import dev.pampa.pampai.core.assistant.db.DatabaseRecovery
@@ -90,6 +91,21 @@ class FreshStartTest {
   private fun titles(database: PampaiDatabase): List<String> =
     database.openHelper.readableDatabase.query("SELECT title FROM conversations").use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
 
+  /** Il testo scritto dentro altre app non resta senza la sua chat. */
+  @Test
+  fun `ricomincia - le domande scritte per le app se ne vanno`() = runBlocking {
+    val recovery = DatabaseRecovery(context)
+    file.writeBytes(ByteArray(4_096))
+    val database = Database(recovery)
+    val startup = DataStartup(setOf(DatabaseStartupStep(database)), FileDataStartupMarks(context), context)
+    assertTrue(startup.ensureStarted() is DataStartupState.Failed)
+    val questions = AssistPendingQuestions(context)
+    questions.add("chat-di-prima", "Testo inventato della persona")
+    assertNull(FreshStart(context, recovery, startup, questions).confirm("rovinato (inventato)"))
+    assertTrue(questions.of("chat-di-prima").isEmpty())
+    assertTrue(context.getSharedPreferences("domande-dalle-app", Context.MODE_PRIVATE).all.isEmpty())
+  }
+
   /**
    * Il giro intero: un archivio usato (un passo «una volta» gia' fatto, una conversazione), poi rovinato.
    * L'avvio si ferma e offre di ricominciare, e finche' la persona non sceglie non cambia niente. Dopo il
@@ -170,7 +186,7 @@ class FreshStartTest {
     val engineFolder = File(shared.root(), "abc123def456").apply { mkdirs(); File(this, "foto.png").writeText("x") }
     val ready = DataStartup(setOf(DatabaseStartupStep(Database(DatabaseRecovery(context)))), FileDataStartupMarks(context), context)
     assertEquals(DataStartupState.Ready, ready.ensureStarted())
-    assertNotNull("senza fallimento niente cambia", FreshStart(context, DatabaseRecovery(context), ready).confirm("per sbaglio (inventato)"))
+    assertNotNull("senza fallimento niente cambia", FreshStart(context, DatabaseRecovery(context), ready, AssistPendingQuestions(context)).confirm("per sbaglio (inventato)"))
     assertTrue("rifiutato: la cartella resta", chatFolder.exists())
 
     // L'archivio si rovina; la persona sceglie di ricominciare.
@@ -179,7 +195,7 @@ class FreshStartTest {
     val recovery = DatabaseRecovery(context)
     val startup = DataStartup(setOf(DatabaseStartupStep(Database(recovery))), FileDataStartupMarks(context), context)
     assertTrue(startup.ensureStarted() is DataStartupState.Failed)
-    assertNull(FreshStart(context, recovery, startup).confirm("rovinato (inventato)"))
+    assertNull(FreshStart(context, recovery, startup, AssistPendingQuestions(context)).confirm("rovinato (inventato)"))
     assertFalse("i file delle chat condivise se ne vanno", chatFolder.exists())
     assertTrue("le uscite dell'engine restano", engineFolder.exists())
     shared.root().deleteRecursively()

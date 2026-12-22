@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -53,6 +52,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.foundation.EngineSettings
+import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
 import dev.antigravity.fluidengine.ui.fluid.FluidAlert
 import dev.antigravity.fluidengine.ui.fluid.FluidAlertAction
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
@@ -288,7 +288,7 @@ private fun TastiInFondo(finestra: Finestra) {
 @Composable
 private fun TastoInFondo(finestra: Finestra, tasto: Finestra.Tasto, modifier: Modifier) {
   val colori = MaterialTheme.colorScheme
-  val forma = RoundedCornerShape(24.dp)
+  val forma = ContinuousCornerShape(24.dp)
   val inchiostro = if (tasto.irreversibile) colori.error else colori.onSurface
   Box(
     modifier

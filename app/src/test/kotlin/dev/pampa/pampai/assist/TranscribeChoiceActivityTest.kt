@@ -81,6 +81,26 @@ class TranscribeChoiceActivityTest {
     assertTrue(controller.get().isFinishing)
   }
 
+  /** Come nelle altre conferme: affiancati «Annulla» sta a sinistra, in colonna quello che agisce sta sopra. */
+  private fun buttons(): Pair<androidx.compose.ui.geometry.Rect, androidx.compose.ui.geometry.Rect> {
+    app.transcribe = FakeChoices(price)
+    open()
+    idle()
+    rule.waitForIdle()
+    fun bounds(text: String) = rule.onNodeWithText(text).fetchSemanticsNode().boundsInRoot
+    return bounds("Annulla") to bounds("Trascrivi")
+  }
+  @Test fun cancelStaysOnTheLeft() {
+    val (cancel, confirm) = buttons()
+    assertEquals(cancel.top, confirm.top, 1f)
+    assertTrue("$cancel $confirm", cancel.right <= confirm.left)
+  }
+  @Test fun confirmStaysOnTopWithLargeText() {
+    org.robolectric.RuntimeEnvironment.setFontScale(2f)
+    val (cancel, confirm) = buttons()
+    assertTrue("$cancel $confirm", confirm.bottom <= cancel.top)
+  }
+
   @Test fun backClosesWithoutAnswering() {
     val choices = FakeChoices(price)
     app.transcribe = choices

@@ -25,9 +25,11 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import com.github.takahirom.roborazzi.captureRoboImage
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
 import dev.antigravity.fluidengine.ai.provider.ProviderId
@@ -108,6 +110,18 @@ class SessionNarrowPopupTest {
     mount(AssistantState.Failed("Che tempo fa domani a Firenze?", FailureKind.RATE_LIMITED, null, 3_600, null, ProviderId.GROQ))
     rule.onNodeWithText("Riprova").assertWholeOnScreen()
     rule.onNodeWithText("Apri le chiavi").assertWholeOnScreen()
+  }
+
+  /** La nota col suo tasto: il testo si legge per intero sopra il tasto, e il campo resta. */
+  @Test
+  fun noteWithItsButtonIsReadable() {
+    val rig = mount(AssistantState.Idle)
+    rule.runOnUiThread { rig.controller.notice.value = "Nessuno screenshot: attivalo nelle impostazioni dell'assistente." }
+    settle()
+    val text = rule.onNodeWithText("Nessuno screenshot", substring = true).apply { assertWholeOnScreen() }.fetchSemanticsNode().boundsInRoot
+    val button = rule.onNodeWithText("Impostazioni assistente").apply { assertWholeOnScreen() }.fetchSemanticsNode().boundsInRoot
+    assertTrue("il tasto sta sotto: $text $button", button.top >= text.bottom)
+    System.getenv("SCREENSHOT_DIR")?.let { rule.onRoot().captureRoboImage("$it/nota-popup-200.png") }
   }
 
   /** L'ascolto non riuscito sotto una risposta di prima: un errore solo, e un tasto solo. */

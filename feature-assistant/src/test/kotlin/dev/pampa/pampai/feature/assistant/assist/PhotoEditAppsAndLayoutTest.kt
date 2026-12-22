@@ -245,10 +245,7 @@ class PhotoEditAppsAndLayoutTest {
                 AssistAppsScreen(
                   apps = apps,
                   onBack = {},
-                  onSetAppConsent = vm::setAppConsent,
-                  onSetBlocked = vm::setBlocked,
-                  onSetPageConsent = vm::setPageConsent,
-                  onSetFileConsent = vm::setFileConsent,
+                  onChoose = vm::choose,
                   onSetMemoryProposalAllowed = vm::setMemoryProposalAllowed,
                   onClearHistory = vm::clearHistory,
                   onForgetMemories = vm::forgetMemories,
@@ -258,11 +255,11 @@ class PhotoEditAppsAndLayoutTest {
                   onDismissError = vm::clearActionError,
                   warning = vm::revocationWarning,
                   onRevokeApproval = vm::revokeApproval,
-                  onCorrection = vm::setCorrection,
-                  onSetImageEditConsent = vm::setImageEditConsent,
                   onSetImageEditPerDay = vm::setImageEditPerDay,
                   onRevokePhotoApproval = vm::revokePhotoApproval,
-                  photoWarning = vm::photoRevocationWarning,
+                  permissionConfirm = vm.permissionConfirm.collectAsState().value,
+                  onConfirmPermission = vm::confirmPermission,
+                  onDismissPermission = vm::dismissPermission,
                 )
                 FluidGlassModalHost(state = modalHost, backdrop = null)
               }
@@ -514,10 +511,7 @@ class PhotoEditAppsAndLayoutTest {
               ScreenUnderTest.ASSIST_APPS -> AssistAppsScreen(
                 apps = listOf(keyboardApp),
                 onBack = {},
-                onSetAppConsent = { _, _ -> },
-                onSetBlocked = { _, _ -> },
-                onSetPageConsent = { _, _ -> },
-                onSetFileConsent = { _, _ -> },
+                onChoose = { _, _, _ -> },
                 onSetMemoryProposalAllowed = { _, _ -> },
                 onClearHistory = {},
                 onForgetMemories = {},

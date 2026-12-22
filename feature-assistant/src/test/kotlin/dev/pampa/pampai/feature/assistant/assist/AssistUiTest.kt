@@ -60,24 +60,29 @@ class AssistUiTest {
 
   @Test fun warnBeforeStoppingTranscription() {
     val pkg = "dev.pampa.pampanotes"
-    var blocked = false
+    val chosen = mutableListOf<AiAssistConsentState>()
+    var confirmed = 0
+    var asking by mutableStateOf<AssistAppsViewModel.PermissionConfirm?>(null)
     val detail = "La revoca annulla 1 trascrizione in corso. Già spesi 0,006 USD."
+    val ask = AssistPermissionWrites().ask(pkg, AssistPermission.APP, AiAssistConsentState.Denied)
     rule.setContent {
       PampaiTheme(EngineSettings()) {
         AssistAppsScreen(
           apps = listOf(AssistAppItem(pkg, "Pampa Notes", appConsent = AiAssistConsentState.Allowed)),
-          onBack = {}, onSetAppConsent = { _, _ -> }, onSetBlocked = { _, value -> blocked = value },
-          onSetPageConsent = { _, _ -> }, onSetFileConsent = { _, _ -> }, onSetMemoryProposalAllowed = { _, _ -> },
-          onClearHistory = {}, onForgetMemories = {}, onForgetApp = {}, warning = { detail },
+          onBack = {},
+          onChoose = { _, permission, next -> chosen += next; asking = AssistAppsViewModel.PermissionConfirm(pkg, permission, detail, ask) },
+          onSetMemoryProposalAllowed = { _, _ -> }, onClearHistory = {}, onForgetMemories = {}, onForgetApp = {},
+          permissionConfirm = asking, onConfirmPermission = { confirmed++; asking = null }, onDismissPermission = { asking = null },
         )
       }
     }
     rule.onNodeWithTag("assist-app-deny-$pkg").performClick()
     rule.onNodeWithText(detail).assertExists()
-    assertFalse(blocked)
+    assertEquals(listOf(AiAssistConsentState.Denied), chosen)
+    assertEquals(0, confirmed)
     rule.onNodeWithText("Togli permesso").performClick()
     rule.waitForIdle()
-    assertTrue(blocked)
+    assertEquals(1, confirmed)
   }
 
   @Test
@@ -243,10 +248,14 @@ class AssistUiTest {
             AssistAppsScreen(
               apps = listOf(item),
               onBack = {},
-              onSetAppConsent = { pkg, state -> host.setAppConsent(pkg, state); refresh() },
-              onSetBlocked = { pkg, blocked -> host.setBlocked(pkg, blocked); refresh() },
-              onSetPageConsent = { pkg, state -> host.setPageConsent(pkg, state); refresh() },
-              onSetFileConsent = { pkg, state -> host.setFileConsent(pkg, state); refresh() },
+              onChoose = { pkg, permission, state ->
+                when (permission) {
+                  AssistPermission.PAGE -> host.setPageConsent(pkg, state)
+                  AssistPermission.FILE -> host.setFileConsent(pkg, state)
+                  else -> host.setAppConsent(pkg, state)
+                }
+                refresh()
+              },
               onSetMemoryProposalAllowed = { pkg, allowed ->
                 runBlocking { book.setAppBlocked(pkg, !allowed) }
                 refresh()

@@ -19,6 +19,8 @@ import dev.pampa.pampai.core.assistant.chat.ChatMarkdownExport
 import dev.pampa.pampai.core.assistant.db.Message
 import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.core.assistant.sources.AnswerSourceSet
+import dev.pampa.pampai.core.assistant.sources.AnswerSources
+import dev.pampa.pampai.core.assistant.sources.SafeSourceUri
 
 /** «Questa risposta»: il suo testo e le sue fonti, e nient'altro. */
 internal object AnswerShare {
@@ -30,12 +32,49 @@ internal object AnswerShare {
    */
   fun text(message: Message, sources: AnswerSourceSet): String? {
     if (message.status != MessageStatus.DONE && message.status != MessageStatus.CANCELLED) return null
-    val body = AriaPlainText.of(message.text).trim()
+    val body = withLinkAddresses(message.text).trim()
     if (body.isEmpty()) return null
     val list = sourceLines(sources)
     val whole = if (list.isEmpty()) body else body + "\n\nFonti:\n" + list.joinToString("\n")
     return AiCredentialText.scrub(whole, ChatMarkdownExport.SCRUBBED).replace(WORD_JOINER, "")
   }
+
+  /**
+   * Il testo semplice, ma un collegamento tiene il suo indirizzo: «etichetta (indirizzo)». Restano fuori gli indirizzi che non
+   * si mandano nemmeno fra le fonti: i rinvii di Google e quelli dentro le app. Il codice resta com'e' scritto.
+   *
+   * Il parser dell'engine dice che cosa e' un collegamento e che cosa e' codice: dopo ognuno si mette un segno, e nel testo
+   * semplice un segno rimasto dietro a «](…)» era nel codice.
+   */
+  private fun withLinkAddresses(markdown: String): String {
+    val urls = ArrayList<String>()
+    val marked = Link.replace(markdown.replace(MarkStart, "").replace(MarkEnd, "")) { found ->
+      val url = found.groupValues[2]
+      if (found.groupValues[1].startsWith("!") || SafeSourceUri.web(url) == null || AnswerSources.isGroundingRedirect(url)) found.value
+      else "${found.value}$MarkStart${urls.size}$MarkEnd".also { urls += url }
+    }
+    if (urls.isEmpty()) return AriaPlainText.of(markdown)
+    val plain = AriaPlainText.of(marked)
+    return buildString {
+      var from = 0
+      for (mark in Mark.findAll(plain)) {
+        append(plain, from, mark.range.first)
+        from = mark.range.last + 1
+        val url = urls.getOrNull(mark.groupValues[1].toInt()) ?: continue
+        if (!RawLink.containsMatchIn(takeLast(LongestAddress)) && !endsWith(url)) append(" (").append(url).append(')')
+      }
+      append(plain, from, plain.length)
+    }
+  }
+
+  /** `[etichetta](indirizzo "titolo")`, con al piu' una coppia di parentesi dentro l'etichetta e dentro l'indirizzo. */
+  private val Link = Regex("""(!?\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\])\(\s*([^()\s]*(?:\([^()\s]*\)[^()\s]*)*)(?:\s+"[^"\n]*")?\s*\)""")
+  private val RawLink = Regex("""\]\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)$""")
+  /** Un indirizzo del web e' al piu' di 2.048 caratteri ([SafeSourceUri]). */
+  private const val LongestAddress = 2_200
+  private const val MarkStart = "\uE0A1"
+  private const val MarkEnd = "\uE0A2"
+  private val Mark = Regex("$MarkStart(\\d+)$MarkEnd")
 
   /** Le pagine col loro indirizzo; di un rinvio di Google solo il sito. Delle app solo il nome: i loro indirizzi sono privati. */
   private fun sourceLines(sources: AnswerSourceSet): List<String> =

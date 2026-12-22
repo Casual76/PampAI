@@ -118,6 +118,11 @@ class AssistChatStore internal constructor(
     questions = questions,
   )
 
+  /** Le domande non ancora arrivate di ogni chat, anche di quelle che non ci sono piu' («Svuota tutto»). */
+  internal fun forgetPendingQuestions() {
+    questions?.forgetAll()
+  }
+
   private val startupDepth = AtomicInteger()
 
   private fun dao(): AssistChatDao = database().assistChats()

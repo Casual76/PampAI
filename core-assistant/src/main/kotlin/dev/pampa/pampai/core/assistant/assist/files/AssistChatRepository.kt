@@ -66,6 +66,7 @@ class AssistChatRepository internal constructor(
       for (chat in store.chats()) {
         if (removeChat(chat.chatId)) removed++
       }
+      store.forgetPendingQuestions()
       removed
     } finally {
       store.endAllClear()

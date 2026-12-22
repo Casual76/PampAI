@@ -336,7 +336,7 @@ internal fun answerAccessibilityActions(
     readAction(message, actions).let { (label, run) -> add(CustomAccessibilityAction(label) { run(); true }) }
   }
   if (regenerable && !actions.locked) add(CustomAccessibilityAction(if (retry) RETRY_LABEL else REGENERATE_LABEL) { openRegenerate(); true })
-  if (actions.canShare) add(CustomAccessibilityAction(SHARE_LABEL) { askShare(); true })
+  if (actions.canShare && !actions.sharing) add(CustomAccessibilityAction(SHARE_LABEL) { askShare(); true })
   // F12.pampai.6b2-bis (§ 1.4) · «Nuova chat da qui», alle stesse condizioni della voce del menu ([canBranch]).
   if (hasText && canBranch(message, actions) && !actions.copying) add(CustomAccessibilityAction(NEW_CHAT_LABEL) { actions.onNewChatFromHere(message); true })
 }

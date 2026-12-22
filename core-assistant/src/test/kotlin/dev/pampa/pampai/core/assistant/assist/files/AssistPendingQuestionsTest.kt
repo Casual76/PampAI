@@ -40,6 +40,17 @@ class AssistPendingQuestionsTest {
     assertEquals("Un'altra", AssistPendingQuestions(context).of("chatB").single().text)
   }
 
+  /** «Svuota tutto»: se ne va anche il testo di chat che non ci sono piu', dalla memoria e dal disco. */
+  @Test
+  fun emptyingEverythingLeavesNoText() = runBlocking {
+    val questions = AssistPendingQuestions(context)
+    questions.add("chat-che-non-c-e-piu", "Testo scritto dalla persona")
+    val store = AssistChatStore({ db }, questions = questions)
+    AssistChatRepository(store, io.mockk.mockk(relaxed = true), { error("nessuna chat da togliere") }).deleteAllChats()
+    assertTrue(questions.of("chat-che-non-c-e-piu").isEmpty())
+    assertTrue(context.getSharedPreferences("domande-dalle-app", Context.MODE_PRIVATE).all.isEmpty())
+  }
+
   @Test
   fun aQuestionIsTakenOnce() {
     val questions = AssistPendingQuestions(null)

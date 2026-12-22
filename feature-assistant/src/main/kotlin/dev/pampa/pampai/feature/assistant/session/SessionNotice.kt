@@ -12,11 +12,9 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Key
@@ -104,19 +102,20 @@ internal fun SessionNotice(
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           // Si tocca solo il testo, e solo se toccarlo la manda via: i tasti della riga gli stanno accanto, non dentro.
           modifier = if (notice == null) Modifier else {
-            Modifier.fluidPressable(onClick = onDismiss, role = Role.Button, haptic = null).fillMaxWidth().heightIn(min = 48.dp).wrapContentHeight()
+            Modifier.fluidPressable(onClick = onDismiss, role = Role.Button, haptic = null).fillMaxWidth().heightIn(min = 48.dp).wrapContentHeight().padding(vertical = 4.dp)
           },
         )
         if (keys) FluidPillAction(Icons.Rounded.Key, OPEN_KEYS_LABEL, onClick = onOpenKeys)
-      }
-      if (message.contains(AssistSettingsHint)) {
-        Spacer(Modifier.width(8.dp))
-        FluidButton(
-          text = "Impostazioni assistente",
-          onClick = onOpenAssistSettings,
-          style = FluidButtonStyle.Tinted,
-          size = FluidButtonSize.Small,
-        )
+        // Sotto, non accanto: su un telefono stretto il tasto lasciava al testo una lettera per riga, o niente.
+        if (message.contains(AssistSettingsHint)) {
+          FluidButton(
+            text = "Impostazioni assistente",
+            onClick = onOpenAssistSettings,
+            style = FluidButtonStyle.Tinted,
+            size = FluidButtonSize.Small,
+            modifier = Modifier.padding(bottom = 8.dp),
+          )
+        }
       }
     }
   }

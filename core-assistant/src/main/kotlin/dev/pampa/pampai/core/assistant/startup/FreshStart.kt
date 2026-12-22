@@ -3,6 +3,7 @@ package dev.pampa.pampai.core.assistant.startup
 import android.content.Context
 import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.pampa.pampai.core.assistant.assist.files.AssistPendingQuestions
 import dev.pampa.pampai.core.assistant.db.DatabaseRecovery
 import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_NAME
 import dev.pampa.pampai.core.assistant.db.readArchiveState
@@ -30,14 +31,17 @@ class FreshStart internal constructor(
   private val recovery: DatabaseRecovery,
   private val startup: DataStartup,
   private val now: () -> Long = System::currentTimeMillis,
-  /** F12.pampai.6b2 (§ 2.5) · Cosa si toglie con l'archivio di prima: i file delle chat condivise (`ChatShareFiles.deleteAll`). */
+  /** F12.pampai.6b2 (§ 2.5) · Cosa si toglie con l'archivio di prima: i file delle chat condivise (`ChatShareFiles.deleteAll`)
+   * e le domande scritte per le chat «Dalle app», che restavano senza la loro chat (`AssistPendingQuestions.forgetAll`). */
   private val afterFreshArchive: () -> Unit = {},
 ) {
 
   @Inject
-  constructor(@ApplicationContext context: Context, recovery: DatabaseRecovery, startup: DataStartup) :
+  constructor(@ApplicationContext context: Context, recovery: DatabaseRecovery, startup: DataStartup, questions: AssistPendingQuestions) :
     this({ context.getDatabasePath(PAMPAI_DB_NAME).parentFile!! }, recovery, startup,
-      afterFreshArchive = { dev.pampa.pampai.core.assistant.chat.ChatShareFiles(context).deleteAll() })
+      afterFreshArchive = {
+        try { dev.pampa.pampai.core.assistant.chat.ChatShareFiles(context).deleteAll() } finally { questions.forgetAll() }
+      })
 
   /** Il nome del file dell'archivio in uso, per il dialogo di conferma; null se lo stato non si legge. Su IO. */
   suspend fun archiveInUse(): String? = withContext(Dispatchers.IO) { runCatching { readArchiveState(dir()).inUse }.getOrNull() }

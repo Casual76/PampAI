@@ -54,6 +54,12 @@ class AssistPendingQuestions(private val prefs: SharedPreferences?) {
 
   @Synchronized fun forget(chatId: String) = write(chatId, emptyList())
 
+  /** Tutto, anche il testo di chat che non ci sono piu': la persona ha svuotato «Dalle app», o ricomincia da capo. */
+  @Synchronized fun forgetAll() {
+    memory.clear()
+    prefs?.edit()?.clear()?.apply()
+  }
+
   /** La richiesta in corso per [chatId]. Chi riapre la chat aspetta che si chiuda davvero prima di decidere ([answering]). */
   fun answering(chatId: String, job: Job) {
     running[chatId] = job
