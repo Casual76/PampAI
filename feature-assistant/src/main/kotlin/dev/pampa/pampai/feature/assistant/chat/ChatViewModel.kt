@@ -335,6 +335,13 @@ class ChatViewModel @Inject constructor(
     sharedText.value = null
   }
 
+  /** «Riassumi», «Traduci» o «Spiega» sul testo in attesa. Una chiamata sola: la lingua si riconosce qui. */
+  internal suspend fun askShared(ask: SharedAsk, onStarted: () -> Unit = {}): Boolean {
+    val waiting = sharedText.value ?: return false
+    val question = withContext(Dispatchers.Default) { ask.question(waiting.text) }
+    return sharedText.value === waiting && send(question, onStarted = onStarted)
+  }
+
   /** I plugin fra cui scegliere: le categorie del catalogo, app collegate e aree del telefono. */
   val plugins: StateFlow<List<PluginOption>> = registryHolder.catalog
     // F12.pampai.2a: le altre app collegate sono differite (fuori da `categories`), ma restano plugin sceglibili.

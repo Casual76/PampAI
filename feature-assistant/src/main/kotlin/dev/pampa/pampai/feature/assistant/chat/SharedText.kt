@@ -2,6 +2,8 @@ package dev.pampa.pampai.feature.assistant.chat
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
@@ -27,9 +29,11 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.aiui.chat.FluidComposerPill
 import dev.antigravity.fluidengine.aiui.chat.FluidSmallAction
+import dev.antigravity.fluidengine.ui.fluid.FluidChip
 import dev.antigravity.fluidengine.ui.fluid.icons.Close
 import dev.antigravity.fluidengine.ui.fluid.icons.FluidIcons
 import dev.antigravity.fluidengine.ui.theme.FluidCard
+import dev.pampa.pampai.core.assistant.assist.texts.TextLanguageDetector
 
 /**
  * Un testo arrivato da un'altra app («Condividi con Aria», «Chiedi ad Aria»). L'ha scritto qualcun altro: sta sopra il
@@ -70,7 +74,31 @@ internal data class SharedText(val text: String, val cut: Boolean = false) {
   }
 }
 
-/** Quanto può occupare la scheda: intera, con una riga sola di anteprima, o ridotta a una pillola. */
+/** I tre tasti sopra il campo: un tocco manda la richiesta sul testo in attesa. */
+internal enum class SharedAsk(val label: String) {
+  Summarize("Riassumi"),
+  Translate("Traduci"),
+  Explain("Spiega"),
+  ;
+
+  /** Le parole della richiesta su [text]. La lingua si riconosce sul telefono; se non è chiara, la guarda Aria. */
+  fun question(text: String): String = when (this) {
+    Summarize -> "Riassumi questo testo:"
+    Explain -> "Spiegami questo testo con parole semplici:"
+    Translate -> when (TextLanguageDetector.detect(text.take(LANGUAGE_SAMPLE))) {
+      "it" -> "Traduci questo testo in inglese:"
+      null -> "Traduci questo testo in italiano. Se è già in italiano, traducilo in inglese:"
+      else -> "Traduci questo testo in italiano:"
+    }
+  }
+
+  private companion object {
+    /** Quanto testo basta per riconoscere la lingua. */
+    const val LANGUAGE_SAMPLE = 4_000
+  }
+}
+
+/** Quanto può occupare la scheda: intera, con una riga sola di anteprima, o ridotta a una pillola senza i tre tasti. */
 internal enum class SharedTextSize {
   Full,
   Short,
@@ -90,11 +118,14 @@ internal enum class SharedTextSize {
   }
 }
 
-/** Il testo in attesa sopra il campo: la citazione con la sua X. */
+/** Il testo in attesa sopra il campo: la citazione con la sua X e, se [asks], i tre tasti. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SharedTextCard(
   shared: SharedText,
+  asks: Boolean,
   fit: SharedTextSize,
+  onAsk: (SharedAsk) -> Unit,
   onRemove: () -> Unit,
 ) {
   val preview = remember(shared) { shared.text.take(PREVIEW_CHARS).replace(Regex("\\s+"), " ") }
@@ -130,6 +161,13 @@ internal fun SharedTextCard(
       // Il bersaglio di 48 dp sporge nel margine della scheda.
       FluidSmallAction(FluidIcons.Close, REMOVE_SHARED, onRemove, Modifier.offset(x = 12.dp, y = (-12).dp))
     }
+    if (asks) FlowRow(
+      Modifier.fillMaxWidth().testTag(SHARED_ASKS_TAG),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      SharedAsk.entries.forEach { ask -> FluidChip(label = ask.label, selected = false, onClick = { onAsk(ask) }, selectable = false) }
+    }
   }
 }
 
@@ -140,6 +178,7 @@ internal const val SHARED_START = "Solo l'inizio"
 internal const val SHARED_CUT = "Era troppo lungo: ho tenuto solo l'inizio, circa 8 pagine."
 
 internal const val SHARED_TEXT_TAG = "aria-shared-text"
+internal const val SHARED_ASKS_TAG = "aria-shared-asks"
 
 /** Quanto testo basta per tre righe di anteprima. */
 private const val PREVIEW_CHARS = 400

@@ -12,10 +12,12 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
@@ -48,7 +50,7 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * Un testo di un'altra app («Condividi con Aria», «Chiedi ad Aria»): sta sopra il campo come citazione, parte solo con un
- * tocco, porta la sua provenienza e non finisce nello stato salvato.
+ * tocco, porta la sua provenienza e non finisce nello stato salvato. Sopra il campo vuoto, «Riassumi», «Traduci», «Spiega».
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -94,6 +96,7 @@ class SharedTextTest {
     tick(20)
   }
 
+  private fun asks() = rule.onAllNodesWithTag(SHARED_ASKS_TAG).fetchSemanticsNodes().size
   private fun cards() = rule.onAllNodesWithTag(SHARED_TEXT_TAG).fetchSemanticsNodes().size
 
   /** Il tocco manda, ma prima passano la lingua e i controlli dell'invio. */
@@ -117,7 +120,8 @@ class SharedTextTest {
 
     rule.onNode(hasSetTextAction()).performTextInput("A che ora comincia?")
     tick(10)
-    assertEquals("il testo resta", 1, cards())
+    assertEquals("chi scrive non vuole i tasti", 0, asks())
+    assertEquals("ma il testo resta", 1, cards())
     val request = sentAfter(f) { rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick() }
     assertEquals("A che ora comincia?\n\n> $italian", request.question)
     assertEquals("share", request.source)
@@ -136,17 +140,96 @@ class SharedTextTest {
     assertEquals("app", next.source)
   }
 
-  /** Con Aria spenta il testo resta lì, con la strada per accenderla. */
+  @Test fun eachButtonSendsItsRequestOnce() {
+    val f = fixture()
+    mount(f)
+    val expected = listOf(
+      Triple("Riassumi", italian, "Riassumi questo testo:"),
+      Triple("Spiega", english, "Spiegami questo testo con parole semplici:"),
+      Triple("Traduci", english, "Traduci questo testo in italiano:"),
+      Triple("Traduci", italian, "Traduci questo testo in inglese:"),
+      Triple("Traduci", "OK 42", "Traduci questo testo in italiano. Se è già in italiano, traducilo in inglese:"),
+    )
+    expected.forEach { (label, text, request) ->
+      share(f, text)
+      assertEquals(1, asks())
+      val sent = sentAfter(f) { rule.onNodeWithText(label).performClick() }
+      assertEquals("$request\n\n> $text", sent.question)
+      assertEquals("share", sent.source)
+      assertFalse(sent.forceWebSearch)
+      assertEquals("spariscono con l'invio", 0, asks())
+      assertEquals(0, cards())
+    }
+  }
+
+  /** Due tocchi di fila, anche su due tasti diversi: parte una domanda sola. */
+  @Test fun aDoubleTapSendsOnce() {
+    val f = fixture()
+    mount(f)
+    share(f, italian)
+    val summarize = rule.onNodeWithText("Riassumi").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!
+    val explain = rule.onNodeWithText("Spiega").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!
+    rule.runOnUiThread { summarize(); summarize(); explain() }
+    rule.waitUntil(5_000) { tick(1); f.submitted.isNotEmpty() }
+    tick(40)
+    assertEquals(listOf("Riassumi questo testo:\n\n> $italian"), f.submitted.map { it.question })
+  }
+
+  @Test fun removingTheTextRemovesTheButtons() {
+    val f = fixture()
+    mount(f)
+    share(f, italian)
+    assertEquals(1, asks())
+    rule.onNode(hasSetTextAction()).performTextInput("c")
+    tick(10)
+    assertEquals(0, asks())
+    rule.onNode(hasSetTextAction()).performTextReplacement("")
+    tick(10)
+    assertEquals("di nuovo vuoto", 1, asks())
+    rule.onNodeWithContentDescription(REMOVE_SHARED).performClick()
+    tick(20)
+    assertEquals(0, asks())
+    assertEquals(0, cards())
+    val next = sentAfter(f) {
+      rule.onNode(hasSetTextAction()).performTextInput("Tutt'altro")
+      tick(5)
+      rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+    }
+    assertEquals("Tutt'altro", next.question)
+    assertEquals("tolto il testo, la domanda è della persona", "app", next.source)
+  }
+
+  /** «Novità» aspetta che il testo se ne vada, e torna. */
+  @Test fun oneOfferAtATime() {
+    val f = fixture(pampai = PampaiSettings(composerActionsHintSeen = false))
+    f.vm.quoteShared(italian)
+    mount(f)
+    assertEquals(1, asks())
+    rule.onNodeWithText(ACTIONS_HINT).assertDoesNotExist()
+    f.vm.removeShared()
+    tick(20)
+    rule.onNodeWithText(ACTIONS_HINT).assertIsDisplayed()
+    f.vm.quoteShared(italian)
+    tick(20)
+    rule.onNodeWithText(ACTIONS_HINT).assertDoesNotExist()
+    assertEquals(1, asks())
+  }
+
+  /** Con Aria spenta il testo resta lì, con la strada per accenderla; i tasti non servirebbero. */
   @Test fun withAriaOffTheTextWaits() {
     val f = fixture(ai = AiSettings(enabled = false))
     mount(f)
     share(f, italian)
     assertEquals(1, cards())
+    assertEquals(0, asks())
     rule.onNodeWithText("Aria è spenta: accendila").assertIsDisplayed()
     rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
     tick(30)
     assertTrue(f.submitted.isEmpty())
     assertEquals("non si perde", italian, f.vm.shared.value?.text)
+    f.aiSettings.value = AiSettings(enabled = true)
+    tick(20)
+    assertEquals(1, asks())
   }
 
   /** Il testo da solo parte con la freccia, come prima; mentre Aria lavora altrove va in coda con la sua provenienza. */
@@ -163,13 +246,55 @@ class SharedTextTest {
     assertEquals("share", queued.source)
   }
 
-  /** Con poco posto la scheda si accorcia. */
+  /** Con poco posto la scheda si accorcia; i tasti restano finché c'è spazio, e si dice sempre se il testo è accorciato. */
   @Test fun theCardFitsTheRoom() {
     assertEquals(SharedTextSize.Full, SharedTextSize.of(300f, 1f))
     assertEquals(SharedTextSize.Short, SharedTextSize.of(230f, 1f))
     assertEquals(SharedTextSize.Pill, SharedTextSize.of(120f, 1f))
     assertEquals("al 200 % serve più posto", SharedTextSize.Short, SharedTextSize.of(340f, 2f))
     assertEquals(SharedTextSize.Pill, SharedTextSize.of(300f, 2f))
+  }
+
+  @Test @Config(qualifiers = "it-rIT-w800dp-h360dp-land-xhdpi") fun landscapeKeepsTheButtons() {
+    val f = fixture()
+    mount(f)
+    share(f, "parola ".repeat(6_000))
+    assertEquals(1, asks())
+    rule.onNodeWithText("$SHARED_FROM. $SHARED_START").assertIsDisplayed()
+    rule.runOnUiThread { rule.activity.simulateKeyboard(200) }
+    tick(30)
+    assertEquals("con la tastiera non c'è posto", 0, asks())
+    rule.onNodeWithText("$SHARED_START: «", substring = true).assertIsDisplayed()
+    rule.onNodeWithContentDescription(REMOVE_SHARED, useUnmergedTree = true).assertIsDisplayed()
+  }
+
+  /** Tasti da 48 dp, che col testo grande vanno a capo interi. */
+  @Test @Config(qualifiers = "it-rIT-w360dp-h740dp-xhdpi") fun bigTextWrapsTheButtons() {
+    val f = fixture()
+    mount(f, font = 2f)
+    share(f, italian)
+    val density = rule.density.density
+    val card = rule.onNodeWithTag(SHARED_TEXT_TAG).fetchSemanticsNode().boundsInRoot
+    val buttons = SharedAsk.entries.map { rule.onNodeWithText(it.label).fetchSemanticsNode() }
+    assertTrue("vanno a capo", buttons.map { it.boundsInRoot.top }.distinct().size > 1)
+    (buttons + rule.onNodeWithContentDescription(REMOVE_SHARED).fetchSemanticsNode()).forEach {
+      val target = it.touchBoundsInRoot
+      assertTrue("bersaglio ${target.width / density} × ${target.height / density}", target.height >= 48 * density - 1 && target.width >= 48 * density - 1)
+      assertTrue("dentro la scheda", it.boundsInRoot.left >= card.left - 1 && it.boundsInRoot.right <= card.right + 1 && it.boundsInRoot.bottom <= card.bottom + 1)
+    }
+  }
+
+  /** Con un testo in attesa i suggerimenti della pagina vuota lasciano il posto ai suoi tasti; tolto il testo, tornano. */
+  @Test fun theOtherSuggestionsWait() {
+    val f = fixture()
+    mount(f)
+    fun chips() = rule.onAllNodesWithTag(SUGGESTION_TAG).fetchSemanticsNodes().size
+    assertTrue(chips() > 0)
+    share(f, italian)
+    assertEquals(0, chips())
+    f.vm.removeShared()
+    tick(20)
+    assertTrue(chips() > 0)
   }
 
   @Test fun anotherChatNeverInheritsTheText() {

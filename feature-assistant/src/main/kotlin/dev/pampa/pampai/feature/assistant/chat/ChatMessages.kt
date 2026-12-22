@@ -131,6 +131,8 @@ internal fun LazyItemScope.EmptyGreeting(
   hasLastChat: Boolean = false,
   onResumeLast: () -> Unit = {},
   hasRecent: Boolean = false,
+  /** Falso quando sopra il campo c'è già una proposta più vicina a quello che la persona vuole fare. */
+  showSuggestions: Boolean = true,
   onSuggestion: (String) -> Unit = {},
 ) {
   val greeting = remember(hour) { Greetings.greeting(hour = hour, pick = Random.nextLong()) }
@@ -150,7 +152,7 @@ internal fun LazyItemScope.EmptyGreeting(
       )
       // I chip del saluto R36 hanno una sola riga. Prima di inviare al tocco si deve
       // poter leggere la frase completa anche con caratteri grandi o in finestra stretta.
-      FlowRow(
+      if (showSuggestions) FlowRow(
         modifier = Modifier.padding(horizontal = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalArrangement = Arrangement.spacedBy(8.dp),

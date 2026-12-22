@@ -296,6 +296,8 @@ internal class ComposerActions(
   val onWebSearch: (Boolean) -> Unit = {},
   val onActionsHintShown: () -> Unit = {},
   val onNotice: (String) -> Unit = {},
+  /** Un tocco su «Riassumi», «Traduci» o «Spiega»: manda, e torna falso se non è partita (come [onSend]). */
+  val onAsk: suspend (SharedAsk) -> Boolean = { true },
   val onRemoveShared: () -> Unit = {},
 )
 
@@ -691,8 +693,9 @@ internal fun Composer(
   // appena compare, e resta finche' non si apre il «+», non lo si toglie o non parte una domanda.
   // Aspetta il suo turno: non si impila sopra «Aggiungi una chiave» o «Aria e' spenta», e in orizzontale sul telefono non c'e'
   // posto (toccava i suggerimenti). Finche' non si vede non si segna come visto.
+  // Con un testo di un'altra app sopra il campo ci sono già i suoi tasti: aspetta anche allora.
   val shared = model.shared
-  val hintFits = state.hasKeys && !state.blockedByConsent && LocalConfiguration.current.screenHeightDp >= HINT_MIN_HEIGHT_DP
+  val hintFits = state.hasKeys && !state.blockedByConsent && shared == null && LocalConfiguration.current.screenHeightDp >= HINT_MIN_HEIGHT_DP
   var hintArmed by rememberSaveable { mutableStateOf(false) }
   var hintVisible by rememberSaveable { mutableStateOf(false) }
   LaunchedEffect(model.actionsHintSeen, hintFits) {
@@ -731,10 +734,7 @@ internal fun Composer(
     kotlinx.coroutines.delay(SENT_HOLD_MS)
     sentHold = false
   }
-  fun submit() {
-    val submittedText = composer.text
-    val query = submittedText.trim()
-    if (query.isEmpty() && state.attachments.isEmpty() && shared == null) return
+  fun deliver(submittedText: String, send: suspend () -> Boolean) {
     if (preparingSend || model.preparingVoice) return
     preparingSend = true
     val liveAtSend = state.live
@@ -743,11 +743,17 @@ internal fun Composer(
     hintVisible = false
     preparation = sendScope.launch {
       try {
-        val accepted = actions.onSend(query)
+        val accepted = send()
         if (accepted) { sentLive = liveAtSend; sentHold = true }
         if (accepted && composer.text.startsWith(submittedText)) composer.sent(submittedText)
       } finally { preparingSend = false; preparation = null }
     }
+  }
+  fun submit() {
+    val submittedText = composer.text
+    val query = submittedText.trim()
+    if (query.isEmpty() && state.attachments.isEmpty() && shared == null) return
+    deliver(submittedText) { actions.onSend(query) }
   }
 
   // La strada per le impostazioni resta in vista quando serve: senza chiavi (i comandi rapidi
@@ -760,9 +766,14 @@ internal fun Composer(
   // FluidPasteButton: si offre solo se negli appunti c'e' un'immagine o un link (senza leggerli prima del tocco).
   val pasteImage = rememberFluidPasteOffer(FluidPasteKind.Image)
   val pasteLink = rememberFluidPasteOffer(FluidPasteKind.Link)
+  // Una proposta alla volta: con un testo di un'altra app in attesa, i tasti incolla aspettano.
+  val offerImage = pasteImage.available && shared == null
+  val offerLink = pasteLink.available && shared == null
   val hasPills = editing != null || state.attachments.isNotEmpty() || plus.deliveries.isNotEmpty() || chosenPlugin != null ||
-    settingsPill != null || model.webSearch || hintVisible || pasteImage.available || pasteLink.available || shared != null
+    settingsPill != null || model.webSearch || hintVisible || offerImage || offerLink || shared != null
   val hasInput = text.isNotBlank() || state.attachments.isNotEmpty() || shared != null
+  // I tre tasti sul testo in attesa: solo in una chat nuova, col campo vuoto, e se Aria può rispondere (se no c'è [settingsPill]).
+  val asks = state.isNew && text.isBlank() && editing == null && settingsPill == null && !voiceActive && !preparingSend && !model.preparingVoice
   // Con poco posto (la tastiera, il telefono in orizzontale) la scheda finirebbe sotto la barra in alto: si accorcia. Il
   // fondo del campo non dipende dalla scheda, quindi la misura non rincorre se stessa.
   val sharedSize by remember(density, veilBottom) {
@@ -799,7 +810,7 @@ internal fun Composer(
     onMute = actions.onStopSpeaking,
     pills = if (!hasPills) null else ({
       settingsPill?.let { FluidComposerPill(if (state.hasKeys) Icons.Rounded.PowerSettingsNew else Icons.Rounded.Key, it, accent = true, removable = false, trailingLink = Icons.Rounded.ChevronRight, onClick = actions.onOpenSettings) }
-      shared?.let { SharedTextCard(it, sharedSize, onRemove = actions.onRemoveShared) }
+      shared?.let { SharedTextCard(it, asks, sharedSize, onAsk = { ask -> deliver("") { actions.onAsk(ask) } }, onRemove = actions.onRemoveShared) }
       if (editing != null) FluidComposerPill(Icons.Rounded.Edit, "Modifico il messaggio", accent = true, onClick = { composer.cancelEditing(state.messages) })
       // C7 · «Cerca sul web»: accentata, la X la toglie; parte con la domanda (anche in coda) e poi si spegne.
       if (model.webSearch) FluidComposerPill(Icons.Rounded.TravelExplore, ComposerActionKind.WebSearch.pillLabel, accent = true,
@@ -808,10 +819,10 @@ internal fun Composer(
       if (hintVisible) FluidComposerPill(Icons.Rounded.Lightbulb, ACTIONS_HINT,
         removeDescription = "Togli il suggerimento", onClick = { hintVisible = false }, modifier = Modifier.testTag(ACTIONS_HINT_TAG))
       chosenPlugin?.let { FluidComposerPill(Icons.Rounded.Extension, it.label, accent = true, onClick = { actions.onPlugin(null) }) }
-      if (pasteImage.available) FluidPasteButton(FluidPasteKind.Image, onPaste = { pasted ->
+      if (offerImage) FluidPasteButton(FluidPasteKind.Image, onPaste = { pasted ->
         if (pasted is FluidPasted.Image) plus.attach(pasted.uri)
       }, label = "Incolla l'immagine", modifier = Modifier.testTag(PASTE_IMAGE_TAG))
-      if (pasteLink.available) FluidPasteButton(FluidPasteKind.Link, onPaste = { pasted ->
+      if (offerLink) FluidPasteButton(FluidPasteKind.Link, onPaste = { pasted ->
         if (pasted is FluidPasted.Link) composer.appendLink(pasted.url)
       }, label = "Incolla il link", modifier = Modifier.testTag(PASTE_LINK_TAG))
       plus.deliveries.forEach { delivery ->

@@ -492,10 +492,7 @@ fun ChatRoute(
         val edit = composer.editing
         val target = edit?.resolve(viewModel.state.value.messages)
         val source = composer.source.takeIf { composer.text.isNotBlank() }
-        // C10 · La bolla di questa domanda (o quella in coda, con Aria al lavoro) salira' dal campo.
-        val now = viewModel.state.value
-        rise.arm(now.messages.filter { it.role == MessageRole.USER }.mapTo(HashSet()) { it.id }, if (now.anyBusy) now.queued.size else null)
-        val accepted = try {
+        rise.sending(viewModel.state.value) {
           when {
             edit == null -> {
               val key = turnKey(viewModel.state.value.messages.lastOrNull()?.id)
@@ -510,12 +507,12 @@ fun ChatRoute(
               false
             }
           }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-          rise.disarm()
-          throw e
         }
-        if (!accepted) rise.disarm()
-        accepted
+      },
+      onAsk = { ask ->
+        val now = viewModel.state.value
+        val key = turnKey(now.messages.lastOrNull()?.id)
+        rise.sending(now) { viewModel.askShared(ask, onStarted = { currentRevealTurn(key) }) }
       },
       onRemoveShared = viewModel::removeShared,
       onStop = viewModel::cancel,
@@ -874,6 +871,19 @@ internal fun modelChipWidth(named: Boolean, fontScale: Float, screenWidthDp: Int
 /** Il tag della pagina della chat (la FluidScreen). */
 internal const val CHAT_PAGE_TAG = "chat-page"
 
+/** C10 · Un invio dal campo: la bolla di questa domanda (o quella in coda, con Aria al lavoro) salira' dal campo. */
+private suspend fun FieldRise.sending(now: ChatUiState, send: suspend () -> Boolean): Boolean {
+  arm(now.messages.filter { it.role == MessageRole.USER }.mapTo(HashSet()) { it.id }, if (now.anyBusy) now.queued.size else null)
+  val accepted = try {
+    send()
+  } catch (e: kotlinx.coroutines.CancellationException) {
+    disarm()
+    throw e
+  }
+  if (!accepted) disarm()
+  return accepted
+}
+
 /** Lambda costante per gli item non ultimi, cosi' non si ricompongono quando cambia la bozza del composer. */
 private val AlwaysFalse: () -> Boolean = { false }
 
@@ -941,8 +951,11 @@ internal fun androidx.compose.foundation.lazy.LazyItemScope.ChatEmptyPage(
     (history.saved.isNotEmpty() || history.pending.isNotEmpty())
   val showToday = activeChatId == null && state.conversation == null && !state.temporary && !locked && today.tiles.isNotEmpty()
   val resume = resumeTarget(lastChat, state.conversation?.id, state.temporary).takeUnless { locked }
+  // Un testo di un'altra app ha già i suoi tasti sopra il campo: gli altri suggerimenti aspettano.
+  val shared by viewModel.shared.collectAsStateWithLifecycle()
   EmptyGreeting(
     domains = domains,
+    showSuggestions = shared == null,
     hasLastChat = resume != null,
     hasRecent = showRecent || showToday,
     onResumeLast = { resume?.let(viewModel::open) },
