@@ -30,6 +30,9 @@ object PersonalityProvenance {
   /** Cosa ha letto il turno e come dirlo nella card («una pagina web», «Pampa Mail»). */
   data class Reading(val kind: Kind, val label: String?)
 
+  /** Come si chiama il testo di un'altra app arrivato con una condivisione o una selezione. */
+  const val SHARED_TEXT = "un testo condiviso"
+
   /** Il pacchetto di Pampa Mail: tutto quello che legge e' posta. */
   const val MAIL_PACKAGE = "dev.pampa.mail"
 
@@ -73,7 +76,7 @@ object PersonalityProvenance {
   ): Reading {
     val others = traces.lastOrNull { readsOthersMessages(it.name, it.app) }
     if (others != null) return Reading(Kind.OTHERS_MESSAGES, othersLabel(others, appLabel))
-    if (untrustedInput) return Reading(Kind.OTHERS_MESSAGES, "un testo condiviso")
+    if (untrustedInput) return Reading(Kind.OTHERS_MESSAGES, SHARED_TEXT)
     if (!priorOthersSource.isNullOrBlank()) return Reading(Kind.OTHERS_MESSAGES, priorOthersSource)
     val external = traces.lastOrNull { MemoryProvenance.readsExternal(it.name, it.app) && it.name != "aggiorna_personalita" }
       ?: return Reading(Kind.NONE, null)

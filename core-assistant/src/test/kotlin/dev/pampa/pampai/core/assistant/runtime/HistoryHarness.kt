@@ -26,6 +26,7 @@ import dev.antigravity.fluidengine.ai.provider.ProviderFactory
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ai.provider.ReadyProvider
 import dev.antigravity.fluidengine.ai.provider.Usage
+import dev.antigravity.fluidengine.storage.EngineSettingsStore
 import dev.pampa.pampai.core.assistant.attachments.AttachmentReader
 import dev.pampa.pampai.core.assistant.db.ConversationsRepository
 import dev.pampa.pampai.core.assistant.db.MemoryRepository
@@ -38,6 +39,8 @@ import dev.pampa.pampai.core.assistant.memory.MemoryExtractorFactory
 import dev.pampa.pampai.core.assistant.memory.MemoryVault
 import dev.pampa.pampai.core.assistant.music.FluidifyClient
 import dev.pampa.pampai.core.assistant.permissions.PermissionGate
+import dev.pampa.pampai.core.assistant.personality.InMemoryPersonalityFiles
+import dev.pampa.pampai.core.assistant.personality.PersonalityStore
 import dev.pampa.pampai.core.assistant.receipts.OperationLedger
 import dev.pampa.pampai.core.assistant.receipts.ReceiptActions
 import dev.pampa.pampai.core.assistant.reminders.ReminderRepository
@@ -47,8 +50,12 @@ import dev.pampa.pampai.core.assistant.research.ResearchForeground
 import dev.pampa.pampai.core.assistant.research.ResearchSources
 import dev.pampa.pampai.core.assistant.research.TurnPrivacy
 import dev.pampa.pampai.core.assistant.screen.ScreenContextStore
+import dev.pampa.pampai.core.assistant.settings.InMemorySettingChangesFiles
 import dev.pampa.pampai.core.assistant.settings.PampaiSettings
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
+import dev.pampa.pampai.core.assistant.settings.SettingChangeExecutor
+import dev.pampa.pampai.core.assistant.settings.SettingChangesStore
+import dev.pampa.pampai.core.assistant.settings.SettingPorts
 import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.core.assistant.usage.UsageRepository
 import dev.pampa.pampai.core.assistant.variant.PampaiVariant
@@ -85,6 +92,7 @@ internal class HistoryHarness(
   liveRuntime: AssistantRuntime? = null,
   search: dev.pampa.pampai.core.assistant.search.PampaiSearchEngine? = null,
   http: AiHttp = AiHttp("test"),
+  settingChanges: SettingChangeExecutor? = null,
 ) {
   val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
   val vault = MemoryVault({ AiMemoryBook.open(store, AiMemoryConfig(autoSave = true)) }, Dispatchers.IO)
@@ -115,6 +123,9 @@ internal class HistoryHarness(
   @Volatile var pampai = PampaiSettings(quickCommands = false)
   @Volatile var ai = AiSettings(enabled = true, modelStyle = AiModelStyleChoice(freeOnly = true))
   @Volatile var turnPrivacy: (String) -> TurnPrivacy = { q -> publicTurn(q) }
+
+  /** Le domande lette per decidere una ricerca nelle fonti della persona o i dati del suo profilo. */
+  val researchQuestions = CopyOnWriteArrayList<String>()
   @Volatile var webSearchHandler: (suspend (ChatRequest) -> ChatTurn)? = null
 
   /** Il cancello delle conferme della chat: le prove rispondono da qui. */
@@ -171,10 +182,11 @@ internal class HistoryHarness(
     coEvery { mockFoundation.withLocalTransaction<Any?>(any()) } coAnswers { firstArg<suspend () -> Any?>().invoke() }
     coEvery { mockFoundation.withTurnPrivacy<Any?>(any(), any(), any(), any(), any(), any()) } coAnswers { arg<suspend () -> Any?>(5).invoke() }
     val research = mockk<ResearchForeground>()
-    coEvery { research.select(any(), any(), any()) } returns null
-    coEvery { research.captureTurn(any(), any(), any()) } answers { turnPrivacy(firstArg()) }
+    coEvery { research.select(any(), any(), any()) } answers { researchQuestions += firstArg<String>(); null }
+    coEvery { research.captureTurn(any(), any(), any()) } answers { researchQuestions += firstArg<String>(); turnPrivacy(firstArg()) }
     every { research.guarded(any(), any()) } answers { firstArg() }
     val usage = UsageRepository(db.usageEvents())
+    val personality = PersonalityStore(InMemoryPersonalityFiles())
     engine = AssistantEngine(
       context, runtime, holder, factory, settingsStore, appSettings, conversations, memory,
       attachmentReader, gate,
@@ -184,6 +196,11 @@ internal class HistoryHarness(
       // Nessuna fonte da rileggere: un esito incerto resta incerto.
       mockk<ReceiptActions>(relaxed = true) { coEvery { reconcile(any()) } returns null }, budgets, research,
       freeOnly, PampaiVariant.Release, MemoryExtractorFactory(factory, settingsStore, freeOnly, usage),
+      personality,
+      settingChanges ?: SettingChangeExecutor(
+        appSettings, settingsStore, EngineSettingsStore(context), personality, SettingChangesStore(InMemorySettingChangesFiles()),
+        conversations, SettingPorts.None, System::currentTimeMillis, { java.util.UUID.randomUUID().toString() },
+      ),
     ).also { built -> built.observeAskInput = { askInputs += it } }
   }
 

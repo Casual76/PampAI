@@ -162,6 +162,12 @@ const val RESEARCH_OUTCOME = "research"
 
 private const val TAG = "AssistantEngine"
 
+/** Il titolo provvisorio di una chat nata da un testo di un'altra app, senza parole della persona. */
+const val SHARED_TITLE = "Testo da un'altra app"
+
+/** Oltre, la domanda (col testo che cita) e' materiale da leggere: si parte dal livello profondo, come con un allegato. */
+private const val LONG_QUESTION = 400
+
 /** Gli strumenti che nei loro risultati riportano indirizzi gia' letti, aperti o confermati. */
 private val ADDRESS_TOOLS = setOf("leggi_pagina", "wikipedia", "apri_url")
 
@@ -404,6 +410,9 @@ class AssistantEngine @Inject constructor(
     val registry: ToolRegistry<PampaiToolContext> = catalog.registry
     /** La domanda: per «Rigenera» quella su disco ([beginTurn]). */
     var question: String = request.question
+    /** Le parole della persona dentro [question] ([AssistantRequest.words]): chi decide che cosa ha chiesto legge queste. */
+    var words: String = request.words
+    val quotes: Boolean get() = words != question
     var savedConversationId: Long? = null
     var sessionGeneration = 0L
     var turn: Turn? = null
@@ -432,7 +441,8 @@ class AssistantEngine @Inject constructor(
     /** C9: la generazione della sessione quando il turno parte (una chiusura durante lo stream la fa crescere). */
     val sessionGeneration: Long,
     val started: Turn,
-    val editedShared: Boolean,
+    /** La domanda porta il testo di un'altra app, non confermato (C11/R11): anche corretta o rigenerata. */
+    val shared: Boolean,
     val toolAttempt: LedgerAttempt,
     val guard: RepeatGuard,
   ) {
@@ -521,7 +531,7 @@ class AssistantEngine @Inject constructor(
     if (run.locked || request.fromExternalApp || request.surface == Surface.ASSIST || request.temporary ||
       request.rewrite != null || run.anchor is Anchor.Regenerate
     ) return null
-    if (request.attachments.isNotEmpty() || !SettingUndoPhrases.matches(run.question)) return null
+    if (request.attachments.isNotEmpty() || run.quotes || !SettingUndoPhrases.matches(run.words)) return null
     if (conversations.conversation(turn.conversationId)?.temporary == true) return null
     return settingChanges.voiceUndo(turn.conversationId, turn.historyLeafId)?.reply
   }
@@ -567,15 +577,16 @@ class AssistantEngine @Inject constructor(
     val settings = settingsStore.current()
     // Il comando rapido prima di tutto, anche prima dei servizi: "timer di 10 minuti" non ha
     // bisogno di un modello, e deve funzionare pure senza chiavi e senza rete.
-    // Una domanda nuova o corretta ("modifica e rinvia"), non un "rigenera", che chiede il modello.
-    if (request.attachments.isEmpty() && run.anchor !is Anchor.Regenerate && request.override == null && pampaiSettings.current().quickCommands) {
+    // Una domanda nuova o corretta ("modifica e rinvia"), non un "rigenera", che chiede il modello. Con un testo citato non
+    // e' piu' un comando, come con un allegato.
+    if (request.attachments.isEmpty() && !run.quotes && run.anchor !is Anchor.Regenerate && request.override == null && pampaiSettings.current().quickCommands) {
       val quick = runQuick(request, started, run.live, settings.actionsEnabled, run.registry, run.now, begun) { run.traced = it }
       if (quick != null) {
         saver.cancelAndJoin()
         return quick
       }
     }
-    if (!run.locked && request.attachments.isEmpty()) {
+    if (!run.locked && request.attachments.isEmpty() && !run.quotes) {
       answerResearch(run, begun, saver)?.let { return it }
     }
     val history = prepareHistory(run, begun, settings)
@@ -634,7 +645,8 @@ class AssistantEngine @Inject constructor(
     val conversationId = request.conversationId?.takeIf { conversations.conversation(it) != null }
       // La temporanea si decide qui, alla nascita: dalla domanda dopo e' la riga su disco a dirlo.
       ?: conversations.createConversation(
-        question,
+        // Il titolo provvisorio e' delle parole della persona, non del testo che cita.
+        if (run.quotes) run.words.ifBlank { SHARED_TITLE } else question,
         run.now,
         source = when {
           request.source != "app" -> request.source
@@ -667,28 +679,36 @@ class AssistantEngine @Inject constructor(
     currentCoroutineContext().ensureActive()
     // R11: salva su disco la provenienza `share` della domanda (e la propaga anche su «Modifica e rinvia» di un
     // messaggio condiviso) per preservarla su «Rigenera» e «Modifica e rinvia» anche dopo riavvio.
-    val editedShared = anchor is Anchor.Edit && (
-      withContext(Dispatchers.IO) { shareProvenance.isShared(conversationId, anchor.replacing) } ||
-        (conversations.conversation(conversationId)?.source == "share" && conversations.isFirstUserMessage(conversationId, anchor.replacing))
-      )
-    if (!request.shareConfirmed && ((request.source == "share" && anchor !is Anchor.Regenerate) || editedShared)) {
+    val savedShared = when (anchor) {
+      is Anchor.Edit -> conversations.isSharedQuestion(conversationId, anchor.replacing)
+      is Anchor.Regenerate -> conversations.isSharedQuestion(conversationId, started.questionId)
+      Anchor.Continue -> false
+    }
+    val shared = !request.shareConfirmed && (request.source == "share" || savedShared)
+    if (shared && anchor !is Anchor.Regenerate) {
       withContext(Dispatchers.IO) { shareProvenance.markShared(conversationId, started.questionId) }
     }
     // C8: una modifica o una rigenerazione cambia il ramo attivo: i dopo-turno rimasti sul ramo vecchio si fermano.
     if (anchor is Anchor.Edit || anchor is Anchor.Regenerate) invalidateAfterTurn(conversationId)
     // Rigenera e modifica: la domanda e i suoi allegati sono quelli su disco (per "modifica" gli
     // allegati ricopiati sul messaggio nuovo), non cio' che la UI si e' ricordata di passare.
-    if (anchor is Anchor.Regenerate) conversations.message(started.questionId)?.text?.let { run.question = it }
+    if (anchor is Anchor.Regenerate) conversations.message(started.questionId)?.text?.let {
+      run.question = it
+      run.words = it
+    }
+    // Di un messaggio salvato con un testo di altri non si sa quali parole erano della persona: vale tutto come testo di altri.
+    if (savedShared || anchor is Anchor.Regenerate && request.source == "share") run.words = ""
     val attached = if (anchor !is Anchor.Continue) conversations.pendingAttachmentsOf(started.questionId) else request.attachments
-    run.request = request.copy(question = run.question, attachments = attached)
-    // Dopo una risposta interrotta il registro guarda anche le azioni gia' partite li'. Un testo condiviso non e' un ordine.
+    run.request = request.copy(question = run.question, attachments = attached, words = run.words)
+    // Dopo una risposta interrotta il registro guarda anche le azioni gia' partite li'. Rifarle lo chiedono solo le parole della
+    // persona; a cercare piu' indietro basta un messaggio che dice di continuare, chiunque l'abbia scritto: si chiede di piu'.
     val interrupted = conversations.interruptedBefore(started) { RepeatWishes.of(it) == RepeatWish.CONTINUE }
       .takeIf { it.isNotEmpty() }
-      ?.let { InterruptedBefore(it, if (request.source == "share" && !request.shareConfirmed) RepeatWish.UNCLEAR else RepeatWishes.of(run.question)) }
+      ?.let { InterruptedBefore(it, RepeatWishes.of(run.words)) }
     val toolAttempt = operationLedger.attempt(started.conversationId, started.questionId.toString(), started.assistantId, isWrite = { SourceBridgePolicy.actionFor(it, registry.find(it)?.isAction == true) }, interrupted = interrupted, reconcile = receiptActions::reconcile)
     // A voce, da bloccato o da un'altra app il foglio di una ripetizione non si puo' mostrare.
     val canAsk = request.mode != AskMode.VOICE && !run.locked && !request.fromExternalApp && request.surface != Surface.ASSIST
-    return BegunTurn(conversationId, sessionGeneration, started, editedShared, toolAttempt, RepeatGuard(toolAttempt, canAsk))
+    return BegunTurn(conversationId, sessionGeneration, started, shared, toolAttempt, RepeatGuard(toolAttempt, canAsk))
   }
 
   /**
@@ -729,7 +749,7 @@ class AssistantEngine @Inject constructor(
   private suspend fun answerResearch(run: AnswerRun, begun: BegunTurn, saver: Job): ExecutionResult? {
     val anchor = run.anchor
     val request = run.request
-    val question = run.question
+    val question = run.words
     val conversationId = begun.conversationId
     val started = begun.started
     val now = run.now
@@ -770,11 +790,11 @@ class AssistantEngine @Inject constructor(
     val conversationId = begun.conversationId
     val started = begun.started
     val temporaryConversation = request.temporary || conversations.conversation(conversationId)?.temporary == true
-    val plannedProfileQuery = dev.pampa.pampai.core.assistant.research.ResearchQuestionPlanner.profileQuery(question)
+    val plannedProfileQuery = dev.pampa.pampai.core.assistant.research.ResearchQuestionPlanner.profileQuery(run.words)
     val profileQuery = plannedProfileQuery?.let { planned -> request.profileQuery?.let { supplied ->
       supplied.copy(fields = supplied.fields.filter { it in planned.fields })
     } ?: planned }?.takeIf { it.fields.isNotEmpty() }
-    val turnPrivacy = research.captureTurn(question, profileQuery, !run.locked && !temporaryConversation)
+    val turnPrivacy = research.captureTurn(run.words, profileQuery, !run.locked && !temporaryConversation)
     run.privacy = turnPrivacy
     var parts = request.attachments.map { it.toPart() }
     val dispatchAttempt = java.util.UUID.randomUUID().toString()
@@ -847,19 +867,13 @@ class AssistantEngine @Inject constructor(
     val stored = conversations.conversation(conversationId)
     // C11/R11: la guardia protegge il turno condiviso non confermato, «Modifica e rinvia» su quel messaggio e la
     // sua rigenerazione (anche dopo riavvio o interruzione prima del marcatore sulla prima domanda di una chat share).
-    val isShareUnconfirmed = !request.shareConfirmed && (
-      request.source == "share" ||
-        begun.editedShared ||
-        (anchor is Anchor.Regenerate && (
-          withContext(Dispatchers.IO) { shareProvenance.isShared(conversationId, started.questionId) } ||
-            (stored?.source == "share" && conversations.isFirstUserMessage(conversationId, started.questionId))
-          ))
-      )
+    val isShareUnconfirmed = begun.shared
     val priorToolNames = history.conversation.exchanges.flatMap { exchange ->
       exchange.messages.filterIsInstance<dev.antigravity.fluidengine.ai.provider.Message.ToolResult>().map { it.name }
     }
     val earlier = conversations.earlierReadings(conversationId, started.questionId)
     val priorOthersSource = PersonalityProvenance.priorOthersLabel(priorToolNames) ?: earlier.interruptedOthers
+      ?: PersonalityProvenance.SHARED_TEXT.takeIf { earlier.shared }
     val toolContext = PampaiToolContext(
       app = context, zone = history.zone, locale = Locale.getDefault(), now = System::currentTimeMillis,
       surface = request.surface, mode = request.mode, actionsEnabled = settings.actionsEnabled,
@@ -875,7 +889,7 @@ class AssistantEngine @Inject constructor(
       // solo per `webSearch = true` sullo stesso provider).
       webSearchViaProvider = remote.isEnabled(PampaiFlags.WebSearch) && pampaiSettings.current().webSearchViaProvider,
       variant = variant,
-      userQuestion = run.question,
+      userQuestion = run.words,
       locked = run.locked,
       fromExternalApp = request.fromExternalApp,
       untrustedInput = isShareUnconfirmed,
@@ -920,7 +934,7 @@ class AssistantEngine @Inject constructor(
       readSource = firstOfOthers(listOfNotNull(sourceOf(tools) { ProfileFieldLabels.appLabel(context, it) }) + earlier.interruptedSources),
       shared = earlier.shared,
       attached = history.parts.isEmpty() && exchanges.any { it.attachments.isNotEmpty() },
-      texts = exchanges.map { it.question } +
+      texts = earlier.ownQuestions +
         exchanges.flatMap { it.messages }.filterIsInstance<Message.ToolResult>().filter { it.name in ADDRESS_TOOLS }.map { it.content },
       addresses = earlier.addresses,
     )
@@ -939,6 +953,7 @@ class AssistantEngine @Inject constructor(
   ): PreparedAsk {
     val request = run.request
     val question = run.question
+    val words = run.words
     val locked = run.locked
     val catalog = run.catalog
     val registry = run.registry
@@ -947,13 +962,13 @@ class AssistantEngine @Inject constructor(
     val parts = history.parts
     val first = history.first
     val stored = tools.stored
-    val storedKnowledgeAllowed = dev.pampa.pampai.core.assistant.research.ResearchQuestionPlanner.storedKnowledgeAllowed(question)
+    val storedKnowledgeAllowed = dev.pampa.pampai.core.assistant.research.ResearchQuestionPlanner.storedKnowledgeAllowed(words)
     val session = sessionMemories[conversationId]?.takeIf { it.generation == begun.sessionGeneration }
     val memoryUsed = !(locked || request.fromExternalApp || !storedKnowledgeAllowed)
     val memorySnapshot = if (!memoryUsed) {
       SessionMemoryResult("", emptyList(), session?.shown.orEmpty())
     } else {
-      resolveSessionMemory(session, question, history.zone, run.now)
+      resolveSessionMemory(session, words, history.zone, run.now)
     }
     // C2/R2: un fatto della ricerca gia' nel prompt della memoria non entra due volte; e quando la cassaforte e'
     // pronta, `aria_profile` non reinserisce fatti assenti, sostituiti o corretti diversamente nel book vivo.
@@ -1013,7 +1028,7 @@ class AssistantEngine @Inject constructor(
     // F12.pampai.6b2 (§ 5.3): il contesto che resta nella storia si ricostruisce senza ricordi e senza la risposta da
     // riscrivere; senza variante e' identico a `stripMemoryFromTurnContext(turnContextText)` (RewritePromptTest).
     val strippedTurnContextText = PromptBuilder.strippedTurnContext(promptContext)
-    val pre = PreRouter(catalog.preRules).decide(question, settings.actionsEnabled, parts.isNotEmpty())
+    val pre = PreRouter(catalog.preRules).decide(words, settings.actionsEnabled, parts.isNotEmpty() || question.length > LONG_QUESTION)
     // Da bloccato solo i gruppi che il catalogo ridotto ha davvero: un gruppo tolto non si apre
     // passando dal pre-router.
     val preGroups = if (locked) pre.groups.filterTo(LinkedHashSet()) { it in registry.groups } else pre.groups
@@ -1029,7 +1044,7 @@ class AssistantEngine @Inject constructor(
       style = settings.modelStyle,
     ) { ThinkingPolicy.heuristic(deep, pre.confident, parts.isNotEmpty(), question) }
     val requestRegistry = if (first.catalogue?.chat(first.chatModel)?.supportsTools == false ||
-      dev.pampa.pampai.core.assistant.research.ResearchQuestionPlanner.onlyProvidedContent(question))
+      dev.pampa.pampai.core.assistant.research.ResearchQuestionPlanner.onlyProvidedContent(words))
       ToolRegistry<PampaiToolContext>(emptyList(), emptyList()) else registry
     // Il conto a fine risposta viene dall'engine (`AskResult.lastCallUsage`, F12.pampai.2a): qui solo i consumi.
     val usageSink = AiUsageSink { event -> usage.onTurn(event) }
@@ -1290,7 +1305,7 @@ class AssistantEngine @Inject constructor(
     val isTemporary = stored?.temporary == true || request.temporary
     // C11: la lista unica dei lettori esterni (MemoryProvenance), le app di mezzo e gli strumenti usati.
     val hasExternalReads = readsExternal(toolContext, result)
-    val onlyProvided = dev.pampa.pampai.core.assistant.research.ResearchQuestionPlanner.onlyProvidedContent(question)
+    val onlyProvided = dev.pampa.pampai.core.assistant.research.ResearchQuestionPlanner.onlyProvidedContent(run.words)
     // C7/R4: la provenienza verificata di questo turno, per la risposta di prima del dopo-turno che verra'.
     // Se il turno ha usato ricordi di fonte nel prompt generico (`sourcedInPrompt`), la risposta non va all'estrattore.
     val turnSafe = !turnPrivacy.privateTurn && !hasExternalReads && history.parts.isEmpty() && !isShareUnconfirmed &&
@@ -1326,11 +1341,11 @@ class AssistantEngine @Inject constructor(
       !request.fromExternalApp &&
       !hasExternalReads &&
       !deviceLocked() &&
-      AiMemorySignals.mayCarryFacts(question)
+      AiMemorySignals.mayCarryFacts(run.words)
     if (canExtractAfterTurn) {
       val memoryTurn = AiMemoryTurn(
         conversationId = conversationId,
-        userText = question,
+        userText = run.words,
         previousAnswer = history.previousAnswer,
         atMillis = finished,
         temporary = false,
@@ -1350,7 +1365,7 @@ class AssistantEngine @Inject constructor(
       // Prima chi ha appena risposto: se il primo della lista era al limite per la domanda,
       // lo e' anche per il titolo, e chiederglielo lo stesso vuol dire non avere il titolo.
       val forTitle = ordered.sortedBy { it.provider.id != result.provider }
-      launchTitle(conversationId, request.modelPolicy, question, result.answer, forTitle)
+      launchTitle(conversationId, request.modelPolicy, run.words, result.answer, forTitle)
     }
     return ExecutionResult(conversationId, question, result.answer, null, cancelled = false)
   }
@@ -1528,7 +1543,7 @@ class AssistantEngine @Inject constructor(
     begun: BegunTurn,
     onContext: (PampaiToolContext) -> Unit,
   ): ExecutionResult? {
-    val match = QuickCommands.match(request.question, java.time.LocalTime.now()) { AppLauncher.isCalled(context, it) } ?: return null
+    val match = QuickCommands.match(request.words, java.time.LocalTime.now()) { AppLauncher.isCalled(context, it) } ?: return null
     val tool = match.tool?.let { name -> registry.find(name) ?: return null }
     // Dal telefono bloccato solo quello che non tocca dati personali: aprire un'app no.
     if (request.surface == Surface.SESSION && (request.locked || screen.current?.lockscreen == true) && match.kind == QuickCommands.Kind.OPEN_APP) return null
@@ -1858,7 +1873,7 @@ class AssistantEngine @Inject constructor(
             model = ready.model(ModelTier.ROUTER),
             messages = listOf(
               Message.System("Scrivi un titolo di 3-6 parole, in italiano, senza punteggiatura finale e senza virgolette, per questa conversazione. Rispondi solo con il titolo."),
-              Message.User("Domanda: ${question.take(400)}\nRisposta: ${answer.take(600)}"),
+              Message.User((if (question.isBlank()) "" else "Domanda: ${question.take(400)}\n") + "Risposta: ${answer.take(600)}"),
             ),
             reasoning = ReasoningLevel.NONE,
             maxOutputTokens = 24,
