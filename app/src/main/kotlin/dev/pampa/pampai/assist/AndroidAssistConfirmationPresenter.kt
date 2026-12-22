@@ -9,6 +9,7 @@ import androidx.core.app.NotificationCompat
 import dev.pampa.pampai.R
 import dev.pampa.pampai.core.assistant.assist.AssistConfirmationPresenter
 import dev.pampa.pampai.core.assistant.assist.AssistPendingConfirmation
+import dev.pampa.pampai.core.assistant.assist.texts.TestoDiAltri
 
 /**
  * F12.pampai.4d (P-02, scelta UX di Alessio dell'8/12, opzione 1) · Come PampAI mostra il sì di una scrittura confermata

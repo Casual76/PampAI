@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import dev.pampa.pampai.core.assistant.assist.AssistConfirmationBroker
 import dev.pampa.pampai.core.assistant.assist.AssistPendingConfirmation
+import dev.pampa.pampai.core.assistant.assist.texts.TestoDiAltri
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
