@@ -1,11 +1,11 @@
 package dev.pampa.pampai.feature.assistant.assist
 
-import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.bridge.ReadyState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
 import dev.pampa.pampai.core.assistant.assist.files.AssistFileChatService
+import dev.pampa.pampai.core.assistant.assist.files.AssistPendingQuestions
 import dev.pampa.pampai.core.assistant.db.ASSIST_SOURCE_TEXT
 import dev.pampa.pampai.core.assistant.db.AssistChatEntity
 import dev.pampa.pampai.core.assistant.db.AssistChatTurnEntity
@@ -53,13 +53,13 @@ class AssistFileChatStopTest {
   )
 
   private fun viewModel(
-    saved: SavedStateHandle = SavedStateHandle(),
+    questions: AssistPendingQuestions = AssistPendingQuestions(null),
     ask: suspend (String, () -> Unit, (String) -> Unit) -> AssistFileChatService.Outcome,
   ) = AssistFileChatViewModel(
     chatId = CHAT, context = ApplicationProvider.getApplicationContext(),
     hostProvider = { PampaiAssistHosting.build(ApplicationProvider.getApplicationContext(), { _, _ -> }, null, { ReadyState(true) }, devBuild = true) },
     chatFlow = rows, turnsFlow = turns, ask = { _, question, queued, text -> ask(question, queued, text) },
-    check = { null }, setToolsEnabled = { _, _ -> true }, deleteChat = { true }, costOf = { null }, saved = saved,
+    check = { null }, setToolsEnabled = { _, _ -> true }, deleteChat = { true }, costOf = { null }, questions = questions,
   )
 
   /** La pagina guarda lo stato, come sul telefono: il ViewModel aspetta che il turno salvato si veda. */
@@ -108,7 +108,7 @@ class AssistFileChatStopTest {
       vm.state.first { it.queued }
       vm.stop()
       assertEquals("Domanda in fila", vm.state.first { !it.busy }.returned)
-      vm.questionTaken()
+      assertEquals("Domanda in fila", vm.takeReturned())
       assertNull(vm.state.first { it.returned == null }.returned)
     }
   }
@@ -144,13 +144,13 @@ class AssistFileChatStopTest {
   /** Il processo muore mentre Aria risponde: la domanda, se non e' nella chat, torna nel campo. */
   @Test
   fun processDeathGivesTheQuestionBack() {
-    val saved = SavedStateHandle()
-    val first = viewModel(saved) { _, _, _ -> awaitCancellation() }
+    val questions = AssistPendingQuestions(null)
+    val first = viewModel(questions) { _, _, _ -> awaitCancellation() }
     watching(first) {
       first.send("Domanda interrotta")
       first.state.first { it.busy }
     }
-    val again = viewModel(SavedStateHandle(saved.keys().associateWith { saved.get<Any?>(it) })) { _, _, _ -> error("non parte da sola") }
+    val again = viewModel(AssistPendingQuestions(null).also { disk -> questions.of(CHAT).forEach { disk.add(CHAT, it.text) } }) { _, _, _ -> error("non parte da sola") }
     watching(again) { assertEquals("Domanda interrotta", again.state.first { it.returned != null }.returned) }
   }
 

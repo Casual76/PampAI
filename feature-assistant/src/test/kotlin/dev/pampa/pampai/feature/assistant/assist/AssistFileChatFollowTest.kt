@@ -1,12 +1,14 @@
 package dev.pampa.pampai.feature.assistant.assist
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -17,6 +19,8 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import dev.antigravity.fluidengine.foundation.EngineSettings
+import dev.antigravity.fluidengine.ui.fluid.FluidMotionPolicy
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
 import dev.pampa.pampai.feature.assistant.chat.AriaChatStrings
 import dev.pampa.pampai.feature.assistant.chat.CHAT_JUMP_LABEL
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
@@ -141,6 +145,32 @@ class AssistFileChatFollowTest {
     rule.onNodeWithContentDescription("Chat non fidata").assertIsDisplayed().performClick()
     rule.waitForIdle()
     rule.onNodeWithText("Strumenti bloccati").assertIsDisplayed()
+  }
+
+  /** Con «Riduci movimento» la pagina non scorre fino in cima: ci si trova. */
+  @Test
+  fun reducedMotionJumpsToTheExplanation() {
+    state = state.copy(untrusted = true)
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        CompositionLocalProvider(LocalFluidMotionPolicy provides FluidMotionPolicy(durationScale = 0f)) {
+          AssistFileChatScreen(state = state, onBack = {}, onSend = {}, onToolsChange = {}, onDelete = {})
+        }
+      }
+    }
+    rule.waitForIdle()
+    rule.mainClock.autoAdvance = false
+    rule.onNodeWithContentDescription("Chat non fidata").performClick()
+    val top = rule.onNodeWithText("Chat dei file · App di prova")
+    val last = rule.onNodeWithText("Risposta di prova 12.")
+    var onTheWay = 0
+    repeat(120) {
+      if (top.isDisplayed()) return@repeat
+      rule.mainClock.advanceTimeByFrame()
+      if (!last.isDisplayed() && !top.isDisplayed()) onTheWay++
+    }
+    top.assertIsDisplayed()
+    assertTrue("nessun fotogramma a meta' strada: $onTheWay", onTheWay <= 1)
   }
 
   private companion object {

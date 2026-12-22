@@ -130,7 +130,7 @@ fun AssistFileChatRoute(
     onBack = leave,
     onSend = viewModel::send,
     onStop = viewModel::stop,
-    onQuestionTaken = viewModel::questionTaken,
+    takeReturned = viewModel::takeReturned,
     onToolsChange = viewModel::setTools,
     onDelete = viewModel::delete,
     onChangePages = viewModel::explainPages,
@@ -168,22 +168,22 @@ internal fun AssistFileChatScreen(
   onDismissError: () -> Unit = {},
   onDismissNotice: () -> Unit = {},
   onStop: () -> Unit = {},
-  onQuestionTaken: () -> Unit = {},
+  takeReturned: () -> String? = { state.returned },
 ) {
   val composer = rememberComposerState(state.chatId)
-  LaunchedEffect(state.returned) {
-    val question = state.returned ?: return@LaunchedEffect
-    composer.text = if (composer.text.isBlank()) question else question + "\n\n" + composer.text
-    onQuestionTaken()
+  LaunchedEffect(state.returned, state.returnedCount) {
+    val question = if (state.returned == null) null else takeReturned()
+    if (question != null) composer.text = if (composer.text.isBlank()) question else question + "\n\n" + composer.text
   }
   var confirmDelete by remember { mutableStateOf(false) }
 
   // La stessa lista della chat. Il seguito parte quando la chat e' letta: prima «il fondo» sarebbe quello di una pagina vuota.
   val scroll = rememberFluidChatScroll("file-${state.chatId}")
   val scope = rememberCoroutineScope()
+  val reducedMotion = LocalFluidMotionPolicy.current.reducedMotion
   if (state.loaded) ChatFollow(scroll)
   LaunchedEffect(state.busy, state.returned) { if (!state.busy && state.returned != null) scroll.cancelReveal() }
-  val turns = remember(state.turns, state.busy, state.asking, state.streaming) { state.turns + listOfNotNull(state.liveTurn()) }
+  val turns = remember(state.turns, state.busy, state.closing, state.asking, state.streaming) { state.turns + listOfNotNull(state.liveTurn()) }
 
   // F12.pampai.6b1 (§ 8) · L'aptica: niente tick per carattere (e' una chat nata in un'altra app). Qui non c'e' un
   // `AssistantState`: gli eventi nascono dal passaggio di `busy` da vero a falso visto con la pagina aperta, mai al
@@ -225,7 +225,9 @@ internal fun AssistFileChatScreen(
     modifier = Modifier.drawWithContent { if (scroll.positioned) drawContent() }.testTag(ASSIST_CHAT_LIST_TAG),
     toolbar = {
       // La chat si apre in fondo, lontano dagli avvisi in cima: che non e' fidata lo dice anche la barra, e il tocco ci porta.
-      if (state.untrusted) button("non-fidata", FluidIcons.Warning, UNTRUSTED_CHAT, onClick = { scope.launch { scroll.list.animateScrollToItem(0) } })
+      if (state.untrusted) button("non-fidata", FluidIcons.Warning, UNTRUSTED_CHAT, onClick = {
+        scope.launch { if (reducedMotion) scroll.list.scrollToItem(0) else scroll.list.animateScrollToItem(0) }
+      })
       button("elimina-chat", FluidIcons.Delete, DELETE_CHAT, onClick = { confirmDelete = true })
     },
     overlay = { stack ->
@@ -473,7 +475,7 @@ private fun AssistFileChatUi.nextSeq(): Int = (turns.maxOfOrNull { it.seq } ?: 0
 private fun assistTurnKey(seq: Int): String = "turn-$seq"
 
 /** La domanda in corso come ultimo turno: quella appena mandata e la risposta che arriva. Null se Aria non sta rispondendo. */
-private fun AssistFileChatUi.liveTurn(): AssistFileChatTurnUi? = if (!busy) null else AssistFileChatTurnUi(
+private fun AssistFileChatUi.liveTurn(): AssistFileChatTurnUi? = if (!busy || closing) null else AssistFileChatTurnUi(
   seq = nextSeq(), fromApp = false, question = asking.orEmpty(), answer = streaming.orEmpty(), outcome = RUNNING, atMillis = 0L,
 )
 

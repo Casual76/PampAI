@@ -16,7 +16,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
-import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.bridge.ReadyState
 import dev.antigravity.fluidengine.foundation.EngineSettings
@@ -174,7 +173,6 @@ class AssistImportUiTest {
       context = ApplicationProvider.getApplicationContext(),
       hostProvider = { host },
       chatFlow = rows,
-      saved = SavedStateHandle(),
       turnsFlow = flowOf(turns),
       ask = { _, _, _, _ -> AssistFileChatService.Outcome.Done("Fatto.") },
       check = {

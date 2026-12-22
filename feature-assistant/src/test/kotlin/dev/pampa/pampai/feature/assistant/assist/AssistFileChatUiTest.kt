@@ -39,7 +39,6 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.lifecycle.SavedStateHandle
 import dev.pampa.pampai.feature.assistant.chat.AriaChatStrings
 import dev.pampa.pampai.feature.assistant.chat.QuietMagnifier
 import kotlinx.coroutines.awaitCancellation
@@ -395,7 +394,6 @@ class AssistFileChatUiTest {
       context = ApplicationProvider.getApplicationContext(),
       hostProvider = { host },
       chatFlow = rows,
-      saved = SavedStateHandle(),
       turnsFlow = flowOf(turns),
       ask = { _, _, _, _ -> AssistFileChatService.Outcome.Done("Risposta inventata.") },
       check = check,
@@ -583,7 +581,7 @@ class AssistFileChatUiTest {
       PampaiTheme(settings = EngineSettings()) {
         AssistFileChatScreen(
           state = state, onBack = {}, onSend = { state = state.copy(busy = true, asking = it) }, onToolsChange = {}, onDelete = {},
-          onQuestionTaken = { state = state.copy(returned = null) },
+          takeReturned = { state.returned.also { state = state.copy(returned = null) } },
         )
       }
     }

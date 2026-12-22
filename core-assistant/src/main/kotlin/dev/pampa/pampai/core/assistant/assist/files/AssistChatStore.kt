@@ -96,6 +96,8 @@ class AssistChatStore internal constructor(
    * (anche da una revoca o da «Svuota tutto») ne esce subito. Null: nessun indice (le prove di .4b/.4c/.19).
    */
   private val search: () -> PampaiSearchEngine? = { null },
+  /** Le domande scritte in PampAI e non ancora arrivate nella chat: se ne vanno con lei. */
+  private val questions: AssistPendingQuestions? = null,
 ) : AiAssistChatStore, AssistPendingDeletes {
 
   @Inject constructor(
@@ -104,6 +106,7 @@ class AssistChatStore internal constructor(
     storage: dagger.Lazy<PampaiAssistFileStorage>,
     pdfPages: dagger.Lazy<PdfBoxAssistPdfPages>,
     search: dagger.Lazy<PampaiSearchEngine>,
+    questions: AssistPendingQuestions,
   ) : this(
     database = { database.get() },
     ready = { startup.usable },
@@ -112,6 +115,7 @@ class AssistChatStore internal constructor(
     copies = { storage.get() },
     pdfPages = { pdfPages.get() },
     search = { search.get() },
+    questions = questions,
   )
 
   private val startupDepth = AtomicInteger()
@@ -622,6 +626,7 @@ class AssistChatStore internal constructor(
       database().assistImportedThreads().deleteByChatId(chatId)
       delete(chatId)
     }
+    questions?.forget(chatId)
     // F12.pampai.6a: fuori subito anche dall'indice di ricerca (elimina dalla pagina, revoca, «Svuota tutto»).
     indexed { removeAssistChat(chatId) }
   }
