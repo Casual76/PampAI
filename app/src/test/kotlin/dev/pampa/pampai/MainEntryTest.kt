@@ -239,9 +239,93 @@ class MainEntryTest {
   private fun shared() = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "testo condiviso finto")
   private fun voice() = Intent(Intent.ACTION_VIEW).putExtra(MainActivity.EXTRA_VOICE, true).putExtra(MainActivity.EXTRA_NEW, true)
 
-  /** Lo stato come lo ritrova un processo nuovo: stesse chiavi, valori di prima. */
-  private fun afterProcessDeath(state: androidx.lifecycle.SavedStateHandle) =
-    androidx.lifecycle.SavedStateHandle(state.keys().associateWith { "processo precedente" })
+  /** Lo stato come lo ritrova un processo nuovo: tutti i valori di prima, e il segno del processo che non è più questo. */
+  private fun afterProcessDeath(state: androidx.lifecycle.SavedStateHandle) = androidx.lifecycle.SavedStateHandle(
+    state.keys().associateWith { key -> if (key == "pampai.entry.process") "processo precedente" else state.get<Any?>(key) })
+
+  private fun notice(chat: Long) = Intent(Intent.ACTION_MAIN).putExtra(
+    dev.pampa.pampai.core.assistant.service.AssistantNotifications.EXTRA_CONVERSATION, chat)
+
+  /** L'app aperta da una condivisione già usata: poi arriva [later] e Android la chiude prima che le pagine lo usino. */
+  private fun killedAfter(vararg later: Intent): androidx.lifecycle.SavedStateHandle {
+    val state = androidx.lifecycle.SavedStateHandle()
+    val first = EntryHolderViewModel(state)
+    first.created(MainActivity.entryOf(shared()))
+    first.consume(first.pending.value!!.stamp)
+    later.forEach { first.accept(MainActivity.entryOf(it)) }
+    return afterProcessDeath(state)
+  }
+
+  private fun reopened(state: androidx.lifecycle.SavedStateHandle) =
+    EntryHolderViewModel(state).also { it.created(MainActivity.entryOf(shared()), replayed = true) }
+
+  /** Revisione del 22/12: un avviso appena toccato si apre anche se Android chiude l'app prima che la pagina lo usi. */
+  @Test fun noticePendingAtDeathOpensItsChat() {
+    val state = killedAfter(notice(34L))
+    val back = reopened(state)
+    assertEquals("avviso ancora in attesa", 34L, back.pending.value?.conversationId)
+    assertNull("la condivisione vecchia non riparte", back.pending.value?.sharedText)
+    // Chiusa di nuovo prima dell'uso: ancora quella chat, e mai l'intent vecchio.
+    val state2 = afterProcessDeath(state)
+    val again = reopened(state2)
+    assertEquals(34L, again.pending.value?.conversationId)
+    assertNull(again.pending.value?.sharedText)
+    // Usata: non torna più.
+    again.consume(again.pending.value!!.stamp)
+    val later = reopened(afterProcessDeath(state2))
+    assertNull(later.pending.value?.conversationId)
+    assertTrue(later.pending.value!!.newChat)
+  }
+
+  @Test fun lastPendingEntryWins() {
+    assertEquals(35L, reopened(killedAfter(notice(34L), notice(35L))).pending.value?.conversationId)
+    assertTrue(reopened(killedAfter(notice(34L), Intent().putExtra(MainActivity.EXTRA_LAST, true))).pending.value!!.last)
+    val home = reopened(killedAfter(notice(34L), Intent().putExtra(MainActivity.EXTRA_HOME, true))).pending.value!!
+    assertTrue(home.home)
+    assertNull(home.conversationId)
+    // Un consumo in ritardo, della richiesta di prima, non toglie quella nuova.
+    val state = androidx.lifecycle.SavedStateHandle()
+    val holder = EntryHolderViewModel(state)
+    holder.created(MainActivity.entryOf(notice(1L)))
+    val old = holder.pending.value!!.stamp
+    holder.accept(MainActivity.entryOf(notice(34L)))
+    holder.consume(old)
+    assertEquals(34L, reopened(afterProcessDeath(state)).pending.value?.conversationId)
+  }
+
+  /** Quello che vale una volta sola non si salva: microfono, testo condiviso, chat aperta col biglietto di un'altra app. */
+  @Test fun onlyTheDestinationIsSaved() {
+    val spoken = killedAfter(notice(34L), voice())
+    assertFalse(reopened(spoken).pending.value!!.voice)
+    assertNull(reopened(killedAfter(notice(34L), voice())).pending.value!!.conversationId)
+
+    val text = "un testo condiviso, inventato e riservato"
+    val share = killedAfter(notice(34L), Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text))
+    val gate = killedAfter(notice(34L), gateIntent("chat-weather-45", "dev.pampa.fluidweather"))
+    listOf(share, gate).forEach { state ->
+      val values = state.keys().map { state.get<Any?>(it).toString() }
+      assertFalse("$values", values.any { it.contains("riservato") || it.contains("chat-weather") || it.contains("fluidweather") || it.contains("34") })
+      val entry = reopened(state).pending.value!!
+      assertTrue(entry.newChat)
+      assertNull(entry.sharedText)
+      assertNull(entry.assistChatId)
+      assertNull(entry.conversationId)
+    }
+  }
+
+  /** La chiave provvisoria di una chat non ancora salvata vale solo nel processo che l'ha data. */
+  @Test fun provisionalChatKeyDiesWithTheProcess() {
+    val back = reopened(killedAfter(notice(-345L))).pending.value!!
+    assertNull(back.conversationId)
+    assertTrue(back.newChat)
+    val state = androidx.lifecycle.SavedStateHandle()
+    val first = EntryHolderViewModel(state)
+    first.created(null)
+    first.consume(first.pending.value!!.stamp)
+    first.accept(MainActivity.entryOf(notice(-345L)))
+    val sameProcess = EntryHolderViewModel(state).also { it.created(null, replayed = true) }
+    assertEquals(-345L, sameProcess.pending.value?.conversationId)
+  }
 
   @Test fun replayIsStateOrRecents() {
     val recents = shared().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
