@@ -37,11 +37,13 @@ class TranscribeChoiceActivity : FinestraActivity() {
 
   private fun ask(choices: TranscribeChoices, sheet: TranscribeChoices.Sheet) {
     var rememberModel by mutableStateOf(false)
+    // Due scelte stanno col «no» a sinistra, come nelle altre conferme ([AssistGateActivity]).
+    val options = if (sheet.options.size == 2 && sheet.options.last().id == TranscribeChoices.CANCEL) sheet.options.reversed() else sheet.options
     mostra(
       Finestra(
         titolo = sheet.title,
         messaggio = sheet.message,
-        tasti = sheet.options.map { option ->
+        tasti = options.map { option ->
           Finestra.Tasto(option.label) {
             save(choices, sheet, if (rememberModel && option.id == TranscribeChoices.CONFIRM) TranscribeChoices.REMEMBER else option.id)
           }

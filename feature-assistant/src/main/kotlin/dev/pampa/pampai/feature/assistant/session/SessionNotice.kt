@@ -104,7 +104,7 @@ internal fun SessionNotice(
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           // Si tocca solo il testo, e solo se toccarlo la manda via: i tasti della riga gli stanno accanto, non dentro.
           modifier = if (notice == null) Modifier else {
-            Modifier.fluidPressable(onClick = onDismiss, role = Role.Button, haptic = null).fillMaxWidth().heightIn(min = 48.dp).wrapContentHeight()
+            Modifier.fluidPressable(onClick = onDismiss, role = Role.Button, haptic = null).fillMaxWidth().heightIn(min = 48.dp).wrapContentHeight().padding(vertical = 4.dp)
           },
         )
         if (keys) FluidPillAction(Icons.Rounded.Key, OPEN_KEYS_LABEL, onClick = onOpenKeys)
