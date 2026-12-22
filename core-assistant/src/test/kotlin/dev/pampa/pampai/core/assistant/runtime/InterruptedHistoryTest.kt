@@ -170,6 +170,49 @@ class InterruptedHistoryTest {
     }
   }
 
+  @Test fun review5DurationsAndDates() = runBlocking {
+    val timer = Review5Timer()
+    val h = review5Harness("r5-dates.db", timer)
+    for (tail in listOf("1,5 ore", "2 giorni e 3 ore", "10 minuti per mezzodì", "10 minuti per Santo Stefano", "10 minuti per San Valentino", "10 minuti per Ognissanti", "10 minuti per l'Immacolata", "10 minuti per San Silvestro")) {
+      val q = "Metti un timer di $tail"
+      val before = h.askInputs.size
+      assertNotNull(h.ask(h.newChat(), q).answer)
+      assertEquals(q, before + 1, h.askInputs.size)
+      assertEquals(q, h.askInputs.last().question)
+      assertTrue(q, timer.seconds.isEmpty())
+    }
+    val before = h.askInputs.size
+    assertNotNull(h.ask(h.newChat(), "Metti un timer di 1.5 ore per la torta").answer)
+    assertEquals(before, h.askInputs.size)
+    assertEquals(listOf(5400), timer.seconds.toList())
+    h.review5Propose("2 giorni e 3 ore", "1,5 ore")
+    val id = h.newChat()
+    assertNotNull(h.ask(id, "Avvia il timer per la prova di un'ora e mezza").answer)
+    assertEquals(listOf(5400, 5400), timer.seconds.toList())
+    assertEquals(listOf("ERROR", "ACCEPTED"), h.db.operations().writesOf(id).map { it.state })
+    assertEquals(listOf(ToolOutcome.ACCEPTED), h.conversations.observeMessages(id).first().last().receipts.map { it.result.outcome })
+    val answer = h.conversations.observeMessages(id).first().last()
+    h.review5Propose("90 minuti")
+    assertNotNull(h.ask(id, "Rigenera") { it.copy(anchor = Anchor.Regenerate(answer.id)) }.answer)
+    assertEquals("una scrittura valida dopo un rifiuto resta protetta", listOf(5400, 5400), timer.seconds.toList())
+  }
+
+  @Test fun review5RegenerateAfterBadArguments() = runBlocking {
+    val timer = Review5Timer()
+    val h = review5Harness("r5-regen.db", timer)
+    val id = h.newChat()
+    h.review5Propose("un quarto d'ora")
+    assertNotNull(h.ask(id, "Mi fai partire un timer di un quarto d'ora?").answer)
+    val answer = h.conversations.observeMessages(id).first().last()
+    val row = h.db.operations().writesOf(id).single()
+    assertEquals("ERROR", row.state)
+    assertTrue(row.resultJson.orEmpty().contains("invalid_arguments"))
+    assertTrue(answer.receipts.isEmpty() && timer.seconds.isEmpty())
+    h.review5Propose("15 minuti")
+    assertNotNull(h.ask(id, "Rigenera") { it.copy(anchor = Anchor.Regenerate(answer.id)) }.answer)
+    val states = h.db.operations().writesOf(id).map { it.state }
+    assertEquals("states=$states told=${h.told()}", listOf(900), timer.seconds.toList())
+  }
   private val context: Context = ApplicationProvider.getApplicationContext()
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val opened = mutableListOf<PampaiDatabase>()

@@ -79,6 +79,45 @@ class OperationLedgerTest {
     } finally { db.close() }
   }
 
+  /** «Rigenera» dopo argomenti rifiutati: quelli corretti partono. Si salta solo quella riga, e ogni altra continua a fermare. */
+  @Test fun refusedArgumentsDoNotBlockTheCorrectedCall() = runBlocking {
+    val refused = dev.pampa.pampai.core.assistant.tools.badArguments("durata non chiara")
+    val impossible = dev.pampa.pampai.core.assistant.tools.notPossible("manca l'app")
+    val sent = ClockReceipts.timer(60, "Test")
+    fun timer(minutes: Int) = ToolCall("c-$minutes", "timer_crea", buildJsonObject { put("durata", "$minutes minuti") })
+    // Gli esiti del primo tentativo, uno per scrittura (null: mai arrivato), e se poi una quinta scrittura parte.
+    val cases = listOf(
+      listOf(refused) to true, listOf(refused, refused) to true, listOf(refused, sent) to false, listOf(refused, refused, null) to false,
+      listOf(refused, CalendarReceipts.uncertain("timeout")) to false, listOf(impossible) to false, listOf(refused, impossible) to false, listOf(sent) to false,
+    )
+    for ((n, case) in cases.withIndex()) {
+      val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+      try {
+        val first = OperationLedger(db).attempt(1, "q", 2, { true })
+        case.first.forEachIndexed { i, output -> first.prepare(timer(i)).let { ex -> if (output != null) first.onOutput(timer(i), ex, output) } }
+        val again = OperationLedger(db).attempt(1, "q", 3, { true })
+        if (case.second) again.prepare(timer(9)) else blocked { again.prepare(timer(9)) }
+        assertEquals("caso $n", case.first.size + (if (case.second) 1 else 0), db.operations().writesOf(1).size)
+      } finally { db.close() }
+    }
+  }
+
+  /** Gli stessi argomenti già rifiutati non si riprovano, e una riga che non si legge non è un rifiuto. */
+  @Test fun aRefusalMustBeReadableAndDifferent() = runBlocking {
+    val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+    try {
+      val first = OperationLedger(db).attempt(1, "q", 2, { true })
+      val execution = first.prepare(call())
+      first.onOutput(call(), execution, dev.pampa.pampai.core.assistant.tools.badArguments("titolo non chiaro"))
+      blocked { OperationLedger(db).attempt(1, "q", 3, { true }).prepare(call("uguale")) }
+      val other = ToolCall("altra", "evento_crea", buildJsonObject { put("titolo", "Prova corretta") })
+      for (broken in listOf("{rotto", null)) {
+        db.operations().finish(execution.operationId, "ERROR", "errore", broken, 5)
+        blocked { OperationLedger(db).attempt(1, "q", 4, { true }).prepare(other) }
+      }
+    } finally { db.close() }
+  }
+
   @Test fun `retry is blocked but identical intentional next user request dispatches`() = runBlocking {
     val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
     try {

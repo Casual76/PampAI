@@ -31,8 +31,9 @@ interface OperationDao {
   suspend fun reserve(row: OperationEntity): Long
   @Query("SELECT * FROM tool_operations WHERE conversationId = :conversationId AND lineageId = :lineage AND equivalence = :key")
   suspend fun equivalent(conversationId: Long, lineage: String, key: String): OperationEntity?
-  @Query("SELECT * FROM tool_operations WHERE conversationId = :conversationId AND lineageId = :lineage AND isWrite = 1 AND (attemptId != :attempt OR (toolName = :tool AND state IN ('DISPATCHED', 'UNCERTAIN', 'ACCEPTED', 'PARTIAL'))) ORDER BY rowid LIMIT 1")
-  suspend fun priorWrite(conversationId: Long, lineage: String, attempt: String, tool: String): OperationEntity?
+  /** Le scritture che possono fermarne un'altra, dalla prima: quali non contano lo decide il registro (`LedgerAttempt.prepare`). */
+  @Query("SELECT * FROM tool_operations WHERE conversationId = :conversationId AND lineageId = :lineage AND isWrite = 1 AND (attemptId != :attempt OR (toolName = :tool AND state IN ('DISPATCHED', 'UNCERTAIN', 'ACCEPTED', 'PARTIAL'))) ORDER BY rowid")
+  suspend fun priorWrites(conversationId: Long, lineage: String, attempt: String, tool: String): List<OperationEntity>
   /**
    * Le domande con un'azione partita da una versione interrotta ([statuses]) della loro risposta. Nella copia di una chat quella
    * versione non c'e': lo dice il segno messo copiando la riga ([CUT_COPY]). Una scrittura respinta non era partita.
@@ -50,7 +51,7 @@ interface OperationDao {
   suspend fun forMessage(messageId: Long): List<OperationEntity>
   /**
    * F12.pampai.6b2-bis (§ 6.3b) · Le scritture di una conversazione, in **ogni** stato: «Nuova chat da qui» le copia per
-   * linea, perche' nella copia il registro blocchi le stesse azioni (`priorWrite`).
+   * linea, perche' nella copia il registro blocchi le stesse azioni (`priorWrites`).
    */
   @Query("SELECT * FROM tool_operations WHERE conversationId = :conversationId AND isWrite = 1 ORDER BY rowid")
   suspend fun writesOf(conversationId: Long): List<OperationEntity>
