@@ -10,6 +10,7 @@ import dev.antigravity.fluidengine.ai.tools.ToolText
 import dev.pampa.pampai.core.assistant.tools.Dates
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
+import dev.pampa.pampai.core.assistant.tools.badArguments
 import dev.pampa.pampai.core.assistant.tools.Text
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -147,7 +148,7 @@ class FusoOrarioTool : AiTool<PampaiToolContext> {
   override val name = "fuso_orario"
   override val group: AiToolGroup = PampaiGroup.CALCOLO
   override val description = "Che ore sono in una citta' o zona (es. Tokyo, New York, Europe/London) e la differenza con qui; con `ora` converte un orario di qui in quello di la' (o viceversa con `da_li`)."
-  override val parameters = Schema.obj(mapOf("luogo" to Schema.str("citta' o zona"), "ora" to Schema.str("un orario da convertire, es. 18:30 (facoltativo)"), "da_li" to Schema.bool("vero se `ora` e' l'ora di la' da portare qui")), required = listOf("luogo"))
+  override val parameters = Schema.obj(mapOf("luogo" to Schema.str("citta' o zona"), "ora" to Schema.str("un orario da convertire: HH:MM (facoltativo)"), "da_li" to Schema.bool("vero se `ora` e' l'ora di la' da portare qui")), required = listOf("luogo"))
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     val place = args.str("luogo") ?: return ToolOutput.error("manca il luogo")
@@ -155,7 +156,7 @@ class FusoOrarioTool : AiTool<PampaiToolContext> {
     val nowHere = ZonedDateTime.ofInstant(java.time.Instant.ofEpochMilli(ctx.now()), ctx.zone)
     val nowThere = nowHere.withZoneSameInstant(zone)
     val offset = (nowThere.offset.totalSeconds - nowHere.offset.totalSeconds) / 3600.0
-    val time = args.str("ora")?.let { Dates.parseTime(it) ?: return ToolOutput.error("ora non capita: usa \"18:30\"") }
+    val time = args.str("ora")?.let { Dates.parseTime(it) ?: return badArguments(Dates.UNCLEAR_TIME) }
     val fromThere = (args["da_li"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
     return ToolText.output {
       line("luogo", "$place (${zone.id})")
@@ -174,12 +175,12 @@ class DataCalcolaTool : AiTool<PampaiToolContext> {
   override val name = "data_calcola"
   override val group: AiToolGroup = PampaiGroup.CALCOLO
   override val description = "Conti fra date: quanti giorni/settimane fra due date, che giorno della settimana e' una data, che data sara' fra N giorni, quanti giorni mancano a una data."
-  override val parameters = Schema.obj(mapOf("data" to Schema.str("una data (aaaa-mm-gg, gg/mm/aaaa, oggi, domani, lunedi'...)"), "a" to Schema.str("la seconda data, per una differenza (facoltativa)"), "aggiungi_giorni" to Schema.int("giorni da aggiungere a `data` (negativi per togliere)")))
+  override val parameters = Schema.obj(mapOf("data" to Schema.str("una data: AAAA-MM-GG"), "a" to Schema.str("la seconda data, per una differenza: AAAA-MM-GG (facoltativa)"), "aggiungi_giorni" to Schema.int("giorni da aggiungere a `data` (negativi per togliere)")))
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     val today = ctx.today
-    val date = args.str("data")?.let { Dates.parse(it, today) ?: return ToolOutput.error("data non capita: \"$it\"; usa 2026-09-12") } ?: today
-    val other = args.str("a")?.let { Dates.parse(it, today) ?: return ToolOutput.error("data non capita: \"$it\"; usa 2026-09-12") }
+    val date = args.str("data")?.let { Dates.parse(it, today) ?: return badArguments(Dates.unclear(today)) } ?: today
+    val other = args.str("a")?.let { Dates.parse(it, today) ?: return badArguments(Dates.unclear(today)) }
     val add = args.double("aggiungi_giorni")?.toLong()
     return ToolText.output {
       line("data", "${Dates.label(date)}, ${Dates.longDay(date.dayOfWeek)} ${date.dayOfMonth} ${date.month.getDisplayName(java.time.format.TextStyle.FULL, Locale.ITALIAN)} ${date.year}")

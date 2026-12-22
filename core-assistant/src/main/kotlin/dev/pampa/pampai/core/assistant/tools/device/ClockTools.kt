@@ -22,6 +22,7 @@ import dev.antigravity.fluidengine.ai.tools.ToolText
 import dev.pampa.pampai.core.assistant.tools.Dates
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
+import dev.pampa.pampai.core.assistant.tools.badArguments
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -61,7 +62,7 @@ class SvegliaCreaTool : AiTool<PampaiToolContext> {
   override val description = "Imposta una sveglia nell'app Orologio del telefono: ora, etichetta, e i giorni se deve ripetersi. Per \"svegliami alle 7\", \"sveglia alle 6 e mezza nei giorni feriali\"."
   override val parameters = Schema.obj(
     mapOf(
-      "ora" to Schema.str("l'ora, es. \"7\", \"6:30\", \"6 e mezza\", \"3 del pomeriggio\""),
+      "ora" to Schema.str("l'ora: HH:MM"),
       "etichetta" to Schema.str("il nome della sveglia (facoltativo)"),
       "giorni" to Schema.strArray("i giorni in cui ripeterla: lunedi'…domenica, oppure \"feriali\", \"weekend\", \"tutti\" (vuoto = una volta sola)"),
     ),
@@ -78,7 +79,7 @@ class SvegliaCreaTool : AiTool<PampaiToolContext> {
   }
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
-    val time = Dates.parseTime(args.str("ora")) ?: return ToolOutput.error("ora non capita: usa \"7\", \"6:30\", \"6 e mezza\"")
+    val time = Dates.parseTime(args.str("ora")) ?: return badArguments(Dates.UNCLEAR_TIME)
     ctx.requireActions()?.let { return it }
     val repeat = days(args.list("giorni"))
     val label = args.str("etichetta")
@@ -154,7 +155,7 @@ class SvegliaDisattivaTool : AiTool<PampaiToolContext> {
   override val description = "Spegne una sveglia dell'app Orologio: quella a un'ora, quella con un'etichetta, la prossima, o tutte. Per \"togli la sveglia delle 7\", \"spegni tutte le sveglie\"."
   override val parameters = Schema.obj(
     mapOf(
-      "ora" to Schema.str("l'ora della sveglia da spegnere (facoltativo)"),
+      "ora" to Schema.str("l'ora della sveglia da spegnere: HH:MM (facoltativo)"),
       "etichetta" to Schema.str("l'etichetta della sveglia (facoltativo)"),
       "quale" to Schema.str("se non dai ora ne' etichetta", enum = listOf("prossima", "tutte")),
     ),
@@ -177,7 +178,7 @@ class SvegliaDisattivaTool : AiTool<PampaiToolContext> {
   }
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
-    val time = args.str("ora")?.let { Dates.parseTime(it) ?: return ToolOutput.error("ora non capita: usa \"7\", \"6:30\", \"6 e mezza\"") }
+    val time = args.str("ora")?.let { Dates.parseTime(it) ?: return badArguments(Dates.UNCLEAR_TIME) }
     val confirmation = describe(args, ctx)!!
     ctx.confirm(name, confirmation.title, confirmation.detail)?.let { return it }
     val label = args.str("etichetta")

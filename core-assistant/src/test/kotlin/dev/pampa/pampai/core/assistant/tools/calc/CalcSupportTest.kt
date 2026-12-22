@@ -75,7 +75,7 @@ class CalcSupportTest {
     fun data(vararg pairs: Pair<String, String>) = runBlocking {
       DataCalcolaTool().run(buildJsonObject { pairs.forEach { (key, value) -> put(key, value) } }, mockk(relaxed = true) { io.mockk.every { today } returns java.time.LocalDate.of(2026, 12, 21) }).text
     }
-    for (bad in listOf("31 febbraio", "il 29 febbraio 2027", "dal 5 al 10", "boh")) {
+    for (bad in listOf("31 febbraio", "il 29 febbraio 2027", "dal 5 al 10", "boh", "venerdì 8 mattina", "8.05 pm", "8.05 pm di sabato", "10.05 di lunedì", "2–6 gennaio", "23.12")) {
       assertTrue(bad, data("data" to bad).startsWith("errore"))
       assertTrue(bad, data("data" to "oggi", "a" to bad).startsWith("errore"))
     }

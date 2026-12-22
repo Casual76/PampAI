@@ -127,13 +127,13 @@ class AzioniRevisioneFunzionamentoTest {
   /** G · Un promemoria «venerdi' alle 6 e mezza» o «venerdi' alle 6 di sera» non puo' diventare le 9 del mattino. */
   @Test fun halfPastSixIsNotNine() {
     val wrong = listOf("venerdi' alle 6 e mezza", "venerdi' alle 6 di sera", "venerdi' alle 18 in punto")
-      .map { it to Dates.parseDateTime(it, now) }.filter { (_, at) -> at?.hour == 9 }
+      .map { it to Dates.moment(it, now.toLocalDate())?.let { at -> Dates.resolve(at, now) } }.filter { (_, at) -> at?.hour == 9 }
     assertEquals("ore capite come le 9:00", emptyList<Any>(), wrong)
   }
 
   /** G2 · La data coi punti: «12.09» diventa l'ora 12:09. */
   @Test fun dottedDateIsNotAnHour() {
-    assertEquals(LocalDateTime.of(2027, 9, 12, 18, 30), Dates.parseDateTime("12.09.2027 18:30", now))
+    assertEquals(LocalDateTime.of(2027, 9, 12, 18, 30), Dates.moment("12.09.2027 18:30", now.toLocalDate())?.let { at -> Dates.resolve(at, now) })
   }
 
   /** H · «Quanto fa 1.000 * 3»: il punto e' quello delle migliaia, e il comando rapido risponde da solo, senza il modello. */
@@ -147,7 +147,7 @@ class AzioniRevisioneFunzionamentoTest {
   /** I · Il giorno scritto come lo scrive un modello, senza ora: gli ultimi due numeri diventano l'ora, e il giorno diventa oggi. */
   @Test fun dateOnlyReminderIsNotToday() {
     val now = LocalDateTime.of(2026, 12, 21, 10, 0)
-    val at = Dates.parseDateTime("2026-12-23", now)
+    val at = Dates.moment("2026-12-23", now.toLocalDate())?.let { at -> Dates.resolve(at, now) }
     assertTrue("promemoria chiesto per il 23 dicembre, messo: $at", at?.toLocalDate() == java.time.LocalDate.of(2026, 12, 23))
   }
 

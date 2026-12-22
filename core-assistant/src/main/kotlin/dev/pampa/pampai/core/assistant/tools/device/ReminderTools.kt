@@ -13,6 +13,7 @@ import dev.pampa.pampai.core.assistant.tools.Dates
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import dev.pampa.pampai.core.assistant.tools.Text
+import dev.pampa.pampai.core.assistant.tools.badArguments
 import java.time.Instant
 import java.time.ZonedDateTime
 import kotlinx.serialization.json.JsonObject
@@ -24,7 +25,7 @@ class PromemoriaCreaTool : AiTool<PampaiToolContext> {
   override val parameters = Schema.obj(
     mapOf(
       "testo" to Schema.str("cosa ricordare, come lo direbbe l'utente a se stesso (\"chiamare la nonna\")"),
-      "quando" to Schema.str("giorno e ora: \"domani alle 18\", \"alle 7\", \"lunedi' 8:00\", \"2026-09-12 08:30\""),
+      "quando" to Schema.str("AAAA-MM-GG HH:MM"),
       "ripeti" to Schema.str("come si ripete", enum = listOf("no", "ogni giorno", "feriali", "ogni settimana")),
     ),
     required = listOf("testo", "quando"),
@@ -33,10 +34,10 @@ class PromemoriaCreaTool : AiTool<PampaiToolContext> {
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     val text = args.str("testo") ?: return ToolOutput.error("manca il testo")
-    val moment = Dates.moment(args.str("quando"), ctx.today) ?: return ToolOutput.error("non capisco quando: usa \"domani alle 18\", \"alle 7\", \"lunedi' 8:00\"; se manca l'ora chiedila")
+    val moment = Dates.moment(args.str("quando"), ctx.today) ?: return badArguments(Dates.unclear(ctx.today))
     val at = Dates.resolve(moment, ctx.nowDateTime).atZone(ctx.zone)
     val millis = at.toInstant().toEpochMilli()
-    if (millis < ctx.now() - 60_000) return ToolOutput.error("quel momento e' gia' passato (adesso: ${Dates.label(ctx.nowDateTime)})")
+    if (millis < ctx.now() - 60_000) return badArguments("quel momento e' gia' passato (adesso: ${Dates.label(ctx.nowDateTime)})")
     val repeat = ReminderRepeat.parse(args.str("ripeti"))
     val entity = ctx.reminders.add(text, millis, repeat)
     return ToolText.output {
