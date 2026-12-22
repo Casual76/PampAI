@@ -13,7 +13,6 @@ import dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied
 import dev.antigravity.fluidengine.ai.provider.ReasoningLevel
 import dev.antigravity.fluidengine.ai.tools.AiTool
 import dev.antigravity.fluidengine.ai.tools.AiToolGroup
-import dev.antigravity.fluidengine.ai.tools.Args.double
 import dev.antigravity.fluidengine.ai.tools.Args.int
 import dev.antigravity.fluidengine.ai.tools.Args.str
 import dev.antigravity.fluidengine.ai.tools.Schema
@@ -23,6 +22,8 @@ import dev.pampa.pampai.core.assistant.sources.AnswerSources
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import dev.pampa.pampai.core.assistant.tools.Text
+import dev.pampa.pampai.core.assistant.tools.calc.ItalianNumbers
+import dev.pampa.pampai.core.assistant.tools.calc.NUMBER_PARAM
 import dev.pampa.pampai.core.assistant.tools.calc.pretty
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -54,6 +55,7 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 
@@ -274,18 +276,19 @@ class ValutaTool : AiTool<PampaiToolContext> {
   override val name = "valuta"
   override val group: AiToolGroup = PampaiGroup.CALCOLO
   override val description = "Converte un importo fra valute con il cambio del giorno (BCE). Codici ISO: EUR, USD, GBP, CHF, JPY, CNY…"
-  override val parameters = Schema.obj(mapOf("importo" to Schema.str("il numero"), "da" to Schema.str("valuta di partenza (codice o nome)"), "a" to Schema.str("valuta di arrivo")), required = listOf("importo", "da", "a"))
+  override val parameters = Schema.obj(mapOf("importo" to Schema.str(NUMBER_PARAM), "da" to Schema.str("valuta di partenza (codice o nome)"), "a" to Schema.str("valuta di arrivo")), required = listOf("importo", "da", "a"))
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
-    val amount = args.double("importo") ?: return ToolOutput.error("manca l'importo")
+    val (amount, note) = ItalianNumbers.single(args["importo"] as? JsonPrimitive) ?: return ToolOutput.error("importo non chiaro: scrivi le migliaia senza punto (1500) e i decimali con la virgola (1,5)")
     val from = Currencies.code(args.str("da") ?: return ToolOutput.error("manca la valuta di partenza")) ?: return ToolOutput.error("valuta sconosciuta: ${args.str("da")}")
     val to = Currencies.code(args.str("a") ?: return ToolOutput.error("manca la valuta di arrivo")) ?: return ToolOutput.error("valuta sconosciuta: ${args.str("a")}")
-    if (from == to) return ToolText.output { line("risultato", "${amount.pretty(2)} $to") }
-    val body = catchingNetwork { ctx.http.getJson("https://api.frankfurter.app/latest?amount=$amount&from=$from&to=$to", mapOf("User-Agent" to USER_AGENT)).body }
+    if (from == to) return ToolText.output { line("risultato", "${amount.pretty(2)} $to"); note?.let { line("numeri letti", it) } }
+    val body = catchingNetwork { ctx.http.getJson("https://api.frankfurter.app/latest?amount=${java.math.BigDecimal.valueOf(amount).toPlainString()}&from=$from&to=$to", mapOf("User-Agent" to USER_AGENT)).body }
       .getOrElse { return ToolOutput.error("cambio non disponibile: ${it.message ?: "rete"}") }
     val value = body["rates"][to].double() ?: return ToolOutput.error("cambio $from→$to non disponibile (la BCE non lo pubblica)")
     return ToolText.output {
       line("da", "${amount.pretty(2)} $from")
+      note?.let { line("numeri letti", it) }
       line("a", "${value.pretty(2)} $to")
       line("cambio", "1 $from = ${(value / amount).pretty(4)} $to, del ${body["date"].string() ?: "oggi"} (BCE)")
     }
