@@ -10,6 +10,7 @@ import dev.antigravity.fluidengine.ai.memory.AiMemoryTurn
 import dev.antigravity.fluidengine.ai.orchestrator.ProviderSwitch
 import dev.pampa.pampai.core.assistant.bridge.SourceBridgePolicy
 import dev.pampa.pampai.core.assistant.db.RunImageInterpretation
+import dev.pampa.pampai.core.assistant.db.EarlierReadings
 import dev.pampa.pampai.core.assistant.db.FailureDetail
 import dev.pampa.pampai.core.assistant.db.InterruptedTurn
 import dev.pampa.pampai.core.assistant.receipts.OperationLedger
@@ -98,11 +99,15 @@ import dev.pampa.pampai.core.assistant.settings.SettingPorts
 import dev.pampa.pampai.core.assistant.settings.SettingUndoPhrases
 import dev.antigravity.fluidengine.storage.EngineSettingsStore
 import dev.pampa.pampai.core.assistant.tools.Dates
+import dev.pampa.pampai.core.assistant.tools.EarlierMessages
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
+import dev.pampa.pampai.core.assistant.tools.PampaiToolTrace
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.MountedCatalog
 import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.core.assistant.tools.Surface
+import dev.pampa.pampai.core.assistant.tools.web.readSource
+import dev.pampa.pampai.core.assistant.tools.web.sourceOf
 import dev.pampa.pampai.core.assistant.usage.UsageRepository
 import dev.pampa.pampai.core.assistant.variant.PampaiVariant
 import java.time.ZoneId
@@ -154,6 +159,9 @@ const val STOPPED_OUTCOME = "sospesa"
 const val RESEARCH_OUTCOME = "research"
 
 private const val TAG = "AssistantEngine"
+
+/** Gli strumenti che nei loro risultati riportano indirizzi gia' letti, aperti o confermati. */
+private val ADDRESS_TOOLS = setOf("leggi_pagina", "wikipedia", "apri_url")
 
 /**
  * Com'e' finita una domanda, per la notifica e per chi ha chiamato.
@@ -845,8 +853,8 @@ class AssistantEngine @Inject constructor(
     val priorToolNames = history.conversation.exchanges.flatMap { exchange ->
       exchange.messages.filterIsInstance<dev.antigravity.fluidengine.ai.provider.Message.ToolResult>().map { it.name }
     }
-    val priorOthersSource = PersonalityProvenance.priorOthersLabel(priorToolNames)
-      ?: conversations.interruptedOthersSource(conversationId, started.questionId)
+    val earlier = conversations.earlierReadings(conversationId, started.questionId)
+    val priorOthersSource = PersonalityProvenance.priorOthersLabel(priorToolNames) ?: earlier.interruptedOthers
     val toolContext = PampaiToolContext(
       app = context, zone = history.zone, locale = Locale.getDefault(), now = System::currentTimeMillis,
       surface = request.surface, mode = request.mode, actionsEnabled = settings.actionsEnabled,
@@ -875,6 +883,7 @@ class AssistantEngine @Inject constructor(
       priorOthersSource = priorOthersSource,
       settingChanges = settingChanges.takeUnless { request.fromExternalApp },
       attachedContent = history.parts.isNotEmpty() || history.conversation.exchanges.any { it.attachments.isNotEmpty() },
+      earlier = earlierMessages(history, earlier, priorToolNames),
     )
     run.traced = toolContext
 
@@ -892,6 +901,23 @@ class AssistantEngine @Inject constructor(
       history.conversation.loadedCategories += pluginCategory
     }
     return TurnTools(stored, isShareUnconfirmed, toolContext, pluginCategory, pluginGroups)
+  }
+
+  /**
+   * Quello che i messaggi di prima ancora in vista hanno letto e gli indirizzi che vi sono comparsi. Le letture vengono dai
+   * passaggi salvati; [toolNames] (gli strumenti della storia) copre quelli alleggeriti dalla manutenzione.
+   */
+  private fun earlierMessages(history: TurnHistory, earlier: EarlierReadings, toolNames: List<String>): EarlierMessages {
+    val saved = earlier.tools.mapTo(HashSet()) { it.name }
+    val tools = toolNames.filter { it !in saved }.map { PampaiToolTrace(it, "", 0L, ok = true, chars = 0, preview = "") } + earlier.tools
+    val exchanges = history.conversation.exchanges
+    return EarlierMessages(
+      readSource = sourceOf(tools) { ProfileFieldLabels.appLabel(context, it) } ?: earlier.interruptedSource,
+      attached = history.parts.isEmpty() && exchanges.any { it.attachments.isNotEmpty() },
+      texts = exchanges.map { it.question } +
+        exchanges.flatMap { it.messages }.filterIsInstance<Message.ToolResult>().filter { it.name in ADDRESS_TOOLS }.map { it.content },
+      addresses = earlier.addresses,
+    )
   }
 
   /**
@@ -1463,7 +1489,7 @@ class AssistantEngine @Inject constructor(
     val reading = PersonalityProvenance.classify(ctx.traces, ctx.untrustedInput, ctx.priorOthersSource) {
       ProfileFieldLabels.appLabel(context, it)
     }
-    return InterruptedTurn(reading.label.takeIf { reading.kind == PersonalityProvenance.Kind.OTHERS_MESSAGES })
+    return InterruptedTurn(reading.label.takeIf { reading.kind == PersonalityProvenance.Kind.OTHERS_MESSAGES }, readSource(ctx)?.label)
   }
 
   /**

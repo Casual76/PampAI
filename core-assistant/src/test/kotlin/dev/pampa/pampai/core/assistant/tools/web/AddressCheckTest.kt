@@ -24,6 +24,7 @@ import dev.pampa.pampai.core.assistant.runtime.HistoryHarness
 import dev.pampa.pampai.core.assistant.runtime.PampaiConfirmationGate
 import dev.pampa.pampai.core.assistant.settings.SettingWorld
 import dev.pampa.pampai.core.assistant.settings.notConfirmed
+import dev.pampa.pampai.core.assistant.tools.EarlierMessages
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import dev.pampa.pampai.core.assistant.tools.Surface
 import dev.pampa.pampai.core.assistant.tools.TracedTool
@@ -260,6 +261,79 @@ class AddressCheckTest {
     assertFalse(cut.go(ctx, "https://lungo.invalid/").isError)
     assertTrue(read.go(ctx, "https://lungo.invalid/zzz").notConfirmed())
     assertTrue(no.asked.single().second!!.contains(WHY_ASK_UNCHECKED))
+  }
+
+  // ── Quello che si era letto prima (revisione del 22/12) ───────────────────────────────────────────────────────────
+
+  /** Una pagina letta nel messaggio precedente e ancora in vista vale come una letta adesso, e la conferma lo dice. */
+  @Test fun earlierReadingAsksAndSaysSo() = runBlocking {
+    page("https://nuovo.invalid/a")
+    listOf(
+      "una mail" to no.ctx(priorOthersSource = "una mail"),
+      "una pagina web" to no.ctx(earlier = EarlierMessages(readSource = "una pagina web")),
+      "un allegato" to no.ctx(attached = true, earlier = EarlierMessages(attached = true)),
+    ).forEach { (source, ctx) ->
+      no.asked.clear()
+      assertTrue(source, read.go(ctx, "https://nuovo.invalid/a").notConfirmed())
+      val detail = no.asked.single().second!!
+      assertTrue(detail, detail.endsWith("Prima avevo letto $source."))
+    }
+    no.asked.clear()
+    val now = no.ctx(priorOthersSource = "una mail").also { it.trace(no.read("leggi_pagina")) }
+    assertTrue(read.go(now, "https://nuovo.invalid/a").notConfirmed())
+    assertFalse("letta in questo messaggio", no.asked.single().second!!.contains("Prima avevo letto"))
+    assertTrue(fetched.isEmpty())
+  }
+
+  /** Dal motore vero: si cerca, e nel messaggio dopo si apre un risultato (libero) o un indirizzo nuovo (col tocco). */
+  @Test fun engineRemembersTheWebPageOfTheLastMessage() = runBlocking {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    w.app.deleteDatabase("indirizzi-prima.db")
+    val db = Room.databaseBuilder(w.app, PampaiDatabase::class.java, "indirizzi-prima.db").build()
+    try {
+      page("https://pagina.invalid/", "Orari su orari.invalid/linea6.")
+      val holder = run {
+        val tools = listOf(read, TracedTool(CercaWebTool { results("https://trovata.invalid/a") }))
+        val registry = dev.antigravity.fluidengine.ai.tools.ToolRegistry<PampaiToolContext>(tools, listOf(dev.pampa.pampai.core.assistant.tools.PampaiGroup.WEB))
+        val catalog = dev.pampa.pampai.core.assistant.tools.MountedCatalog(registry, dev.pampa.pampai.core.assistant.tools.ariaRouter(registry),
+          dev.pampa.pampai.core.assistant.tools.summaryOf(registry), emptyList(), emptySet())
+        mockk<dev.pampa.pampai.core.assistant.tools.RegistryHolder>().also { every { it.catalog } returns kotlinx.coroutines.flow.MutableStateFlow(catalog) }
+      }
+      val h = HistoryHarness(w.app, db, scope, holder = holder)
+      val chat = h.newChat()
+      fun calls(vararg steps: Pair<String, String>) {
+        val left = ArrayDeque(steps.toList())
+        h.streamHandler = {
+          left.removeFirstOrNull()?.let { (tool, args) -> HistoryHarness.toolCall(tool, args, "c-${left.size}-$tool") }
+            ?: listOf(HistoryHarness.text("Fatto."), HistoryHarness.finish())
+        }
+      }
+      h.ask(chat, "Ciao")
+      assertNull("senza letture non cambia niente", readSource(h.askInputs.last().toolContext))
+      calls("cerca_web" to """{"domanda":"orari di prova"}""", "leggi_pagina" to """{"url":"https://trovata.invalid/a"}""", "leggi_pagina" to """{"url":"https://pagina.invalid/"}""")
+      page("https://trovata.invalid/a")
+      h.ask(chat, "Cerca gli orari e leggi https://pagina.invalid/")
+      calls()
+      suspend fun check(engine: HistoryHarness) {
+        engine.ask(chat, "Apri gli orari")
+        val ctx = engine.askInputs.last().toolContext
+        val source = readSource(ctx)!!
+        assertTrue(source.before)
+        assertEquals("una pagina web", source.label)
+        listOf("https://trovata.invalid/a", "https://pagina.invalid/", "https://orari.invalid/linea6").forEach { assertEquals(it, ctx.addresses.find(it)) }
+        assertNull(ctx.addresses.find("https://nuovo.invalid/a"))
+      }
+      check(h)
+      check(HistoryHarness(w.app, db, scope, holder = holder))
+      // Un comando rapido o una risposta senza strumenti non contano come letture; una chat nuova riparte da zero.
+      val fresh = h.newChat()
+      h.ask(fresh, "Ciao")
+      h.ask(fresh, "E poi?")
+      assertNull(readSource(h.askInputs.last().toolContext))
+    } finally {
+      scope.cancel()
+      db.close()
+    }
   }
 
   @Test fun addressInTheQuestionIsFree() = runBlocking {

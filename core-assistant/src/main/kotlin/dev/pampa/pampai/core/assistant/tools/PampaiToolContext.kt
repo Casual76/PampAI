@@ -37,6 +37,21 @@ enum class Surface { APP, SESSION, ASSIST }
 const val ACTIONS_OFF = "Le azioni sono disattivate. Puoi abilitarle nelle impostazioni di PampAI."
 
 /**
+ * Quello che i messaggi di prima, ancora in vista, hanno portato nel discorso: chi usa un indirizzo nuovo o chiede una conferma
+ * deve saperlo anche se in questa risposta non si e' letto niente.
+ */
+class EarlierMessages(
+  /** Da dove veniva l'ultima lettura («una pagina web», «una mail»); null se non si era letto niente. */
+  val readSource: String? = null,
+  /** Vero se gli allegati in vista sono tutti di un messaggio precedente. */
+  val attached: Boolean = false,
+  /** Le domande della persona e le pagine lette: gli indirizzi scritti li' sono gia' comparsi. */
+  val texts: List<String> = emptyList(),
+  /** Le pagine web fonti delle risposte. */
+  val addresses: List<String> = emptyList(),
+)
+
+/**
  * Cosa un tool puo' toccare mentre gira: il telefono, l'ora, la memoria, le conversazioni, le
  * impostazioni, il cancello delle conferme, il provider in uso (per le sotto-chiamate, come la
  * ricerca web). Costruito per ogni domanda dall'engine di PampAI. Le parti che arrivano con le
@@ -118,6 +133,8 @@ class PampaiToolContext private constructor(
   val settingChanges: dev.pampa.pampai.core.assistant.settings.SettingChangeExecutor?,
   /** Vero se alla domanda (o a quella prima, ancora in vista) sono allegati file o foto: è contenuto letto nel turno. */
   val attachedContent: Boolean,
+  /** Che cosa avevano letto i messaggi di prima ancora in vista. */
+  val earlier: EarlierMessages,
 ) {
   constructor(
     app: Context,
@@ -158,6 +175,7 @@ class PampaiToolContext private constructor(
     priorOthersSource: String? = null,
     settingChanges: dev.pampa.pampai.core.assistant.settings.SettingChangeExecutor? = null,
     attachedContent: Boolean = false,
+    earlier: EarlierMessages = EarlierMessages(),
   ) : this(
     app = app,
     zone = zone,
@@ -197,6 +215,7 @@ class PampaiToolContext private constructor(
     priorOthersSource = priorOthersSource,
     settingChanges = settingChanges,
     attachedContent = attachedContent,
+    earlier = earlier,
   )
 
   val gate: PampaiConfirmationGate get() = gateProvider()
@@ -244,9 +263,12 @@ class PampaiToolContext private constructor(
       locked = locked || untrustedInput,
     )
 
-  /** Gli indirizzi già comparsi in questa risposta: `leggi_pagina` e `apri_url` li usano senza chiedere. */
+  /** Gli indirizzi già comparsi, qui e nei messaggi di prima: `leggi_pagina` e `apri_url` li usano senza chiedere. */
   val addresses: dev.pampa.pampai.core.assistant.tools.web.TurnAddresses by lazy {
-    dev.pampa.pampai.core.assistant.tools.web.TurnAddresses(userQuestion)
+    dev.pampa.pampai.core.assistant.tools.web.TurnAddresses(userQuestion).also { seen ->
+      earlier.addresses.forEach(seen::add)
+      earlier.texts.forEach(seen::addText)
+    }
   }
 
   /** Gli avvisi della memoria prodotti dagli strumenti in questo turno (`ricorda`). */
@@ -423,6 +445,7 @@ class PampaiToolContext private constructor(
       priorOthersSource = null,
       settingChanges = null,
       attachedContent = false,
+      earlier = EarlierMessages(),
     )
   }
 }

@@ -3,6 +3,7 @@ package dev.pampa.pampai.core.assistant.settings
 import dev.antigravity.fluidengine.ai.orchestrator.AiConfirmationGate
 import dev.antigravity.fluidengine.ai.orchestrator.ConfirmationOutcome
 import dev.pampa.pampai.core.assistant.runtime.PampaiConfirmationGate
+import dev.pampa.pampai.core.assistant.tools.EarlierMessages
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.filterNotNull
@@ -51,6 +52,7 @@ class ActionsAfterReadingTest {
     "testo condiviso" to ctx(chat, untrusted = true),
     "allegato" to ctx(chat, attached = true),
     "scambio di prima" to ctx(chat, priorOthersSource = "una mail"),
+    "allegato di prima" to ctx(chat, attached = true, earlier = EarlierMessages(attached = true)),
   )
 
   @Test fun looseningAfterReadingNeedsTap() = runBlocking {
@@ -61,8 +63,19 @@ class ActionsAfterReadingTest {
       assertTrue(name, no.impose(ctx, "azioni", "on").notConfirmed())
       assertTrue(name, no.impose(ctx, "azioni_fidate", "promemoria_crea", action = "aggiungi").notConfirmed())
       assertEquals("$name: due domande", 2, no.asked.size)
-      assertTrue(name, no.asked.all { it.second!!.contains("Dopo aver letto") })
+      // Se la fonte e' di un messaggio precedente la conferma lo dice: chi legge non trova niente di letto in questo.
+      val source = when (name) {
+        "scambio di prima" -> "Prima avevo letto una mail."
+        "allegato di prima" -> "Prima avevo letto un allegato."
+        else -> "Dopo aver letto"
+      }
+      assertTrue("$name: ${no.asked}", no.asked.all { it.second!!.contains(source) })
     }
+    // Letta anche adesso: conta adesso.
+    no.asked.clear()
+    val both = no.ctx(priorOthersSource = "una mail").also { it.trace(no.read("notifiche_recenti")) }
+    assertTrue(no.impose(both, "azioni", "on").notConfirmed())
+    assertTrue(no.asked.single().second!!.contains("Dopo aver letto le notifiche."))
     val replace = no.ctx().also { it.trace(no.read("leggi_pagina")) }
     assertTrue(no.impose(replace, "azioni_fidate", "messaggio_prepara", action = "imposta").notConfirmed())
     assertFalse(no.ai.current().actionsEnabled)

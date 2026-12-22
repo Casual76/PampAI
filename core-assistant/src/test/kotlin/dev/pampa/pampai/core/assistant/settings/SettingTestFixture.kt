@@ -205,6 +205,7 @@ internal class SettingWorld(val confirm: ConfirmationOutcome = ConfirmationOutco
     /** Il cancello vero della chat al posto del foglio finto. */
     gate: PampaiConfirmationGate? = null,
     provider: dev.antigravity.fluidengine.ai.provider.ReadyProvider? = null,
+    earlier: dev.pampa.pampai.core.assistant.tools.EarlierMessages = dev.pampa.pampai.core.assistant.tools.EarlierMessages(),
   ) = PampaiToolContext(
     app, rome, Locale.ITALIAN, { now }, surface, mode, actionsEnabled,
     gate ?: PampaiConfirmationGate(AiConfirmationGate(timeoutMillis = 1_000), pampai), MemoryRepository(db.memories()), conversations,
@@ -214,7 +215,7 @@ internal class SettingWorld(val confirm: ConfirmationOutcome = ConfirmationOutco
     temporary = temporary, userQuestion = question, locked = locked, fromExternalApp = external, untrustedInput = untrusted,
     confirmOverride = if (gate != null) null else { _, title, detail -> asked += title to detail; confirm },
     personality = personality, messageId = messageId, rewrite = rewrite, priorOthersSource = priorOthersSource,
-    settingChanges = executor, attachedContent = attached,
+    settingChanges = executor, attachedContent = attached, earlier = earlier,
   )
 
   /** Una lettura fatta nel turno ([name] e, per le app collegate, il pacchetto). */

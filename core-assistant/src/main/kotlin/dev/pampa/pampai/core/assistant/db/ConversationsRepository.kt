@@ -368,15 +368,27 @@ private data class GroupsJson(
   val interrupted: InterruptedJson? = null,
 )
 
-/** [othersSource]: il turno interrotto aveva letto messaggi di altri («una mail», «le notifiche»); null se no. */
+/** [othersSource]: il turno interrotto aveva letto messaggi di altri («una mail», «le notifiche»); [readSource]: qualunque lettura. */
 @Serializable
-private data class InterruptedJson(val othersSource: String? = null)
+private data class InterruptedJson(val othersSource: String? = null, val readSource: String? = null)
 
 /**
  * Un turno fermato o fallito **non riservato**: la sua domanda puo' tornare al modello anche se restava solo un'azione
- * fatta, senza testo. [othersSource] tiene la fonte dei messaggi di altri letti prima di fermarsi (DC-18, N1).
+ * fatta, senza testo. [othersSource] tiene la fonte dei messaggi di altri letti prima di fermarsi (DC-18, N1); [readSource]
+ * quella dell'ultima lettura, qualunque fosse.
  */
-data class InterruptedTurn(val othersSource: String? = null)
+data class InterruptedTurn(val othersSource: String? = null, val readSource: String? = othersSource)
+
+/** Che cosa avevano letto i turni di un cammino che il modello ha ancora in vista ([ConversationsRepository.earlierReadings]). */
+class EarlierReadings(
+  /** Gli strumenti dei passaggi, nell'ordine: nomi, app, com'e' andata. */
+  val tools: List<PampaiToolTrace> = emptyList(),
+  /** Le pagine web fonti delle risposte. */
+  val addresses: List<String> = emptyList(),
+  /** Le fonti dei turni interrotti ([InterruptedTurn]): dei loro strumenti non resta altro. */
+  val interruptedOthers: String? = null,
+  val interruptedSource: String? = null,
+)
 
 @Serializable
 private data class ContextJson(val measured: Boolean, val model: String? = null)
@@ -985,7 +997,7 @@ class ConversationsRepository internal constructor(
             switches = switches.map { it.toJson() },
             imageInterpretations = imageInterpretations.map { ImageInterpretationJson(it.provider.id, it.model, it.cached) },
             failure = failure?.let { FailureJson(it.provider?.id, it.reason?.name, it.httpCode, it.message, it.retryAtMillis) },
-            interrupted = interrupted?.let { InterruptedJson(it.othersSource) },
+            interrupted = interrupted?.let { InterruptedJson(it.othersSource, it.readSource) },
           ),
         ),
         promptTokens = null, completionTokens = null, costUsd = null, waitedSeconds = 0,
@@ -1159,6 +1171,7 @@ class ConversationsRepository internal constructor(
       question.id, answer.id,
       lockedAnswer = InterruptedTurns.lockedAnswer(answer.text, answer.status, actions.isNotEmpty()),
       othersSource = others,
+      readSource = if (mark != null) mark.readSource ?: mark.othersSource else UNKNOWN_SOURCE,
     )
   }
 
@@ -1199,7 +1212,25 @@ class ConversationsRepository internal constructor(
    * turni la storia non ha il traffico degli strumenti, quindi il segno si rilegge da qui.
    */
   suspend fun interruptedOthersSource(conversationId: Long, questionId: Long?): String? =
-    pathExchanges(conversationId, questionId).lastOrNull { it.othersSource != null }?.othersSource
+    earlierReadings(conversationId, questionId).interruptedOthers
+
+  /**
+   * Che cosa avevano letto i turni del cammino sopra [questionId] che il modello rilegge ([pathExchanges]): dai passaggi
+   * salvati, anche dopo un riavvio e da telefono bloccato. Un comando rapido non ha letto niente per il modello.
+   */
+  suspend fun earlierReadings(conversationId: Long, questionId: Long?): EarlierReadings {
+    val path = pathExchanges(conversationId, questionId)
+    if (path.isEmpty()) return EarlierReadings()
+    val answers = path.mapTo(HashSet()) { it.answerId }
+    val runs = runDao.listByConversation(conversationId)
+      .filter { it.messageId in answers && it.outcome != dev.pampa.pampai.core.assistant.runtime.LOCAL_OUTCOME }.map { it.toModel() }
+    return EarlierReadings(
+      tools = runs.flatMap { it.tools },
+      addresses = runs.flatMap { run -> run.sources.web.map { it.url } },
+      interruptedOthers = path.lastOrNull { it.othersSource != null }?.othersSource,
+      interruptedSource = path.lastOrNull { it.readSource != null }?.readSource,
+    )
+  }
 
   /** Il riassunto piu' avanzato legato a una risposta di questo cammino, se copre ancora esattamente quegli scambi. */
   private suspend fun branchSummary(answerIds: List<Long>, exchanges: List<Exchange>): HistorySummary? {
@@ -1795,12 +1826,13 @@ private class PathExchange(
   val answerId: Long,
   /** Solo per uno scambio interrotto: la risposta da telefono bloccato, senza dire quali azioni. */
   val lockedAnswer: String? = null,
-  /** Solo per uno scambio interrotto: [InterruptedTurn.othersSource]. */
+  /** Solo per uno scambio interrotto: [InterruptedTurn.othersSource] e [InterruptedTurn.readSource]. */
   val othersSource: String? = null,
+  val readSource: String? = null,
 )
 
 /** La fonte di un turno interrotto di cui non si sa che cosa aveva letto. */
-private const val UNKNOWN_SOURCE = "una risposta interrotta"
+private const val UNKNOWN_SOURCE = "qualcosa in una risposta interrotta"
 
 /** I passaggi dei turni privati: fuori dal replay, dal riassunto e dalla storia lunga. */
 internal val PRIVATE_OUTCOMES = setOf("private", dev.pampa.pampai.core.assistant.runtime.RESEARCH_OUTCOME, "privacy_invalidated")

@@ -28,6 +28,8 @@ data class SettingRequest(
   val zone: ZoneId,
   /** Vero se nello stesso messaggio Aria ha letto testo scritto da altri (DC-20). */
   val afterReading: Boolean = sourceLabel != null,
+  /** Vero se [sourceLabel] è di un messaggio precedente, ancora in vista. */
+  val sourceBefore: Boolean = false,
 )
 
 /**

@@ -4,9 +4,11 @@ import dev.antigravity.fluidengine.ai.tools.ToolError
 import dev.antigravity.fluidengine.ai.tools.ToolOutcome
 import dev.antigravity.fluidengine.ai.tools.ToolOutput
 import dev.antigravity.fluidengine.ai.tools.ToolResultDetails
+import dev.pampa.pampai.core.assistant.memory.ProfileFieldLabels
 import dev.pampa.pampai.core.assistant.personality.PersonalityProvenance
 import dev.pampa.pampai.core.assistant.sources.SafeSourceUri
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
+import dev.pampa.pampai.core.assistant.tools.PampaiToolTrace
 import dev.pampa.pampai.core.assistant.tools.Surface
 import java.util.Locale
 
@@ -120,24 +122,46 @@ internal sealed interface AddressCheck {
   class Stop(val output: ToolOutput) : AddressCheck
 }
 
-/**
- * Vero se in questa risposta Aria ha già letto testo di altri o dati della persona: gli stessi segnali di `ricorda` e
- * `imposta` ([PersonalityProvenance]), più gli allegati e gli strumenti che leggono ricordi e personalità.
- */
-internal fun hasReadContent(ctx: PampaiToolContext): Boolean {
-  // Un sito che non c'è o che risponde solo con un numero non ha portato testo: il modello può provare un altro indirizzo.
-  val traces = ctx.traces.filterNot { it.name == "leggi_pagina" && !it.ok && NOTHING_READ.matches(it.preview) }
-  return ctx.attachedContent ||
-    PersonalityProvenance.classify(traces, ctx.untrustedInput, ctx.priorOthersSource).kind != PersonalityProvenance.Kind.NONE ||
-    traces.any { it.name in OWN_DATA_READERS }
-}
+/** Che cosa Aria ha letto: da dove ([label]: «una mail», «una pagina web»), e se in un messaggio precedente ([before]). */
+internal class ReadSource(val label: String, val before: Boolean)
 
 /**
- * Il passaggio di `leggi_pagina` e `apri_url` prima di usare [url]. Senza letture nel turno non cambia niente. Dopo, si usa
- * da solo un indirizzo già comparso ([TurnAddresses]); per gli altri serve un tocco, con l'indirizzo intero in vista.
+ * Che cosa ha già letto Aria fra testo di altri e dati della persona, in questa risposta o in un messaggio di prima ancora in
+ * vista; null se niente. Gli stessi segnali di `ricorda` e `imposta` ([PersonalityProvenance]), più gli allegati e gli
+ * strumenti che leggono ricordi e personalità.
+ */
+internal fun readSource(ctx: PampaiToolContext): ReadSource? {
+  val here = sourceOf(ctx.traces, ctx.untrustedInput) { ProfileFieldLabels.appLabel(ctx.app, it) }
+  val earlier = listOf(ctx.priorOthersSource, ctx.earlier.readSource).firstOrNull { !it.isNullOrBlank() }
+  return when {
+    here != null -> ReadSource(here, before = false)
+    ctx.attachedContent && !ctx.earlier.attached -> ReadSource(ATTACHMENT, before = false)
+    earlier != null -> ReadSource(earlier, before = true)
+    ctx.attachedContent -> ReadSource(ATTACHMENT, before = true)
+    else -> null
+  }
+}
+
+/** Da dove viene l'ultima lettura fra gli strumenti [traces]; null se nessuno ha portato testo. */
+internal fun sourceOf(traces: List<PampaiToolTrace>, untrustedInput: Boolean = false, appLabel: (String) -> String?): String? {
+  // Un sito che non c'è o che risponde solo con un numero non ha portato testo: il modello può provare un altro indirizzo.
+  val read = traces.filterNot { it.name == "leggi_pagina" && !it.ok && NOTHING_READ.matches(it.preview) }
+  val reading = PersonalityProvenance.classify(read, untrustedInput, appLabel = appLabel)
+  if (reading.kind != PersonalityProvenance.Kind.NONE) return reading.label ?: "un'altra fonte"
+  return OWN_DATA.takeIf { read.any { it.name in OWN_DATA_READERS } }
+}
+
+/** Vero se Aria ha già letto testo di altri o dati della persona ([readSource]). */
+internal fun hasReadContent(ctx: PampaiToolContext): Boolean = readSource(ctx) != null
+
+/**
+ * Il passaggio di `leggi_pagina` e `apri_url` prima di usare [url]. Senza letture in vista ([readSource]) non cambia niente.
+ * Dopo, si usa da solo un indirizzo già comparso ([TurnAddresses]); per gli altri serve un tocco, con l'indirizzo intero in
+ * vista.
  */
 internal suspend fun checkAddress(ctx: PampaiToolContext, tool: String, url: String, verb: String): AddressCheck {
-  if (!hasReadContent(ctx)) {
+  val source = readSource(ctx)
+  if (source == null) {
     ctx.addresses.add(url)
     return AddressCheck.Open(url)
   }
@@ -149,7 +173,7 @@ internal suspend fun checkAddress(ctx: PampaiToolContext, tool: String, url: Str
   val checked = ctx.addresses.complete
   if (ctx.locked || ctx.surface == Surface.ASSIST) return AddressCheck.Stop(refused(if (checked) NO_TAP_HERE else NO_TAP_UNCHECKED))
   val title = if (host != null) "$verb questa pagina di $host?" else "$verb questo indirizzo?"
-  val why = if (checked) WHY_ASK else WHY_ASK_UNCHECKED
+  val why = (if (checked) WHY_ASK else WHY_ASK_UNCHECKED) + if (source.before) "\nPrima avevo letto ${source.label}." else ""
   ctx.confirmTouch(tool, title, "$shown\n$why")?.let { return AddressCheck.Stop(it) }
   ctx.addresses.confirm(shown)
   return AddressCheck.Open(shown)
@@ -161,6 +185,8 @@ private fun refused(message: String): ToolOutput = ToolOutput(
 )
 
 private val OWN_DATA_READERS = setOf("memoria_elenco", "impostazioni_pampai")
+private const val OWN_DATA = "i tuoi dati"
+private const val ATTACHMENT = "un allegato"
 private val NOTHING_READ = Regex("errore: pagina non raggiungibile: (?:il sito ha risposto \\d{3}|host sconosciuto: \\S+)")
 private val HIDDEN_CHARS = Regex("[\\s\\p{Cc}\\p{Cf}]")
 
