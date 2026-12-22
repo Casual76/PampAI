@@ -71,6 +71,18 @@ class CalcSupportTest {
   }
 
   @Test
+  fun `i conti fra date non cambiano giorno in silenzio`() {
+    fun data(vararg pairs: Pair<String, String>) = runBlocking {
+      DataCalcolaTool().run(buildJsonObject { pairs.forEach { (key, value) -> put(key, value) } }, mockk(relaxed = true) { io.mockk.every { today } returns java.time.LocalDate.of(2026, 12, 21) }).text
+    }
+    for (bad in listOf("31 febbraio", "il 29 febbraio 2027", "dal 5 al 10", "boh")) {
+      assertTrue(bad, data("data" to bad).startsWith("errore"))
+      assertTrue(bad, data("data" to "oggi", "a" to bad).startsWith("errore"))
+    }
+    assertTrue(data("data" to "mercoledì alle 8.05").contains("2026-12-23"))
+  }
+
+  @Test
   fun `le istruzioni al modello dicono tutte la stessa cosa`() {
     val error = calcola("2 +")
     assertTrue(error, error.contains("usa la virgola per i decimali"))

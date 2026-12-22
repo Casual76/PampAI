@@ -26,8 +26,6 @@ import kotlinx.serialization.json.JsonObject
  * "venerdi'" di un sabato. Portato da ClasseViva Expressive, con le ore in piu'.
  */
 object Dates {
-  private val italian: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM/yyyy")
-  private val italianShort: DateTimeFormatter = DateTimeFormatter.ofPattern("d/M/yyyy")
   private val time: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
   private val weekdays: Map<String, DayOfWeek> = mapOf(
@@ -36,42 +34,31 @@ object Dates {
   )
 
   /**
-   * Una data scritta dal modello: ISO, italiana, o una parola ("oggi", "domani", "ieri", "lunedi'",
-   * "lunedi' prossimo"). Un giorno della settimana e' la prossima occorrenza, oggi compreso.
+   * Il giorno di una frase, per gli strumenti che non vogliono un'ora («da», «a», «data»). E' la **stessa lettura** di [moment],
+   * con una differenza: qui un numero dubbio e' un giorno («23.12», «venerdi' 8»), e un'ora o una parte del giorno in piu' non
+   * danno fastidio. Una data impossibile, un intervallo o una frase capita a meta' danno `null`, mai un altro giorno.
    */
-  fun parse(raw: String?, today: LocalDate): LocalDate? {
-    val text = Text.normalize(raw ?: return null)
-    if (text.isEmpty()) return null
-    when (text) {
-      "oggi" -> return today
-      "domani" -> return today.plusDays(1)
-      "dopodomani", "dopo domani" -> return today.plusDays(2)
-      "ieri" -> return today.minusDays(1)
-      "l altro ieri", "l'altro ieri", "altro ieri" -> return today.minusDays(2)
-    }
-    runCatching { return LocalDate.parse(text.take(10)) }
-    runCatching { return LocalDate.parse(text, italian) }
-    runCatching { return LocalDate.parse(text, italianShort) }
-    explicitDate(text, today)?.let { return it.first }
-    // Qui si cerca solo un giorno: "23.12" e "il 23" non possono essere ore.
-    val plain = text.replace("'", " ").replace(Regex(" +"), " ").trim()
-    dottedDate.findAll(plain).firstNotNullOfOrNull { m -> upcoming(m.groupValues[2].toInt(), m.groupValues[1].toInt(), today) }?.let { return it }
-    monthDayIn(plain, today)?.let { return it.date }
-    // "venerdi' 8": vale solo se il giorno 8 e' davvero un venerdi'.
-    weekdayNumber.find(plain)?.let { m ->
-      return upcomingMonthDay(m.groupValues[1].toInt(), today)?.takeIf { it.dayOfWeek == weekdayWord.find(m.value)?.let { w -> weekday(w.groupValues[2]) } }
-    }
-    // "lunedi'" con l'apostrofo al posto dell'accento e' la grafia piu' comune del modello.
-    val words = text.split(" ").map { it.trim('\'', '.') }
-    val day = words.firstNotNullOfOrNull { weekdays[it] } ?: return null
-    val next = words.any { it.startsWith("prossim") }
-    val previous = words.any { it.startsWith("scors") || it.startsWith("passat") }
-    return when {
-      previous -> today.with(TemporalAdjusters.previous(day))
-      next && today.dayOfWeek == day -> today.plusWeeks(1)
-      else -> today.with(TemporalAdjusters.nextOrSame(day))
-    }
+  fun parse(raw: String?, today: LocalDate): LocalDate? = read(raw, today, Reading.DAY)?.date
+
+  /** Il giorno della settimana [day]: il prossimo, oggi compreso; con «prossimo» mai oggi, con «scorso» quello prima. */
+  private fun weekdayDate(day: DayOfWeek, which: String, today: LocalDate): LocalDate = when {
+    which.startsWith("scors") || which.startsWith("passat") -> today.with(TemporalAdjusters.previous(day))
+    which.startsWith("prossim") && today.dayOfWeek == day -> today.plusWeeks(1)
+    else -> today.with(TemporalAdjusters.nextOrSame(day))
   }
+
+  /** Il giorno di «domani», «stasera», «l altro ieri»; `null` per «stanotte», che puo' essere gia' domani. */
+  private fun relativeDate(word: String, today: LocalDate): LocalDate? = when (word) {
+    "domani", "domattina" -> today.plusDays(1)
+    "dopodomani", "dopo domani" -> today.plusDays(2)
+    "ieri" -> today.minusDays(1)
+    "l altro ieri", "altro ieri" -> today.minusDays(2)
+    "stanotte" -> null
+    else -> today
+  }
+
+  /** Che cosa si cerca in una frase: un giorno con la sua ora, solo il giorno, o solo l'ora. */
+  private enum class Reading { MOMENT, DAY, TIME }
 
   /**
    * Un giorno e un'ora letti da una frase. [time] e' `null` solo se la frase **non** parla di ore: un'ora scritta ma non
@@ -97,7 +84,7 @@ object Dates {
 
   private const val BEFORE = "(?:(?:alle|alla|all|ore|ora|h|a|le|l|la|il|di|del|dell|della|giorno|verso|circa|per|entro|al|nel|in)\\s+)*"
   private const val AFTER = "(?:\\s+(?:in punto|precise|precisa|esatte|circa|di|del|dell|della|il|giorno|l))*"
-  private val fillersOnly = Regex("^(?:(?:a|le|l|la|il|di|del|dell|della|giorno|verso|circa|per|entro|al|nel|in)(?:\\s+|$))*$")
+  private val fillersOnly = Regex("^(?:(?:a|le|l|la|il|di|del|dell|della|dal|dall|giorno|verso|circa|per|entro|al|nel|in)(?:\\s+|$))*$")
   private val clock = Regex("^$BEFORE(?:(\\d{1,2})(?:[:.h](\\d{2})(?::[0-5]\\d(?:\\.\\d+)?)?)?|(mezzogiorno|mezzanotte))(?:\\s+(e|meno)\\s+(\\d{1,2})(?:\\s+minuti)?)?$AFTER$")
 
   /** Le parole che annunciano un'ora: senza, «per 10» o «in 10» non si sa che cosa siano. */
@@ -148,80 +135,82 @@ object Dates {
     upcomingMonthDay(m.groupValues.drop(1).first { it.isNotEmpty() }.toInt(), today)?.let { Found(it, m.range) }
   }
 
-  /** «23.12» e' una data o un'ora? Lo dicono le parole accanto, poi il calendario; se resta il dubbio, non si indovina. */
-  private fun dottedIn(text: String, today: LocalDate, part: Boolean): Found? {
+  /**
+   * «23.12» e' una data o un'ora? Lo dicono le parole accanto, poi il calendario; se resta il dubbio, non si indovina. Accanto a
+   * una parte del giorno senza un'ora («domani 22.12 sera») e' la data: l'ora manca, e si chiede.
+   */
+  private fun dottedIn(text: String, today: LocalDate, reading: Reading): Found? {
     class Dotted(val match: MatchResult) {
       val day = match.groupValues[1].toInt()
-      val other = match.groupValues[2].toInt()
-      val date = upcoming(other, day, today)
-      val clock = day <= 23 && other <= 59 && match.groupValues[2].length == 2
+      val month = match.groupValues[2].toInt()
+      val date = upcoming(month, day, today)
+      val clock = day <= 23 && month <= 59 && match.groupValues[2].length == 2
       private val before = text.substring(0, match.range.first).trimEnd()
       val saysClock = Regex("(?:^|\\s)(?:alle|alla|all|ore|le|h)$").containsMatchIn(before)
       val saysDate = Regex("(?:^|\\s)(?:il|giorno|del|dell|dal|al)$").containsMatchIn(before)
+      fun found(sure: Boolean = true) = Found(if (sure) date else null, match.range)
+
+      /** Vero se quel giorno, l'anno prima o quello dopo, cade di [weekday]: allora «mercoledi' 09.12» puo' essere la data. */
+      fun couldBe(weekday: DayOfWeek) = (-1..1).any { dateOrNull(today.year + it, month, day)?.dayOfWeek == weekday }
     }
     val all = dottedDate.findAll(text).map { Dotted(it) }.toList()
-    all.firstOrNull { it.saysDate && it.date != null }?.let { return Found(it.date, it.match.range) }
+    all.firstOrNull { it.saysDate && it.date != null }?.let { return it.found() }
     val open = all.filter { !it.saysClock && !it.saysDate && it.date != null }
-    val candidate = open.firstOrNull() ?: return null
-    if (!candidate.clock) return Found(candidate.date, candidate.match.range)
-    // L'ora e' gia' scritta altrove: allora questa e' la data. Due numeri uguali di forma («8.05 12.09») restano un dubbio.
-    if (open.size > 1) return Found(null, candidate.match.range)
+    // Uno dei due non puo' essere un'ora («8.05 25.12»): la data e' lui.
+    val candidate = open.firstOrNull { !it.clock } ?: open.firstOrNull() ?: return null
+    // Due numeri uguali di forma («8.05 12.09») restano un dubbio.
+    if (open.size > 1 && open.count { it.clock } == open.size) return candidate.found(sure = false)
+    if (!candidate.clock || reading == Reading.DAY) return candidate.found()
     val rest = text.removeRange(candidate.match.range)
-    if (Regex("\\d[:.]\\d{2}|mezzogiorno|mezzanotte|\\b(?:alle|all|ore)\\b").containsMatchIn(rest)) return Found(candidate.date, candidate.match.range)
-    if (part) return null
-    val relative = relativeWord.find(rest)?.value
-    if (relative != null) {
-      val said = parse(relative.replace("l altro", "l'altro"), today)
-      return if (said == candidate.date) Found(candidate.date, candidate.match.range) else null
-    }
-    val said = weekdayWord.find(rest)?.let { weekday(it.groupValues[2]) } ?: return Found(null, candidate.match.range)
+    // L'ora e' gia' scritta altrove: allora questa e' la data. Con «am» o «pm» invece e' l'ora.
+    if (Regex("\\d[:.]\\d{2}|mezzogiorno|mezzanotte|\\b(?:alle|all|ore)\\b").containsMatchIn(rest)) return candidate.found()
+    val part = dayPart.findAll(rest).map { it.groupValues[1].ifEmpty { it.groupValues[2] } }.toList()
+    if (part.any { it == "am" || it == "pm" }) return null
+    relativeWord.find(rest)?.value?.let { word -> return if (relativeDate(word, today) == candidate.date) candidate.found() else null }
+    val said = weekdayWord.find(rest)?.let { weekday(it.groupValues[2]) } ?: return candidate.found(sure = false)
     return when {
-      candidate.date!!.dayOfWeek != said -> null
-      candidate.date == today.with(TemporalAdjusters.nextOrSame(said)) -> Found(candidate.date, candidate.match.range)
-      else -> Found(null, candidate.match.range)
+      candidate.date == today.with(TemporalAdjusters.nextOrSame(said)) -> candidate.found()
+      candidate.couldBe(said) -> candidate.found(sure = false)
+      else -> null
     }
   }
 
   /** Le date che si capiscono solo dal resto della frase: «il 23», «venerdi' 25 alle 18», «mercoledi' 23.12». */
-  private fun contextDate(text: String, today: LocalDate): Found? {
-    dottedIn(text, today, dayPart.containsMatchIn(text))?.let { return it }
+  private fun contextDate(text: String, today: LocalDate, reading: Reading): Found? {
+    dottedIn(text, today, reading)?.let { return it }
     monthDayIn(text, today)?.let { return it }
     weekdayNumber.find(text)?.let { m ->
       val number = m.groups[1]!!
-      if (m.range.last < text.trimEnd().length - 1 || number.value.toInt() > 23) {
-        upcomingMonthDay(number.value.toInt(), today)?.let { return Found(it, number.range) }
-      }
+      val date = upcomingMonthDay(number.value.toInt(), today)
+      val last = m.range.last == text.trimEnd().length - 1
+      if (!last || number.value.toInt() > 23 || reading == Reading.DAY) return Found(date, number.range)
+      // «venerdi' 8» puo' essere il giorno 8 o le 8: se il giorno 8 e' davvero un venerdi', non si indovina.
+      if (date?.dayOfWeek == weekdayWord.find(m.value)?.let { weekday(it.groupValues[2]) }) return Found(null, number.range)
     }
     return null
   }
 
   /** Il giorno e l'ora di una frase intera, o `null` se anche solo un pezzo non si capisce. */
-  fun moment(raw: String?, today: LocalDate): Moment? = read(raw, today, checkDate = true)
+  fun moment(raw: String?, today: LocalDate): Moment? = read(raw, today, Reading.MOMENT)
 
   /** Come [moment], per la fine di qualcosa che comincia [start]: «mercoledi'» e' il primo dopo l'inizio, non dopo oggi. */
-  fun momentAfter(raw: String?, today: LocalDate, start: LocalDate?): Moment? {
-    val read = moment(raw, today) ?: return null
+  fun momentAfter(raw: String?, today: LocalDate, start: LocalDate?): Moment? = readAfter(raw, today, start, Reading.MOMENT)
+
+  private fun readAfter(raw: String?, today: LocalDate, start: LocalDate?, reading: Reading): Moment? {
+    val read = read(raw, today, reading) ?: return null
     if (start == null || read.date == null || read.date >= start) return read
     val text = Text.normalize(raw.orEmpty()).replace("'", " ")
     if (!weekdayWord.containsMatchIn(text) || explicitDate(text, today) != null) return read
-    return moment(raw, start) ?: read
+    return read(raw, start, reading) ?: read
   }
 
-  private fun read(raw: String?, today: LocalDate, checkDate: Boolean): Moment? {
+  private fun read(raw: String?, today: LocalDate, reading: Reading): Moment? {
     // «18,30» e' un'ora: la virgola si perderebbe con la punteggiatura.
     val typed = (raw ?: return null).replace(Regex("(?<![\\d./:-])(\\d{1,2}),(\\d{2})(?![\\d:])"), "$1:$2")
     var text = Text.normalize(typed).replace("'", " ").replace(Regex("(?<![a-z])([ap])\\.m\\b"), "$1m").replace(Regex("(?<!\\d)[.:-]+|[.:-]+(?=\\s|$)"), " ").replace(Regex(" +"), " ").trim()
     if (text.isEmpty()) return null
 
-    if (checkDate) {
-      // «venerdi' 8» puo' essere il giorno 8 o le 8: se il giorno 8 e' davvero un venerdi', non si indovina.
-      weekdayNumber.find(text)?.let { m ->
-        val number = m.groupValues[1].toInt()
-        val day = weekdayWord.find(m.value)?.let { weekday(it.groupValues[2]) }
-        if (m.range.last == text.length - 1 && number <= 23 && upcomingMonthDay(number, today)?.dayOfWeek == day) return null
-      }
-    }
-    val written = explicitDate(text, today)?.let { Found(it.first, it.second) } ?: (if (checkDate) contextDate(text, today) else null)
+    val written = explicitDate(text, today)?.let { Found(it.first, it.second) } ?: (if (reading != Reading.TIME) contextDate(text, today, reading) else null)
     if (written != null) {
       if (written.date == null) return null
       text = text.replaceRange(written.range, " ")
@@ -237,14 +226,7 @@ object Dates {
         "stasera" -> part = "sera"
         "stanotte" -> { part = "notte"; tonight = true }
       }
-      when (word) {
-        "domani", "domattina" -> today.plusDays(1)
-        "dopodomani", "dopo domani" -> today.plusDays(2)
-        "ieri" -> today.minusDays(1)
-        "l altro ieri", "altro ieri" -> today.minusDays(2)
-        "stanotte" -> null
-        else -> today
-      }
+      relativeDate(word, today)
     }
     text = text.replace(relativeWord, " ")
 
@@ -256,10 +238,10 @@ object Dates {
     val date = when {
       written != null -> written.date
       relative != null -> relative
-      named != null -> parse(named.first.let(::longDay) + " " + named.second, today)
+      named != null -> weekdayDate(named.first, named.second, today)
       else -> null
     }
-    if (checkDate && date != null) {
+    if (reading != Reading.TIME && date != null) {
       if (relative != null && relative != date) return null
       if (named != null && named.first != date.dayOfWeek) return null
     }
@@ -281,11 +263,11 @@ object Dates {
     text = text.replace(dayPart, " ").replace(Regex(" +"), " ").trim()
 
     if (fillersOnly.matches(text)) {
-      // «venerdi' sera» senza un'ora: non si inventa quale.
-      return if (part != null || date == null) null else Moment(date, null)
+      // «venerdi' sera» senza un'ora: non si inventa quale. A chi vuole solo il giorno basta il venerdi'.
+      return if (date == null || (part != null && reading != Reading.DAY)) null else Moment(date, null)
     }
-    val time = clockTime(text, part, sure = checkDate) ?: return null
-    val midnightAhead = text.contains("mezzanotte") && date != null && (part == "sera" || relative == today)
+    val time = clockTime(text, part, sure = reading == Reading.MOMENT) ?: return null
+    val midnightAhead = reading != Reading.DAY && text.contains("mezzanotte") && date != null && (part == "sera" || relative == today)
     return Moment(if (midnightAhead) date!!.plusDays(1) else date, time, tonight)
   }
 
@@ -332,7 +314,7 @@ object Dates {
   }
 
   /** Un'ora scritta dal modello: "18", "18:30", "18.30", "6 e mezza", "7 meno un quarto", "mezzogiorno"; `null` se non si capisce. */
-  fun parseTime(raw: String?): LocalTime? = read(raw, LocalDate.of(2000, 1, 1), checkDate = false)?.time
+  fun parseTime(raw: String?): LocalTime? = read(raw, LocalDate.of(2000, 1, 1), Reading.TIME)?.time
 
   /**
    * Una data con ora ("domani alle 18", "2026-09-07 08:30", "venerdi' alle 6 e mezza"). Prima si riconosce e si toglie la
@@ -356,7 +338,8 @@ object Dates {
   /** L'intervallo di una richiesta: [from]-[to] se dati, altrimenti [defaultDays] giorni da oggi in avanti. */
   fun range(from: String?, to: String?, today: LocalDate, defaultDays: Long): ClosedRange<LocalDate> {
     val start = parse(from, today)
-    val end = parse(to, today)
+    // «Da venerdi' a lunedi'»: il lunedi' dopo quel venerdi', non quello di oggi.
+    val end = readAfter(to, today, start, Reading.DAY)?.date
     return when {
       start != null && end != null -> if (end < start) end..start else start..end
       start != null -> start..start.plusDays(defaultDays)
