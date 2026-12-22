@@ -37,7 +37,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.layout.layout
@@ -56,6 +59,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -487,8 +491,31 @@ internal fun AssistantMessage(
     settled && hasText -> Modifier.semantics(mergeDescendants = true) {}
     else -> Modifier
   }
+  // «Condividi» chiede ogni volta che cosa mandare. La domanda sta qui, con la sua risposta; il foglio si compone solo dopo il
+  // primo tocco, e se la risposta riparte si chiude.
+  var sharing by rememberSaveable(message.id) { mutableStateOf(false) }
+  var shareOpened by remember { mutableStateOf(sharing) }
+  val askShare = { shareOpened = true; sharing = true }
+  if (shareOpened) {
+    val context = LocalContext.current
+    val sources = run?.sources ?: AnswerSourceSet.EMPTY
+    val shareText = remember(message, sources) { AnswerShare.text(message, sources) }
+    ShareChoiceSheet(
+      visible = sharing && settled,
+      canShareAnswer = shareText != null,
+      hasSources = sources.count > 0,
+      onAnswer = {
+        if (sharing && shareText != null) {
+          sharing = false
+          if (!AnswerShare.send(context, shareText)) android.widget.Toast.makeText(context, AnswerShare.NOT_SENT, android.widget.Toast.LENGTH_LONG).show()
+        }
+      },
+      onChat = { if (sharing) { sharing = false; actions.onShare(message) } },
+      onDismiss = { sharing = false },
+    )
+  }
   val talkBack = if (!settled) emptyList() else answerAccessibilityActions(
-    message, hasText, regenerable = regenerateController != null, actions = actions, retry = retry,
+    message, hasText, regenerable = regenerateController != null, actions = actions, retry = retry, askShare = askShare,
     openRegenerate = {
       // Una «Riprova» con un servizio solo riprova subito, come la pillola; con piu' servizi apre il suo menu.
       if (retry && askOthersMenu(message, answering, actions).isEmpty()) actions.onRegenerate(message) else regenerateController?.open()
@@ -555,6 +582,7 @@ internal fun AssistantMessage(
           open = !expandable || actionsOpen,
           onDetails = { actions.onDetails(failureReportOf(message, run, live).withMeaning()) },
           actions = actions,
+          askShare = askShare,
          )
         }
       }
