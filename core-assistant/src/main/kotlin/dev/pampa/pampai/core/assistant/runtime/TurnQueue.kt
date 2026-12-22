@@ -48,6 +48,9 @@ internal class TurnQueue(private val gone: (Long) -> Unit = {}) {
     var discarded = false
     var waited = false
     var confirmation: PendingConfirmation? = null
+    /** [confirmation] vuole un tocco: a voce non si chiede. */
+    var touchOnly = false
+    val spokenConfirmation get() = confirmation?.takeUnless { touchOnly }
     var state: AssistantState = AssistantState.Working(request.question, 0, 1, "thinking", 0, ProviderId.defaultOrder.first())
     val shown: AssistantState get() = confirmation?.takeIf { state.isBusy }?.let {
       AssistantState.AwaitingConfirmation(request.question, it, state.providerOrNull() ?: ProviderId.defaultOrder.first())

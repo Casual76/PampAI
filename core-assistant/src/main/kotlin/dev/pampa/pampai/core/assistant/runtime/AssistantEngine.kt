@@ -11,6 +11,7 @@ import dev.antigravity.fluidengine.ai.orchestrator.ProviderSwitch
 import dev.pampa.pampai.core.assistant.bridge.SourceBridgePolicy
 import dev.pampa.pampai.core.assistant.db.RunImageInterpretation
 import dev.pampa.pampai.core.assistant.db.FailureDetail
+import dev.pampa.pampai.core.assistant.db.InterruptedTurn
 import dev.pampa.pampai.core.assistant.receipts.OperationLedger
 import dev.pampa.pampai.core.assistant.receipts.ReceiptActions
 import dev.pampa.pampai.core.assistant.receipts.LedgerAttempt
@@ -69,9 +70,11 @@ import dev.pampa.pampai.core.assistant.music.FluidifyClient
 import dev.pampa.pampai.core.assistant.memory.MemoryExtractorGate
 import dev.pampa.pampai.core.assistant.memory.MemoryProvenance
 import dev.pampa.pampai.core.assistant.memory.MemoryRoomSync
+import dev.pampa.pampai.core.assistant.memory.ProfileFieldLabels
 import dev.pampa.pampai.core.assistant.memory.SharedMessageProvenance
 import dev.pampa.pampai.core.assistant.permissions.PermissionGate
 import dev.pampa.pampai.core.assistant.personality.InMemoryPersonalityFiles
+import dev.pampa.pampai.core.assistant.personality.PersonalityProvenance
 import dev.pampa.pampai.core.assistant.personality.PersonalityStore
 import dev.pampa.pampai.core.assistant.personality.PersonalityText
 import dev.pampa.pampai.core.assistant.prompt.AriaChips
@@ -835,7 +838,8 @@ class AssistantEngine @Inject constructor(
     val priorToolNames = history.conversation.exchanges.flatMap { exchange ->
       exchange.messages.filterIsInstance<dev.antigravity.fluidengine.ai.provider.Message.ToolResult>().map { it.name }
     }
-    val priorOthersSource = dev.pampa.pampai.core.assistant.personality.PersonalityProvenance.priorOthersLabel(priorToolNames)
+    val priorOthersSource = PersonalityProvenance.priorOthersLabel(priorToolNames)
+      ?: conversations.interruptedOthersSource(conversationId, started.questionId)
     val toolContext = PampaiToolContext(
       app = context, zone = history.zone, locale = Locale.getDefault(), now = System::currentTimeMillis,
       surface = request.surface, mode = request.mode, actionsEnabled = settings.actionsEnabled,
@@ -863,6 +867,7 @@ class AssistantEngine @Inject constructor(
       rewrite = request.rewrite != null,
       priorOthersSource = priorOthersSource,
       settingChanges = settingChanges.takeUnless { request.fromExternalApp },
+      attachedContent = history.parts.isNotEmpty() || history.conversation.exchanges.any { it.attachments.isNotEmpty() },
     )
     run.traced = toolContext
 
@@ -1342,7 +1347,7 @@ class AssistantEngine @Inject constructor(
       run.used?.let { dropUncommitted(it, run.turnBase, run.summaryBefore) }
       if (fenced) run.savedConversationId?.let { memoryConversations.remove(it) }
       val partial = if (fenced) null else (live.value as? AssistantState.Answering)?.partial
-      run.turn?.let { closeFailed(run.sessionGeneration, it, FailureKind.UNKNOWN, partial, run.now, e.message, run.traced, run.used.takeUnless { fenced || run.locked }, imageInterpretations = run.imageInterpretations.toList()) }
+      run.turn?.let { closeFailed(run.sessionGeneration, it, FailureKind.UNKNOWN, partial, run.now, e.message, run.traced, run.used.takeUnless { fenced || run.locked }, imageInterpretations = run.imageInterpretations.toList(), interrupted = interruptedMark(run)) }
       live.value = AssistantState.Failed(run.question, FailureKind.UNKNOWN, null, null, partial)
       return ExecutionResult(run.savedConversationId ?: -1L, run.question, null, FailureKind.UNKNOWN, cancelled = false)
     }
@@ -1356,7 +1361,8 @@ class AssistantEngine @Inject constructor(
       run.turn?.let { started ->
         runCatching {
           if (closeCancelledTurn(conversations, started, run.anchor !is Anchor.Continue, partial,
-              run.now, System.currentTimeMillis(), run.traced?.traces.orEmpty().filter { SourceBridgePolicy.actionFor(it.name, registry.find(it.name)?.isAction == true) }, run.imageInterpretations.toList())) {
+              run.now, System.currentTimeMillis(), run.traced?.traces.orEmpty().filter { SourceBridgePolicy.actionFor(it.name, registry.find(it.name)?.isAction == true) }, run.imageInterpretations.toList(),
+              interruptedMark(run))) {
             if (!fencedCancel && !run.locked) keepCached(started, run.used, run.sessionGeneration)
           } else runtime.questionSaved(token, saved = false)
         }.onFailure { Log.w(TAG, "chiusura della domanda fermata non riuscita", it) }
@@ -1380,7 +1386,7 @@ class AssistantEngine @Inject constructor(
     val waitSec = dev.pampa.pampai.core.assistant.chat.AriaFailures.classify(e.kind, e.retryAfterSec, e.provider, e.error).retryAfterSec
     val detail = FailureDetail(e.provider, e.reason, e.error?.httpCode, e.error?.providerMessage,
       retryAtMillis = waitSec?.let { System.currentTimeMillis() + it * 1_000L })
-    run.turn?.let { started -> closeFailed(run.sessionGeneration, started, e.kind, partial, run.now, e.error?.message ?: e.kind.name, run.traced, run.used.takeUnless { fencedFail || run.locked }, detail, e.switches, run.imageInterpretations.toList()) }
+    run.turn?.let { started -> closeFailed(run.sessionGeneration, started, e.kind, partial, run.now, e.error?.message ?: e.kind.name, run.traced, run.used.takeUnless { fencedFail || run.locked }, detail, e.switches, run.imageInterpretations.toList(), interruptedMark(run)) }
     run.live.value = AssistantState.Failed(run.question, e.kind, e.error, e.retryAfterSec, partial, provider = e.provider, reason = e.reason)
     // C3: il caso si sceglie qui, dove c'e' ancora l'errore del servizio; nel risultato va solo il caso, mai il testo.
     val classified = dev.pampa.pampai.core.assistant.chat.AriaFailures.classify(e.kind, e.retryAfterSec, e.provider, e.error)
@@ -1400,7 +1406,7 @@ class AssistantEngine @Inject constructor(
     if (fencedErr) run.savedConversationId?.let { memoryConversations.remove(it) }
     Log.w(TAG, "domanda fallita", e)
     withContext(NonCancellable) { run.persister?.cancelAndJoin() }
-    run.turn?.let { started -> closeFailed(run.sessionGeneration, started, FailureKind.UNKNOWN, arrived, run.now, e.message ?: e::class.simpleName, run.traced, run.used.takeUnless { fencedErr || run.locked }, imageInterpretations = run.imageInterpretations.toList()) }
+    run.turn?.let { started -> closeFailed(run.sessionGeneration, started, FailureKind.UNKNOWN, arrived, run.now, e.message ?: e::class.simpleName, run.traced, run.used.takeUnless { fencedErr || run.locked }, imageInterpretations = run.imageInterpretations.toList(), interrupted = interruptedMark(run)) }
     run.live.value = AssistantState.Failed(run.question, FailureKind.UNKNOWN, e as? AiError, null, arrived)
     return ExecutionResult(run.savedConversationId ?: -1L, run.question, null, FailureKind.UNKNOWN, cancelled = false)
   }
@@ -1422,23 +1428,44 @@ class AssistantEngine @Inject constructor(
     detail: FailureDetail? = null,
     switches: List<ProviderSwitch> = emptyList(),
     imageInterpretations: List<RunImageInterpretation> = emptyList(),
+    interrupted: InterruptedTurn? = null,
   ) {
     runCatching {
       conversations.fail(turn.assistantId, kind, partial)
-      conversations.addFailedRun(turn.conversationId, turn.assistantId, startedAt, System.currentTimeMillis(), "failed", error, traced?.traces.orEmpty().filter { SourceBridgePolicy.actionFor(it.name, registryHolder.catalog.value.registry.find(it.name)?.isAction == true) }, detail, switches, imageInterpretations)
+      conversations.addFailedRun(turn.conversationId, turn.assistantId, startedAt, System.currentTimeMillis(), "failed", error, traced?.traces.orEmpty().filter { SourceBridgePolicy.actionFor(it.name, registryHolder.catalog.value.registry.find(it.name)?.isAction == true) }, detail, switches, imageInterpretations, interrupted = interrupted)
       conversations.touch(turn.conversationId, System.currentTimeMillis(), null)
       keepCached(turn, used, sessionGeneration)
     }.onFailure { Log.w(TAG, "chiusura della domanda fallita non riuscita", it) }
   }
 
   /**
-   * Una risposta finita male non aggiunge niente alla storia (l'orchestratore scrive lo scambio solo
-   * quando riesce): la conversazione in memoria vale anche per la foglia nuova, e la domanda dopo,
-   * che si attacca li', non la ricostruisce dal disco.
+   * Il segno di un turno fermato o fallito che non era riservato, con la fonte dei messaggi di altri che aveva letto
+   * (DC-18, N1): la storia riletta di quel turno non ha il traffico degli strumenti. Null per un turno riservato.
    */
-  @Synchronized private fun keepCached(turn: Turn, used: Conversation?, sessionGeneration: Long) {
-    if (generationOf(turn.conversationId) != sessionGeneration) return
-    if (used != null) {
+  private fun interruptedMark(run: AnswerRun): InterruptedTurn? {
+    if (run.fenced) return null
+    val ctx = run.traced ?: return InterruptedTurn()
+    val reading = PersonalityProvenance.classify(ctx.traces, ctx.untrustedInput, ctx.priorOthersSource) {
+      ProfileFieldLabels.appLabel(context, it)
+    }
+    return InterruptedTurn(reading.label.takeIf { reading.kind == PersonalityProvenance.Kind.OTHERS_MESSAGES })
+  }
+
+  /**
+   * Una risposta finita male non aggiunge niente alla storia in memoria (l'orchestratore scrive lo scambio solo quando
+   * riesce). Se il modello deve ricordarla ([ConversationsRepository.replaysInterrupted]: ha un testo, o un'azione gia'
+   * partita) la storia in memoria si lascia, e la domanda dopo la rilegge dal disco con la nota; altrimenti vale anche per
+   * la foglia nuova, e la domanda dopo, che si attacca li', non la ricostruisce.
+   */
+  private suspend fun keepCached(turn: Turn, used: Conversation?, sessionGeneration: Long) {
+    val replayed = conversations.replaysInterrupted(turn.assistantId)
+    synchronized(this) {
+      if (generationOf(turn.conversationId) != sessionGeneration) return
+      if (replayed) {
+        memoryConversations.remove(turn.conversationId)
+        return
+      }
+      if (used == null) return
       val prev = memoryConversations[turn.conversationId]
       memoryConversations[turn.conversationId] = CachedConversation(
         leafId = turn.assistantId,

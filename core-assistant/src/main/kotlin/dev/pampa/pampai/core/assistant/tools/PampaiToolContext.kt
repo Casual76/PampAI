@@ -116,6 +116,8 @@ class PampaiToolContext private constructor(
    * serve: le domande delle altre app (PA-21), i comandi rapidi, le prove che non lo toccano. Senza, `imposta` rifiuta.
    */
   val settingChanges: dev.pampa.pampai.core.assistant.settings.SettingChangeExecutor?,
+  /** Vero se alla domanda (o a quella prima, ancora in vista) sono allegati file o foto: è contenuto letto nel turno. */
+  val attachedContent: Boolean,
 ) {
   constructor(
     app: Context,
@@ -155,6 +157,7 @@ class PampaiToolContext private constructor(
     rewrite: Boolean = false,
     priorOthersSource: String? = null,
     settingChanges: dev.pampa.pampai.core.assistant.settings.SettingChangeExecutor? = null,
+    attachedContent: Boolean = false,
   ) : this(
     app = app,
     zone = zone,
@@ -193,6 +196,7 @@ class PampaiToolContext private constructor(
     rewrite = rewrite,
     priorOthersSource = priorOthersSource,
     settingChanges = settingChanges,
+    attachedContent = attachedContent,
   )
 
   val gate: PampaiConfirmationGate get() = gateProvider()
@@ -239,6 +243,11 @@ class PampaiToolContext private constructor(
       external = fromExternalApp || surface == Surface.ASSIST,
       locked = locked || untrustedInput,
     )
+
+  /** Gli indirizzi già comparsi in questa risposta: `leggi_pagina` e `apri_url` li usano senza chiedere. */
+  val addresses: dev.pampa.pampai.core.assistant.tools.web.TurnAddresses by lazy {
+    dev.pampa.pampai.core.assistant.tools.web.TurnAddresses(userQuestion)
+  }
 
   /** Gli avvisi della memoria prodotti dagli strumenti in questo turno (`ricorda`). */
   val memoryNotices: List<AiMemoryNotice> get() = synchronized(memoryNoticeList) { memoryNoticeList.toList() }
@@ -330,13 +339,19 @@ class PampaiToolContext private constructor(
    * quell'interruttore dice "non agire sul telefono e nelle app", non "non ricordare niente", e
    * legarli voleva dire bloccare la memoria per un motivo che non c'entra.
    */
-  suspend fun confirmSafety(tool: String, title: String, detail: String?): ToolOutput? {
+  suspend fun confirmSafety(tool: String, title: String, detail: String?): ToolOutput? = ask(tool, title, detail, touch = false)
+
+  /** Come [confirmSafety], ma vale solo il tocco sullo schermo: né le azioni fidate né un sì a voce lo sostituiscono. */
+  suspend fun confirmTouch(tool: String, title: String, detail: String?): ToolOutput? = ask(tool, title, detail, touch = true)
+
+  private suspend fun ask(tool: String, title: String, detail: String?, touch: Boolean): ToolOutput? {
     // F12.pampai.4d (N-7/N2): con [confirmOverride] il sì si chiede li', mai al cancello della chat (e mai con le azioni
     // fidate). Su [Surface.ASSIST] senza override fallisce comunque chiuso (mai ricaduta su PampaiConfirmationGate).
     val override = confirmOverride
     val outcome = when {
       override != null -> override(tool, title, detail)
       surface == Surface.ASSIST -> ConfirmationOutcome.REJECTED
+      touch -> gate.askTouch(title, detail)
       else -> gate.ask(tool, title, detail)
     }
     return when (outcome) {
@@ -407,6 +422,7 @@ class PampaiToolContext private constructor(
       rewrite = false,
       priorOthersSource = null,
       settingChanges = null,
+      attachedContent = false,
     )
   }
 }

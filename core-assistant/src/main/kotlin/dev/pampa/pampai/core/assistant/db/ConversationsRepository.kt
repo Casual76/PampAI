@@ -357,7 +357,8 @@ private data class GroupsJson(
   /** Facoltativo (giro 1 di correzioni, nota 7): [Run.dayLimitedBefore], gli id dei servizi. */
   val dayLimitedBefore: List<String> = emptyList(),
   /**
-   * Facoltativo: un turno del modello che ha chiamato solo strumenti usa-e-getta del telefono ([UtilityChats.isEphemeralTurn]).
+   * Facoltativo: un turno del modello che ha chiamato solo strumenti usa-e-getta del telefono ([UtilityChats.isEphemeralTurn]),
+   * con domanda e risposta senza niente da ritrovare ([UtilityChats.THROWAWAY_TEXT]).
    * La cronologia lo legge in SQL ([UtilityChats.EPHEMERAL_RUN]); nessuna colonna nuova.
    */
   @kotlinx.serialization.SerialName(UtilityChats.RUN_MARKER_KEY) val phoneUtility: Boolean = false,
@@ -369,7 +370,19 @@ private data class GroupsJson(
   val webSources: List<kotlinx.serialization.json.JsonElement> = emptyList(),
   val appSources: List<kotlinx.serialization.json.JsonElement> = emptyList(),
   val place: kotlinx.serialization.json.JsonElement? = null,
+  /** Facoltativo: un turno fermato o fallito che non era riservato ([ConversationsRepository.addFailedRun]). */
+  val interrupted: InterruptedJson? = null,
 )
+
+/** [othersSource]: il turno interrotto aveva letto messaggi di altri («una mail», «le notifiche»); null se no. */
+@Serializable
+private data class InterruptedJson(val othersSource: String? = null)
+
+/**
+ * Un turno fermato o fallito **non riservato**: la sua domanda puo' tornare al modello anche se restava solo un'azione
+ * fatta, senza testo. [othersSource] tiene la fonte dei messaggi di altri letti prima di fermarsi (DC-18, N1).
+ */
+data class InterruptedTurn(val othersSource: String? = null)
 
 @Serializable
 private data class ContextJson(val measured: Boolean, val model: String? = null)
@@ -926,7 +939,7 @@ class ConversationsRepository internal constructor(
         deepModel = log.models[ModelTier.DEEP],
         tierReached = log.tierReached.name,
         groupsJson = json.encodeToString(GroupsJson(log.groups, log.modelsUsed.map { RunModelJson(it.provider.id, it.tier.name, it.model) }, log.switches.map { it.toJson() }, imageInterpretations = imageInterpretations.map { ImageInterpretationJson(it.provider.id, it.model, it.cached) },
-          context = contextMeasured?.let { ContextJson(it, contextModel) }, phoneUtility = phoneUtilityTurn(outcome, traces, log),
+          context = contextMeasured?.let { ContextJson(it, contextModel) }, phoneUtility = phoneUtilityTurn(messageId, outcome, traces, log),
           webSources = sources.web.map { json.encodeToJsonElement(WebSource.serializer(), it) },
           appSources = sources.apps.map { json.encodeToJsonElement(AppSourceRef.serializer(), it) },
           place = sources.place?.let { json.encodeToJsonElement(PlacePin.serializer(), it) })),
@@ -947,13 +960,14 @@ class ConversationsRepository internal constructor(
 
   /**
    * Un turno del modello riuscito ([outcome] `ok`) che ha chiamato solo strumenti usa-e-getta del telefono
-   * ([UtilityChats.isEphemeralTurn]), tutti riusciti: si controlla l'unione di [traces] e `log.tools` (N-1).
+   * ([UtilityChats.isEphemeralTurn]), tutti riusciti: si controlla l'unione di [traces] e `log.tools` (N-1). Domanda e
+   * risposta, gia' salvate, non devono avere niente da ritrovare: la stessa condizione SQL che poi nasconde la chat.
    */
-  private fun phoneUtilityTurn(outcome: String, traces: List<PampaiToolTrace>, log: AiRequestLog): Boolean {
+  private suspend fun phoneUtilityTurn(messageId: Long, outcome: String, traces: List<PampaiToolTrace>, log: AiRequestLog): Boolean {
     if (outcome != "ok") return false
     if (traces.any { !it.ok } || log.tools.any { !it.ok }) return false
     val names = (traces.map { it.name } + log.tools.map { it.name }).distinct()
-    return UtilityChats.isEphemeralTurn(names)
+    return UtilityChats.isEphemeralTurn(names) && messageDao.isThrowawayText(messageId)
   }
 
   /**
@@ -980,17 +994,19 @@ class ConversationsRepository internal constructor(
     switches: List<ProviderSwitch> = emptyList(),
     imageInterpretations: List<RunImageInterpretation> = emptyList(),
     researchCheckpoint: Pair<Long, String>? = null,
+    interrupted: InterruptedTurn? = null,
   ): Long =
     runDao.insertIndexed(messageId, outcome,
       RunEntity(
         conversationId = conversationId, messageId = messageId, startedAtMillis = startedAtMillis, finishedAtMillis = finishedAtMillis,
         steps = 0, provider = failure?.provider?.id, routerModel = null, chatModel = null, deepModel = null, tierReached = null,
-        groupsJson = if (failure == null && switches.isEmpty() && imageInterpretations.isEmpty() && researchCheckpoint == null) null else json.encodeToString(
+        groupsJson = if (failure == null && switches.isEmpty() && imageInterpretations.isEmpty() && researchCheckpoint == null && interrupted == null) null else json.encodeToString(
           GroupsJson(
             researchCheckpoint = researchCheckpoint?.let { ResearchCheckpointJson(it.first, it.second) },
             switches = switches.map { it.toJson() },
             imageInterpretations = imageInterpretations.map { ImageInterpretationJson(it.provider.id, it.model, it.cached) },
             failure = failure?.let { FailureJson(it.provider?.id, it.reason?.name, it.httpCode, it.message, it.retryAtMillis) },
+            interrupted = interrupted?.let { InterruptedJson(it.othersSource) },
           ),
         ),
         promptTokens = null, completionTokens = null, costUsd = null, waitedSeconds = 0,
@@ -1058,7 +1074,7 @@ class ConversationsRepository internal constructor(
     val answerIds = kept.map { it.answerId }
     // B2: da bloccato solo domanda e risposta, senza rileggere allegati sbloccati, traffico tool ne' riassunti.
     if (locked) {
-      val plain = kept.map { it.exchange.copy(attachments = emptyList(), messages = emptyList(), fence = null) }
+      val plain = kept.map { it.exchange.copy(answer = it.lockedAnswer ?: it.exchange.answer, attachments = emptyList(), messages = emptyList(), fence = null) }
       return BranchHistory(plain, null, answerIds)
     }
     val records = answerIds.chunked(SQL_CHUNK).flatMap { db.exchangeRecords().listByMessages(it) }.associateBy { it.messageId }
@@ -1087,11 +1103,18 @@ class ConversationsRepository internal constructor(
     return BranchHistory(exchanges, branchSummary(answerIds, exchanges), answerIds)
   }
 
-  /** Gli scambi conclusi e non privati del cammino, senza leggere ne' la storia lunga ne' i file. */
-  private suspend fun pathExchanges(conversationId: Long, questionId: Long?): List<PathExchange> {
+  /**
+   * Gli scambi del cammino che il modello rilegge, senza leggere ne' la storia lunga ne' i file: quelli conclusi e quelli
+   * interrotti ([interruptedExchange]). Mai i turni privati.
+   */
+  private suspend fun pathExchanges(conversationId: Long, questionId: Long?, upToAnswer: Long? = null): List<PathExchange> {
     val all = messageDao.listByConversation(conversationId)
     val stored = conversationDao.get(conversationId)
-    val messages = if (questionId != null) MessageTree.ancestors(all, questionId).dropLast(1) else MessageTree.path(all, stored?.activeLeafId).map { it.message }
+    val messages = when {
+      upToAnswer != null -> MessageTree.ancestors(all, upToAnswer)
+      questionId != null -> MessageTree.ancestors(all, questionId).dropLast(1)
+      else -> MessageTree.path(all, stored?.activeLeafId).map { it.message }
+    }
     // Chi ha risposto davvero a ciascuna domanda, dai passaggi salvati: prima era "Groq" per tutte,
     // e l'engine lo usa per decidere come riproporre la storia al modello.
     val fallbackProvider = stored?.lastProvider?.let { ProviderId.fromId(it) } ?: ProviderId.defaultOrder.first()
@@ -1099,6 +1122,8 @@ class ConversationsRepository internal constructor(
     // Keep the visible history; private evidence is reacquired through the current turn guard.
     val privateMessages = runs.filter { it.outcome in PRIVATE_OUTCOMES }.map { it.messageId }.toSet()
     val providerByMessage = runs.mapNotNull { run -> ProviderId.fromId(run.provider)?.let { run.messageId to it } }.toMap()
+    val runsByMessage = runs.groupBy { it.messageId }
+    val writes = if (messages.none { it.status in InterruptedTurns.STATUSES }) emptyMap() else db.operations().writesOf(conversationId).groupBy { it.lineageId }
     val found = mutableListOf<PathExchange>()
     var pendingQuestion: MessageEntity? = null
     messages.forEach { message ->
@@ -1116,6 +1141,9 @@ class ConversationsRepository internal constructor(
               ),
               question.id, message.id,
             )
+          } else if (question != null) {
+            interruptedExchange(question, message, runsByMessage[message.id].orEmpty(), writes[question.id.toString()].orEmpty(), providerByMessage[message.id] ?: fallbackProvider)
+              ?.let { found += it }
           }
           pendingQuestion = null
         }
@@ -1123,6 +1151,50 @@ class ConversationsRepository internal constructor(
     }
     return found
   }
+
+  /**
+   * Uno scambio fermato dall'utente o interrotto da un errore, se il modello deve ricordarlo (revisione del 21/12/2026): la
+   * domanda, il testo che si vede in chat e la nota di [InterruptedTurns], con le azioni della domanda gia' partite (per
+   * linea: anche quelle di una versione sorella). Null, cioe' fuori dal discorso:
+   * - un turno riservato (F2a, B-01) o una ricerca nelle fonti. Di un turno riservato su disco non c'e' mai il testo
+   *   (`AnswerRun.fenced`), ma la domanda si', e non deve tornare;
+   * - un turno senza testo. Con una sola eccezione: un'azione era gia' partita, e il modello che non lo sa la rifarebbe.
+   *   Senza testo non si vede se il turno era riservato: vale solo col segno [InterruptedTurn] (le righe vecchie restano fuori).
+   */
+  private fun interruptedExchange(
+    question: MessageEntity,
+    answer: MessageEntity,
+    runs: List<RunEntity>,
+    writes: List<OperationEntity>,
+    provider: ProviderId,
+  ): PathExchange? {
+    if (answer.status !in InterruptedTurns.STATUSES) return null
+    if (runs.any { it.outcome in PRIVATE_OUTCOMES || it.outcome == RESEARCH_CHECKPOINT }) return null
+    val mark = runs.firstNotNullOfOrNull { run -> run.groupsJson?.let { decodeGroups(it)?.interrupted } }
+    val actions = InterruptedTurns.actions(writes, answer.memoryNoticesJson)
+    if (answer.text.isBlank() && (mark == null || actions.isEmpty())) return null
+    // Senza segno (un processo morto a meta', una versione di prima) non si sa che cosa aveva letto: nel dubbio, altri.
+    val others = if (mark != null) mark.othersSource else UNKNOWN_SOURCE
+    return PathExchange(
+      Exchange(question.text, InterruptedTurns.answer(answer.text, answer.status, actions), emptyList(), provider, answer.createdAtMillis),
+      question.id, answer.id,
+      lockedAnswer = InterruptedTurns.lockedAnswer(answer.text, answer.status, actions.isNotEmpty()),
+      othersSource = others,
+    )
+  }
+
+  /** Vero se la risposta interrotta [answerId] torna al modello ([interruptedExchange]): la storia in memoria va riletta. */
+  suspend fun replaysInterrupted(answerId: Long): Boolean {
+    val answer = messageDao.get(answerId) ?: return false
+    return pathExchanges(answer.conversationId, null, upToAnswer = answerId).any { it.answerId == answerId }
+  }
+
+  /**
+   * DC-18 (N1) · Da dove venivano i messaggi di altri letti da un turno interrotto del cammino sopra [questionId]: di quei
+   * turni la storia non ha il traffico degli strumenti, quindi il segno si rilegge da qui.
+   */
+  suspend fun interruptedOthersSource(conversationId: Long, questionId: Long?): String? =
+    pathExchanges(conversationId, questionId).lastOrNull { it.othersSource != null }?.othersSource
 
   /** Il riassunto piu' avanzato legato a una risposta di questo cammino, se copre ancora esattamente quegli scambi. */
   private suspend fun branchSummary(answerIds: List<Long>, exchanges: List<Exchange>): HistorySummary? {
@@ -1701,7 +1773,18 @@ class ConversationsRepository internal constructor(
 }
 
 /** Uno scambio del cammino: lo scambio com'e' su disco, la sua domanda e la sua risposta. */
-private class PathExchange(val exchange: Exchange, val questionId: Long, val answerId: Long)
+private class PathExchange(
+  val exchange: Exchange,
+  val questionId: Long,
+  val answerId: Long,
+  /** Solo per uno scambio interrotto: la risposta da telefono bloccato, senza dire quali azioni. */
+  val lockedAnswer: String? = null,
+  /** Solo per uno scambio interrotto: [InterruptedTurn.othersSource]. */
+  val othersSource: String? = null,
+)
+
+/** La fonte di un turno interrotto di cui non si sa che cosa aveva letto. */
+private const val UNKNOWN_SOURCE = "una risposta interrotta"
 
 /** I passaggi dei turni privati: fuori dal replay, dal riassunto e dalla storia lunga. */
 internal val PRIVATE_OUTCOMES = setOf("private", dev.pampa.pampai.core.assistant.runtime.RESEARCH_OUTCOME, "privacy_invalidated")

@@ -94,6 +94,7 @@ class SettingChangePlanner(
       SettingPlan(
         entry, summary = "Ho ${if (on) "acceso" else "spento"} $noun", beforeLabel = onOffLabel(before), afterLabel = onOffLabel(on),
         changes = mapOf(component to on.toString()), notes = notes,
+        confirm = ACTIONS_ON.takeIf { entry.key == "azioni" && on && request.afterReading },
       ),
     )
   }
@@ -347,6 +348,9 @@ class SettingChangePlanner(
       SettingPlan(
         entry, summary = summary, beforeLabel = trustedLabel(current), afterLabel = trustedLabel(next),
         changes = mapOf("trusted" to next.sorted().joinToString(",")),
+        // DC-20: togliere un'azione fidata non chiede niente; aggiungerne una, dopo una lettura, sì.
+        confirm = SettingConfirm("Aggiungere «$tool» alle azioni fidate?", "Aria non chiederà più conferma per questa azione.", touchOnly = true)
+          .takeIf { request.afterReading && (next - current).isNotEmpty() },
       ),
     )
   }
@@ -523,6 +527,9 @@ class SettingChangePlanner(
       "ricerca_web_servizio" to "la ricerca web del servizio", "ricorda_da_solo" to "«Ricorda da solo»",
       "notifiche_risposte" to "le notifiche delle risposte", "azioni" to "le azioni",
     )
+
+    /** DC-20 · Riaccendere le azioni nello stesso messaggio in cui Aria ha letto testo di altri. */
+    private val ACTIONS_ON = SettingConfirm("Accendere le azioni?", "Aria potrà agire sul telefono e nelle app.", touchOnly = true)
 
     private val STRENGTHS: Map<String, Float> = mapOf("leggera" to 0.6f, "normale" to 1.0f, "forte" to 1.5f)
 

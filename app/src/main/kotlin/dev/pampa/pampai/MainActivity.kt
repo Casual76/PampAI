@@ -118,7 +118,7 @@ class MainActivity : ComponentActivity() {
     enableEdgeToEdge()
     navigationBarScrimOff()
     AppShortcuts.publish(this)
-    entryHolder.created(entryOf(intent))
+    entryHolder.created(entryOf(intent), isReplay(savedInstanceState, intent))
     // Di solito l'ha gia' fatto partire l'applicazione: qui si aspetta che finisca (su IO, non qui).
     // Se fallisce, il runtime aspetta il giro che riesce (il «Riprova» della pagina).
     lifecycleScope.launch {
@@ -294,6 +294,13 @@ class MainActivity : ComponentActivity() {
 
   companion object {
     /**
+     * Vero se Android ricrea l'Activity con un intent che ha già consegnato: c'è uno stato salvato, oppure si torna dalle
+     * app recenti, dove lo stato può mancare. L'intent arriva di nuovo intero, anche con gli extra tolti da [entryOf].
+     */
+    internal fun isReplay(savedInstanceState: Bundle?, intent: Intent?): Boolean =
+      savedInstanceState != null || ((intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+
+    /**
      * F12.pampai.4a1 (C10): solo la home di PampAI, da qualunque pagina (l'Activity di passaggio dell'assistenza per
      * `AiAssistChatLink.Target.Home`): nessuna conversazione si apre o cambia.
      */
@@ -407,18 +414,34 @@ internal class EntryHolderViewModel(
   private companion object {
     val process = java.util.UUID.randomUUID().toString()
     const val PROCESS_KEY = "pampai.entry.process"
+
+    /** C'è finché la richiesta della prima apertura non è stata usata dalle pagine. */
+    const val WAITING_KEY = "pampai.entry.waiting"
   }
   private var created = false
-  fun created(request: EntryRequest?) {
+
+  /**
+   * La prima `onCreate` di questa Activity. Un intent già servito ([replayed], o uno stato lasciato da un altro processo) non
+   * si serve di nuovo. Se invece la sua richiesta non era mai arrivata alle pagine si serve adesso, ma senza riaprire il
+   * microfono da solo.
+   */
+  fun created(request: EntryRequest?, replayed: Boolean = false) {
     if (created) return
     created = true
-    val restored = saved.get<String>(PROCESS_KEY) == process
+    val previous = saved.get<String>(PROCESS_KEY)
     saved[PROCESS_KEY] = process
-    if (request != null || !restored) accept(request ?: EntryRequest(newChat = true))
+    val fresh = when {
+      !replayed && (previous == null || previous == process) -> request
+      saved.contains(WAITING_KEY) -> request?.takeUnless { it.voice }
+      else -> null
+    }
+    if (fresh != null || previous != process) accept(fresh ?: EntryRequest(newChat = true))
+    if (fresh != null) saved[WAITING_KEY] = process
   }
 
   fun accept(request: EntryRequest?) {
     if (request != null && request.stamp != consumedStamp) {
+      saved.remove<String>(WAITING_KEY)
       _pending.value = request
     }
   }
@@ -426,6 +449,7 @@ internal class EntryHolderViewModel(
   fun consume(stamp: Long) {
     consumedStamp = stamp
     if (_pending.value?.stamp == stamp) {
+      saved.remove<String>(WAITING_KEY)
       _pending.value = null
     }
   }

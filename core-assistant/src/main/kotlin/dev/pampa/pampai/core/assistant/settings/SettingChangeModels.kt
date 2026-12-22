@@ -26,10 +26,15 @@ data class SettingRequest(
   val sourceLabel: String?,
   val surface: Surface,
   val zone: ZoneId,
+  /** Vero se nello stesso messaggio Aria ha letto testo scritto da altri (DC-20). */
+  val afterReading: Boolean = sourceLabel != null,
 )
 
-/** F12.pampai.20b · Il foglio di conferma di un cambio di classe B. */
-data class SettingConfirm(val title: String, val detail: String)
+/**
+ * F12.pampai.20b · Il foglio di conferma di un cambio di classe B. [touchOnly]: vale solo il tocco sullo schermo, non un sì a
+ * voce (DC-20).
+ */
+data class SettingConfirm(val title: String, val detail: String, val touchOnly: Boolean = false)
 
 /** F12.pampai.20b · I cambi che non sono una preferenza da riscrivere: la personalita', le pagine, le cancellazioni. */
 sealed interface SettingOp {

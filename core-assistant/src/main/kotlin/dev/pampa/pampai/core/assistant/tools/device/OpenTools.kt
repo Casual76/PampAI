@@ -13,6 +13,8 @@ import dev.pampa.pampai.core.assistant.tools.ACTIONS_OFF
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import dev.pampa.pampai.core.assistant.tools.Text
+import dev.pampa.pampai.core.assistant.tools.web.AddressCheck
+import dev.pampa.pampai.core.assistant.tools.web.checkAddress
 import kotlinx.serialization.json.JsonObject
 
 class ApriAppTool : AiTool<PampaiToolContext> {
@@ -65,13 +67,21 @@ class ApriUrlTool : AiTool<PampaiToolContext> {
   override val parameters = Schema.obj(mapOf("url" to Schema.str("l'indirizzo, con o senza https://")), required = listOf("url"))
   override val isAction = true
 
+  /** Per un indirizzo nuovo può fermarsi ad aspettare il tocco ([checkAddress]). */
+  override val awaitsConfirmation = true
+
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     if (!ctx.actionsEnabled) return ToolOutput(ACTIONS_OFF)
     var url = args.str("url") ?: return ToolOutput.error("manca l'url")
-    if (!url.contains("://")) url = "https://$url"
-    val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return ToolOutput.error("url non valido")
-    if (uri.scheme !in setOf("http", "https", "geo", "mailto", "tel")) return ToolOutput.error("apro solo link http/https (o geo, mailto, tel)")
-    if (!Device.launch(ctx, Intent(Intent.ACTION_VIEW, uri))) return ToolOutput.error("nessuna app apre questo link")
+    // geo:, mailto: e tel: non hanno le due barre: non sono siti.
+    if (!url.contains("://") && !Regex("^(geo|mailto|tel):", RegexOption.IGNORE_CASE).containsMatchIn(url)) url = "https://$url"
+    val scheme = runCatching { Uri.parse(url) }.getOrNull()?.scheme ?: return ToolOutput.error("url non valido")
+    if (scheme !in setOf("http", "https", "geo", "mailto", "tel")) return ToolOutput.error("apro solo link http/https (o geo, mailto, tel)")
+    url = when (val check = checkAddress(ctx, name, url, "Aprire")) {
+      is AddressCheck.Open -> check.address
+      is AddressCheck.Stop -> return check.output
+    }
+    if (!Device.launch(ctx, Intent(Intent.ACTION_VIEW, Uri.parse(url)))) return ToolOutput.error("nessuna app apre questo link")
     return ToolText.output { line("fatto", "aperto $url") }
   }
 }
