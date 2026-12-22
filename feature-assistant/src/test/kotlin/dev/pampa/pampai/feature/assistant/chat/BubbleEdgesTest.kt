@@ -28,7 +28,6 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -95,7 +94,7 @@ class BubbleEdgesTest {
       runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
       Env(runtime, repo, db, notes, door).block()
     } finally {
-      runtime.scope.cancel()
+      ChatVmFixture.stopWork(runtime)
       db.close()
     }
   }

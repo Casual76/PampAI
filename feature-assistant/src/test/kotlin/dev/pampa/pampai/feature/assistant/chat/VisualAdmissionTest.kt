@@ -212,7 +212,7 @@ class VisualAdmissionTest {
     } finally {
       resume.complete(Unit)
       store.clear()
-      runtime.scope.cancel()
+      ChatVmFixture.stopWork(runtime)
       db.close()
     }
   }
