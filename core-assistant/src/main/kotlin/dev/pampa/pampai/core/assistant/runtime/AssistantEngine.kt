@@ -106,6 +106,7 @@ import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.MountedCatalog
 import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.core.assistant.tools.Surface
+import dev.pampa.pampai.core.assistant.tools.web.canOfferLink
 import dev.pampa.pampai.core.assistant.tools.web.readSource
 import dev.pampa.pampai.core.assistant.tools.web.sourceOf
 import dev.pampa.pampai.core.assistant.usage.UsageRepository
@@ -1085,7 +1086,7 @@ class AssistantEngine @Inject constructor(
       preselectedGroups = groups.preselected,
       routerHint = groups.routerHint,
       deepRequested = deep,
-      chipFilter = { chip -> AriaChips.accepts(chip) },
+      chipFilter = { chip -> AriaChips.accepts(chip) && (chip.id != AriaChips.URL || canOfferLink(tools.toolContext, chip.value.orEmpty())) },
       attachmentFallback = { part -> attachments.fallbackText(part) },
       attachments = history.parts,
       // Il servizio scelto resta quello: si cambia solo con la riserva automatica accesa, e mai

@@ -224,7 +224,8 @@ class WikipediaTool : AiTool<PampaiToolContext> {
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     val query = args.str("voce") ?: return ToolOutput.error("manca la voce")
-    val lang = args.str("lingua")?.lowercase()?.take(2) ?: "it"
+    // La lingua diventa parte dell'host: solo due lettere.
+    val lang = args.str("lingua")?.lowercase()?.take(2)?.takeIf { code -> code.length == 2 && code.all { it in 'a'..'z' } } ?: "it"
     val encoded = URLEncoder.encode(query, "UTF-8")
     val search = catchingNetwork { ctx.http.getJson("https://$lang.wikipedia.org/w/api.php?action=opensearch&limit=1&format=json&search=$encoded", headers).body }
       .getOrElse { return ToolOutput.error("Wikipedia non raggiungibile: ${it.message ?: "rete"}") }

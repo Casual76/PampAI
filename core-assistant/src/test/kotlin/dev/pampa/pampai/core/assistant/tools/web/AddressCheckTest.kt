@@ -263,6 +263,20 @@ class AddressCheckTest {
     assertTrue(no.asked.single().second!!.contains(WHY_ASK_UNCHECKED))
   }
 
+  /** Due strumenti partiti insieme sullo stesso indirizzo nuovo: un tocco solo. */
+  @Test fun parallelToolsAskOnce() = runBlocking {
+    browser()
+    page("https://nuovo.invalid/a")
+    val gate = PampaiConfirmationGate(AiConfirmationGate(), w.pampai)
+    val turn = gate.forTurn()
+    val ctx = w.ctx(gate = gate).also { it.trace(w.read("notifiche_recenti")) }
+    val both = listOf(read, open).map { tool -> async(Dispatchers.IO) { withContext(turn) { tool.go(ctx, "https://nuovo.invalid/a") } } }
+    val pending = withTimeout(5_000) { turn.gate.current.filterNotNull().first() }
+    turn.gate.resolve(pending.id, true)
+    withTimeout(5_000) { both.forEach { assertFalse(it.await().isError) } }
+    assertNull(turn.gate.current.value)
+  }
+
   // ── Quello che si era letto prima (revisione del 22/12) ───────────────────────────────────────────────────────────
 
   /** Una pagina letta nel messaggio precedente e ancora in vista vale come una letta adesso, e la conferma lo dice. */
@@ -333,6 +347,29 @@ class AddressCheckTest {
     } finally {
       scope.cancel()
       db.close()
+    }
+  }
+
+  /** Il pulsante di un collegamento: dopo una lettura un indirizzo nuovo ci sta solo se si legge tutto. */
+  @Test fun linkButtonsShowTheWholeAddress() {
+    val long = "https://nuovo.invalid/pagina?nota=" + "abc".repeat(30)
+    assertTrue(canOfferLink(w.ctx(), long))
+    val ctx = w.afterNotices("Leggi le notifiche")
+    assertFalse(canOfferLink(ctx, long))
+    assertTrue(canOfferLink(ctx, "https://nuovo.invalid/a"))
+    ctx.addresses.add(long)
+    assertTrue(canOfferLink(ctx, long))
+  }
+
+  /** La lingua di Wikipedia diventa parte dell'host: solo due lettere. */
+  @Test fun wikipediaLanguageIsTwoLetters() = runBlocking {
+    val hosts = mutableListOf<String>()
+    val http = mockk<dev.antigravity.fluidengine.ai.net.AiHttp>()
+    coEvery { http.getJson(any(), any()) } answers { hosts += firstArg<String>().substringBefore("/w/"); error("ferma") }
+    val ctx = mockk<PampaiToolContext>().also { every { it.http } returns http }
+    listOf("en" to "en", "x/" to "it", "e." to "it", "e" to "it", "Francese" to "fr").forEach { (asked, host) ->
+      WikipediaTool().run(args("voce" to "prova", "lingua" to asked), ctx)
+      assertEquals("https://$host.wikipedia.org", hosts.last())
     }
   }
 

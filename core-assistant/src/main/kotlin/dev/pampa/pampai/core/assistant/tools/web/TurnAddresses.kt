@@ -11,6 +11,8 @@ import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import dev.pampa.pampai.core.assistant.tools.PampaiToolTrace
 import dev.pampa.pampai.core.assistant.tools.Surface
 import java.util.Locale
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Gli indirizzi già comparsi per intero: nella domanda, nei risultati di ricerca, nelle pagine lette, o confermati con un
@@ -28,6 +30,9 @@ class TurnAddresses(question: String = "") {
   /** Falso se una parte di quello che Aria ha letto non si è potuta controllare. */
   @Volatile var complete: Boolean = true
     private set
+
+  /** Un indirizzo nuovo per volta: due strumenti partiti insieme non chiedono due tocchi per lo stesso. */
+  internal val asking = Mutex()
 
   init {
     addText(question)
@@ -155,6 +160,14 @@ internal fun sourceOf(traces: List<PampaiToolTrace>, untrustedInput: Boolean = f
 internal fun hasReadContent(ctx: PampaiToolContext): Boolean = readSource(ctx) != null
 
 /**
+ * Il pulsante di un collegamento proposto in fondo alla risposta. Dopo una lettura, un indirizzo mai comparso resta un
+ * pulsante solo se sul pulsante si legge intero ([SHOWN_ON_CHIP] caratteri): il tocco vale quando si vede che cosa si apre.
+ */
+internal fun canOfferLink(ctx: PampaiToolContext, address: String): Boolean =
+  !hasReadContent(ctx) || ctx.addresses.find(address) != null ||
+    (address.substringAfter("://").length <= SHOWN_ON_CHIP && !HIDDEN_CHARS.containsMatchIn(address))
+
+/**
  * Il passaggio di `leggi_pagina` e `apri_url` prima di usare [url]. Senza letture in vista ([readSource]) non cambia niente.
  * Dopo, si usa da solo un indirizzo già comparso ([TurnAddresses]); per gli altri serve un tocco, con l'indirizzo intero in
  * vista.
@@ -165,18 +178,20 @@ internal suspend fun checkAddress(ctx: PampaiToolContext, tool: String, url: Str
     ctx.addresses.add(url)
     return AddressCheck.Open(url)
   }
-  val shown = SafeFetch.sanitizeUrl(url)
-  (ctx.addresses.find(url) ?: ctx.addresses.find(shown))?.let { return AddressCheck.Open(it) }
-  val web = shown.startsWith("http:", ignoreCase = true) || shown.startsWith("https:", ignoreCase = true)
-  val host = if (web) SafeSourceUri.web(shown)?.host else null
-  if (shown.length > MAX_SHOWN || HIDDEN_CHARS.containsMatchIn(shown) || (web && host == null)) return AddressCheck.Stop(refused(UNCLEAR_ADDRESS))
-  val checked = ctx.addresses.complete
-  if (ctx.locked || ctx.surface == Surface.ASSIST) return AddressCheck.Stop(refused(if (checked) NO_TAP_HERE else NO_TAP_UNCHECKED))
-  val title = if (host != null) "$verb questa pagina di $host?" else "$verb questo indirizzo?"
-  val why = (if (checked) WHY_ASK else WHY_ASK_UNCHECKED) + if (source.before) "\nPrima avevo letto ${source.label}." else ""
-  ctx.confirmTouch(tool, title, "$shown\n$why")?.let { return AddressCheck.Stop(it) }
-  ctx.addresses.confirm(shown)
-  return AddressCheck.Open(shown)
+  return ctx.addresses.asking.withLock {
+    val shown = SafeFetch.sanitizeUrl(url)
+    (ctx.addresses.find(url) ?: ctx.addresses.find(shown))?.let { return AddressCheck.Open(it) }
+    val web = shown.startsWith("http:", ignoreCase = true) || shown.startsWith("https:", ignoreCase = true)
+    val host = if (web) SafeSourceUri.web(shown)?.host else null
+    if (shown.length > MAX_SHOWN || HIDDEN_CHARS.containsMatchIn(shown) || (web && host == null)) return AddressCheck.Stop(refused(UNCLEAR_ADDRESS))
+    val checked = ctx.addresses.complete
+    if (ctx.locked || ctx.surface == Surface.ASSIST) return AddressCheck.Stop(refused(if (checked) NO_TAP_HERE else NO_TAP_UNCHECKED))
+    val title = if (host != null) "$verb questa pagina di $host?" else "$verb questo indirizzo?"
+    val why = (if (checked) WHY_ASK else WHY_ASK_UNCHECKED) + if (source.before) "\nPrima avevo letto ${source.label}." else ""
+    ctx.confirmTouch(tool, title, "$shown\n$why")?.let { return AddressCheck.Stop(it) }
+    ctx.addresses.confirm(shown)
+    AddressCheck.Open(shown)
+  }
 }
 
 private fun refused(message: String): ToolOutput = ToolOutput(
@@ -187,6 +202,9 @@ private fun refused(message: String): ToolOutput = ToolOutput(
 private val OWN_DATA_READERS = setOf("memoria_elenco", "impostazioni_pampai")
 private const val OWN_DATA = "i tuoi dati"
 private const val ATTACHMENT = "un allegato"
+
+/** Quanti caratteri di un indirizzo si leggono sul pulsante di un collegamento (`AssistantTexts`, nella chat). */
+private const val SHOWN_ON_CHIP = 40
 private val NOTHING_READ = Regex("errore: pagina non raggiungibile: (?:il sito ha risposto \\d{3}|host sconosciuto: \\S+)")
 private val HIDDEN_CHARS = Regex("[\\s\\p{Cc}\\p{Cf}]")
 
