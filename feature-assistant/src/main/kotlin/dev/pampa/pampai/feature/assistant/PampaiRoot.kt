@@ -527,9 +527,7 @@ private fun Home(
     openConversation = chat::open,
     openLast = chat::openLast,
     newConversation = chat::newConversation,
-    attach = chat::attach,
-    quoteShared = chat::quoteShared,
-    onShareIncoming = chat::markNextShare,
+    receiveShare = chat::receiveShare,
     isListening = { chat.state.value.live is AssistantState.Listening },
     startVoice = chat::startVoice,
     stopVoice = chat::stopVoice,
@@ -747,9 +745,7 @@ internal fun EntryRequestEffect(
   openConversation: (Long) -> Unit = {},
   openLast: () -> Unit = {},
   newConversation: () -> Unit = {},
-  attach: (Uri) -> Unit = {},
-  quoteShared: (String) -> Unit = {},
-  onShareIncoming: () -> Unit = {},
+  receiveShare: (String?, List<Uri>) -> Unit = { _, _ -> },
   isListening: () -> Boolean = { false },
   startVoice: () -> Unit = {},
   stopVoice: () -> Unit = {},
@@ -769,12 +765,9 @@ internal fun EntryRequestEffect(
     } else when {
       request.conversationId != null -> openConversation(request.conversationId)
       request.last -> openLast()
-      request.newChat || request.sharedText != null || request.sharedUris.isNotEmpty() -> newConversation()
+      request.sharedText != null || request.sharedUris.isNotEmpty() -> receiveShare(request.sharedText, request.sharedUris)
+      request.newChat -> newConversation()
     }
-    request.sharedUris.forEach(attach)
-    // Un testo porta con sé la sua provenienza, i file no: per loro la ricorda la bozza.
-    request.sharedText?.let(quoteShared)
-    if (request.sharedUris.isNotEmpty()) onShareIncoming()
     if (request.voice) {
       when {
         isListening() -> stopVoice()

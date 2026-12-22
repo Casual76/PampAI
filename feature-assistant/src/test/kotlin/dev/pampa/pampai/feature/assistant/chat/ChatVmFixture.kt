@@ -265,3 +265,9 @@ internal class ChatVmFixture(
     )
   }
 }
+
+/** Un testo di un'altra app in una chat nuova, qualunque cosa ci fosse nel campo. */
+internal fun ChatViewModel.quoteShared(text: String) {
+  receiveShare(text, emptyList())
+  openIncoming()
+}

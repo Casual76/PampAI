@@ -176,12 +176,15 @@ internal class ComposerState(text: String = "", source: String = SOURCE_APP) {
   /** Chiamato prima che [startEditing] riscriva il campo: quello che c'era e veniva da una bolla torna bolla. */
   internal var beforeRewrite: () -> Unit = {}
 
-  /** "Modifica e rinvia": il testo della domanda nel campo, e il composer sa a chi rispondera'. */
-  fun startEditing(message: Message) {
+  /**
+   * "Modifica e rinvia": il testo della domanda nel campo, e il composer sa a chi rispondera'. [shared]: porta il testo di
+   * un'altra app, e il campo se lo ricorda anche se la modifica si annulla.
+   */
+  fun startEditing(message: Message, shared: Boolean = false) {
     beforeRewrite()
     editing = Edit(message.conversationId, message.id)
     text = message.text
-    source = SOURCE_APP
+    source = if (shared) SOURCE_SHARE else SOURCE_APP
   }
 
   /** Niente correzione: se il campo e' ancora la domanda di prima si svuota, se l'ha cambiata resta. */

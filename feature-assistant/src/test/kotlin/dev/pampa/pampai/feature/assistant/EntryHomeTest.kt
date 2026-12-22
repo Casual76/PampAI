@@ -101,8 +101,7 @@ class EntryHomeTest {
         openConversation = { events += "conversazione" },
         openLast = { events += "ultima" },
         newConversation = { events += "nuova" },
-        attach = { events += "allegato" },
-        quoteShared = { events += "testo" },
+        receiveShare = { _, _ -> events += "condivisione" },
         startVoice = { events += "voce" },
       )
     }

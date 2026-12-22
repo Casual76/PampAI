@@ -325,7 +325,7 @@ fun ChatRoute(
     spotlight = spotlight,
     turns = turns,
     itemsBefore = if (banner == null) 0 else 1,
-    answering = state.anyBusy,
+    answering = state.live?.isBusy == true,
     top = { veilBottom },
     bottom = { composerTop.floatValue },
     onArrived = { searched?.let(viewModel::searchArrived) },
@@ -739,7 +739,7 @@ fun ChatRoute(
                   expanded = spotlight.questionOpen(shown.id),
                   onExpandedChange = { spotlight.onQuestionOpen(shown.id, it) },
                   showEdit = shown.id == lastUserId && shown.version != null,
-                  onEdit = { composer.startEditing(shown) },
+                  onEdit = { composer.startEditing(shown, viewModel.fromAnotherApp(shown)) },
                   onOpenAttachment = { attachment ->
                     if (attachment.kind == AttachmentKind.IMAGE) {
                       viewing = attachment
@@ -838,6 +838,8 @@ fun ChatRoute(
     }
     }
   }
+  val incoming by viewModel.incoming.collectAsStateWithLifecycle()
+  IncomingShareSheet(incoming, onAdd = viewModel::addIncoming, onOpen = viewModel::openIncoming, onDismiss = viewModel::discardIncoming)
   // Sul nero, come la galleria del telefono (e com'era il visore di prima): `background` e' della 3.0.1.
   FluidImageViewer(visible = viewerOpen, onDismissRequest = { viewerOpen = false }, background = Color.Black) { _ ->
     viewing?.let { attachment ->
@@ -951,11 +953,14 @@ internal fun androidx.compose.foundation.lazy.LazyItemScope.ChatEmptyPage(
     (history.saved.isNotEmpty() || history.pending.isNotEmpty())
   val showToday = activeChatId == null && state.conversation == null && !state.temporary && !locked && today.tiles.isNotEmpty()
   val resume = resumeTarget(lastChat, state.conversation?.id, state.temporary).takeUnless { locked }
-  // Un testo di un'altra app ha già i suoi tasti sopra il campo: gli altri suggerimenti aspettano.
+  // Un testo di un'altra app ha già i suoi tasti sopra il campo: tutto il resto aspetta.
   val shared by viewModel.shared.collectAsStateWithLifecycle()
+  if (shared != null) {
+    LoneGreeting()
+    return
+  }
   EmptyGreeting(
     domains = domains,
-    showSuggestions = shared == null,
     hasLastChat = resume != null,
     hasRecent = showRecent || showToday,
     onResumeLast = { resume?.let(viewModel::open) },
