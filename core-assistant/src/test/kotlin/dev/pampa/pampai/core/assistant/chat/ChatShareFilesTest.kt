@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import androidx.work.impl.WorkManagerImpl
 import androidx.work.testing.WorkManagerTestInitHelper
 import dev.antigravity.fluidengine.ai.orchestrator.AskMode
 import dev.pampa.pampai.core.assistant.db.Anchor
@@ -50,6 +51,9 @@ class ChatShareFilesTest {
   @After fun tearDown() {
     db.close()
     files.root().deleteRecursively()
+    // WorkManager e' statico: quello di prova non resta alle classi dopo.
+    runCatching { WorkManagerTestInitHelper.closeWorkDatabase() }
+    WorkManagerImpl.setDelegate(null)
   }
 
   private fun header(title: String = "Prova") = ChatMarkdownExport.Header(title, 1_000L)
