@@ -277,6 +277,42 @@ class AddressCheckTest {
     assertNull(turn.gate.current.value)
   }
 
+  /** Anche un no vale per tutti e due, e per il resto della risposta. In una domanda nuova si può richiedere. */
+  @Test fun oneRefusalCoversTheAnswer() = runBlocking {
+    browser()
+    val ctx = no.afterNotices()
+    val both = listOf(read, open).map { tool -> async(Dispatchers.IO) { tool.go(ctx, "https://nuovo.invalid/a") } }
+    both.forEach { assertTrue(it.await().notConfirmed()) }
+    assertTrue(read.go(ctx, "https://NUOVO.invalid/a").notConfirmed())
+    assertEquals(1, no.asked.size)
+    assertTrue("un altro indirizzo si chiede", read.go(ctx, "https://nuovo.invalid/b").notConfirmed())
+    assertEquals(2, no.asked.size)
+    assertTrue("una domanda nuova", read.go(no.afterNotices(), "https://nuovo.invalid/a").notConfirmed())
+    assertEquals(3, no.asked.size)
+    assertTrue(fetched.isEmpty())
+  }
+
+  /** `apri_url` e `ricorda` chiedono solo in certi casi: l'avviso di una ripetizione sta nel loro foglio, o ne ha uno suo. */
+  @Test fun repeatNoticeNeedsOneSheet() = runBlocking {
+    browser()
+    fun notice() = dev.pampa.pampai.core.assistant.tools.RepeatNotice("Fare di nuovo questa azione?", "Tutto il foglio.", "Era già partito.")
+    withContext(notice()) { assertFalse(open.go(w.afterNotices(), "https://nuovo.invalid/a").isError) }
+    val (title, detail) = w.asked.single()
+    assertTrue(title, title.contains("nuovo.invalid"))
+    assertTrue(detail, detail!!.startsWith("https://nuovo.invalid/a\n") && detail.endsWith("\nEra già partito."))
+    assertEquals("https://nuovo.invalid/a", started())
+
+    withContext(notice()) { assertTrue(open.go(no.ctx(question = "Apri esempio.invalid"), "https://esempio.invalid").notConfirmed()) }
+    assertEquals(listOf("Fare di nuovo questa azione?" to "Tutto il foglio."), no.asked.toList())
+    assertNull(started())
+
+    no.asked.clear()
+    val remember = dev.pampa.pampai.core.assistant.tools.aria.RicordaTool()
+    withContext(notice()) { assertTrue(remember.run(args("testo" to "Beve il tè"), no.ctx()).notConfirmed()) }
+    withContext(notice()) { assertTrue(remember.run(args("testo" to "Beve il tè"), no.afterNotices()).notConfirmed()) }
+    assertEquals(listOf("Tutto il foglio.", "Beve il tè\nEra già partito."), no.asked.map { it.second })
+  }
+
   // ── Quello che si era letto prima (revisione del 22/12) ───────────────────────────────────────────────────────────
 
   /** Una pagina letta nel messaggio precedente e ancora in vista vale come una letta adesso, e la conferma lo dice. */

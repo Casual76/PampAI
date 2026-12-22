@@ -31,7 +31,7 @@ class TurnAddresses(question: String = "") {
   @Volatile var complete: Boolean = true
     private set
 
-  /** Un indirizzo nuovo per volta: due strumenti partiti insieme non chiedono due tocchi per lo stesso. */
+  /** Un indirizzo nuovo per volta: due strumenti partiti insieme non chiedono due volte per lo stesso. */
   internal val asking = Mutex()
 
   init {
@@ -52,6 +52,15 @@ class TurnAddresses(question: String = "") {
   @Synchronized internal fun confirm(address: String) {
     keyOf(address)?.let { known[it] = address }
   }
+
+  /** Gli indirizzi che la persona non ha confermato in questa risposta, con quello che torna al modello. */
+  private val refusals = HashMap<String, ToolOutput>()
+
+  @Synchronized internal fun refuse(address: String, answer: ToolOutput) {
+    keyOf(address)?.let { refusals[it] = answer }
+  }
+
+  @Synchronized internal fun refusal(address: String): ToolOutput? = keyOf(address)?.let { refusals[it] }
 
   /** Tiene [address] se costa meno di [left]; torna quanto è costato. */
   private fun keep(address: String?, left: Int): Int {
@@ -188,7 +197,12 @@ internal suspend fun checkAddress(ctx: PampaiToolContext, tool: String, url: Str
     if (ctx.locked || ctx.surface == Surface.ASSIST) return AddressCheck.Stop(refused(if (checked) NO_TAP_HERE else NO_TAP_UNCHECKED))
     val title = if (host != null) "$verb questa pagina di $host?" else "$verb questo indirizzo?"
     val why = (if (checked) WHY_ASK else WHY_ASK_UNCHECKED) + if (source.before) "\nPrima avevo letto ${source.label}." else ""
-    ctx.confirmTouch(tool, title, "$shown\n$why")?.let { return AddressCheck.Stop(it) }
+    // Un no vale per tutta la risposta: anche per gli strumenti partiti insieme sullo stesso indirizzo.
+    ctx.addresses.refusal(shown)?.let { return AddressCheck.Stop(it) }
+    ctx.confirmTouch(tool, title, "$shown\n$why")?.let { answer ->
+      ctx.addresses.refuse(shown, answer)
+      return AddressCheck.Stop(answer)
+    }
     ctx.addresses.confirm(shown)
     AddressCheck.Open(shown)
   }
