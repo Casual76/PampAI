@@ -405,7 +405,7 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
         FluidDictationGlowDefaults.Style.copy(cornerRadius = if (imeVisible) 0.dp else FluidRadius.Sheet)
       }
       // N-3: evita doppioni con `ExchangeHeader` (ora liveRegion) e garantisce annunci anche dal secondo turno.
-      val cardShowsStatus = exchange != null && live != null &&
+      val cardShowsStatus = exchange != null && live?.forCard() != null &&
         (live.isBusy || live is AssistantState.Failed || live is AssistantState.Cancelled)
       Box(
         Modifier.align(Alignment.BottomCenter).fluidReadingWidth(max = 640.dp).fillMaxWidth().heightIn(max = availableHeight * 0.85f)
@@ -459,7 +459,7 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
                   remedies = SessionRemedies(onRetry = controller::retry, onOpenKeys = openKeys))
               }
             }
-            SessionNotice(notice, live, controller::dismissNotice, actions.openAssistSettings, Modifier.padding(horizontal = 12.dp), openKeys)
+            SessionNotice(notice, live.takeUnless { exchange.alreadySays(it) }, controller::dismissNotice, actions.openAssistSettings, Modifier.padding(horizontal = 12.dp), openKeys)
             when {
               // P4 · Le parole dal vivo nel pop-up, sopra il campo: tastiera coprente, incognito, vecchia o chiusa.
               plan.words == WordsPlace.AboveField -> FluidLiveDictationText(
@@ -471,7 +471,8 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
                 enabled = !partial.isNullOrBlank(),
                 reducedMotion = reducedMotion,
               )
-              !locked && exchange == null && !state.isBusy && draft.isBlank() && attachments.isEmpty() && suggestions.isNotEmpty() ->
+              // Sotto un errore no: su uno schermo basso spingerebbero fuori il campo.
+              !locked && exchange == null && !state.isBusy && live !is AssistantState.Failed && draft.isBlank() && attachments.isEmpty() && suggestions.isNotEmpty() ->
                 SessionSuggestionsRow(suggestions, onAsk = { prompt -> controller.ask(prompt) }, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
             }
             if (attachments.isNotEmpty()) SessionAttachments(attachments, controller::removeAttachment)
