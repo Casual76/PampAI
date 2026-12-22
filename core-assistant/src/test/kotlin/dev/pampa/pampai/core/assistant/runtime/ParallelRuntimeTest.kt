@@ -772,11 +772,11 @@ class ParallelRuntimeTest {
     assertEquals(listOf(2, 3), sent.map { it.bytes.size })
   }
 
-  @Test fun stopWhileSavingReturnsEdit() = stoppedEdit("salva")
-  @Test fun stopWhileThinkingReturnsEdit() = stoppedEdit("pensa")
+  @Test fun stopWhileSavingKeepsEdit() = stoppedEdit("salva")
+  @Test fun stopWhileThinkingKeepsEdit() = stoppedEdit("pensa")
   @Test fun stopAfterTextKeepsEdit() = stoppedEdit("scrive")
 
-  /** Una versione fermata prima della prima parola si butta, e il testo corretto resta come bolla. Con del testo resta nella chat. */
+  /** In qualunque momento si fermi, la domanda corretta resta nella chat con la sua risposta fermata, e in un posto solo: niente bolla. */
   private fun stoppedEdit(moment: String) {
     val search = mockk<PampaiSearchEngine>(relaxed = true)
     withEngine(search) { h ->
@@ -803,18 +803,48 @@ class ParallelRuntimeTest {
       runtime.cancel()
       release.complete(Unit)
       assertTrue(withTimeout(5_000) { run.await() }.cancelled)
-      val back = takeBack(id)
-      if (moment == "scrive") {
-        assertNull(back)
-        assertEquals("Prima corretta", h.texts(id).first())
-      } else {
-        assertEquals("Prima corretta", back?.question)
-        assertEquals(Anchor.Edit(asked.id), back?.anchor)
-        assertTrue(back?.forceWebSearch == true)
-        assertEquals(listOf("Prima", "Fatto"), h.texts(id))
-      }
       assertNull(takeBack(id))
+      val (question, answer) = h.conversations.observeMessages(id).first()
+      assertEquals("Prima corretta", question.text)
+      assertEquals(dev.pampa.pampai.core.assistant.db.MessageStatus.CANCELLED, answer.status)
+      if (moment != "scrive") assertEquals("", answer.text)
+      assertEquals("la domanda di prima resta fra le versioni", listOf("Prima", "Prima corretta"),
+        h.db.messages().listByConversation(id).filter { it.role == "USER" }.map { it.text })
     }
+  }
+
+  /** Dalla quarta revisione: il servizio si interrompe mentre Aria pensa a una modifica, e poi Android chiude l'app. La domanda corretta e' su disco. */
+  @Test fun serviceStopKeepsTheEditAfterReopen() = runBlocking {
+    val name = "modifica-interrotta.db"
+    context.deleteDatabase(name)
+    fun openDb() = androidx.room.Room.databaseBuilder(context, PampaiDatabase::class.java, name).build()
+    var db = openDb()
+    try {
+      val h = HistoryHarness(context, db, runtime.scope, liveRuntime = runtime)
+      coEvery { budgets.foreground<Unit>(any(), "preflight", any()) } coAnswers { thirdArg<suspend () -> Unit>()() }
+      every { selection.accepts(any(), any()) } returns true
+      coEvery { repository.replayContext(any(), any(), any()) } coAnswers { h.conversations.replayContext(firstArg(), secondArg(), thirdArg()) }
+      coEvery { repository.conversation(any()) } coAnswers { h.conversations.conversation(firstArg()) }
+      coEvery { repository.isUtilityOnly(any()) } returns false
+      val id = h.savedChat()
+      val first = h.conversations.observeMessages(id).first().first()
+      val edit = "Nella scaletta di prova aggiungi il capitolo sulle conchiglie"
+      val thinking = CompletableDeferred<Unit>()
+      h.streamFlow = { kotlinx.coroutines.flow.flow { thinking.complete(Unit); awaitCancellation() } }
+      runtime.selectConversation(id)
+      runtime.submit(AssistantRequest(id, edit, AskMode.TEXT, listOf(photo), anchor = Anchor.Edit(first.id)))
+      val run = async { h.serve() }
+      withTimeout(15_000) { thinking.await() }
+      // Come il servizio quando scade il suo tempo o viene distrutto.
+      runtime.cancelAll()
+      assertTrue(withTimeout(10_000) { run.await() }.cancelled)
+      assertTrue("in un posto solo", unsent.isEmpty())
+      db.close()
+      db = openDb()
+      val rows = db.messages().listByConversation(id)
+      assertEquals(listOf("Prima", "Fatto", edit, ""), rows.map { it.text })
+      assertEquals(1, db.attachments().listByMessage(rows[2].id).size)
+    } finally { db.close() }
   }
 
   @Test fun stopThenFailedWriteInSavedChat() = stopThenFailedWrite(true)

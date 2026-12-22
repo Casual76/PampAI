@@ -935,12 +935,11 @@ class EmptyPageTest {
   }
 
   @Test fun editStoppedBeforeSaveStaysEdit() = returnedEdit("prima")
-  @Test fun editStoppedWhileThinkingStaysEdit() = returnedEdit("pensa")
   @Test fun failedEditStaysEdit() = returnedEdit("fallita")
   @Test fun retriedEditStaysEdit() = returnedEdit("fallita", retry = true)
 
   /**
-   * Una modifica che non arriva in fondo resta una bolla che lo dice, e la domanda originale non cambia. «Riprova» la rimanda, e
+   * Una modifica che non arriva nella chat resta una bolla che lo dice, e la domanda originale non cambia. «Riprova» la rimanda, e
    * la X riapre la modifica: in tutti e due i casi è ancora una versione, con la sua foto.
    */
   @Suppress("INVISIBLE_REFERENCE")
@@ -948,8 +947,7 @@ class EmptyPageTest {
     runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
     val photo = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", "prova.jpg", byteArrayOf(1, 2))
     val id = savedChat(repo, listOf(photo))
-    var thinking: kotlinx.coroutines.CompletableDeferred<Unit>? = kotlinx.coroutines.CompletableDeferred()
-    val engine = realEngine(context, db, repo, runtime) { thinking?.run { complete(Unit); kotlinx.coroutines.awaitCancellation() } }
+    val engine = realEngine(context, db, repo, runtime) {}
     fun serve() = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
       val turn = checkNotNull(runtime.takePendingRequest())
       runtime.deliverResult(turn, runtime.withTurn(turn) { engine.execute(turn.request, turn.token) })
@@ -960,19 +958,12 @@ class EmptyPageTest {
       tick(5)
       when (moment) {
         "prima" -> vm.cancel()
-        "pensa" -> {
-          val serving = serve()
-          rule.waitUntil(10_000) { tick(1); thinking?.isCompleted == true }
-          vm.cancel()
-          rule.waitUntil(10_000) { tick(1); serving.isCompleted }
-        }
         else -> failPreflight(runtime)
       }
       rule.waitUntil(5_000) { tick(1); vm.state.value.messages.map { it.text } == listOf("Prima", "Fatto") }
       tick(20)
       assertEquals("", fieldText())
       rule.onNodeWithText(if (moment == "fallita") "La modifica non è partita." else "Modifica fermata", substring = true).assertExists()
-      thinking = null
       if (retry) rule.onNode(hasText("Riprova") and androidx.compose.ui.test.hasClickAction()).performClick() else {
         rule.onNodeWithContentDescription("Riporta nel campo").performClick()
         tick(10)
@@ -993,6 +984,43 @@ class EmptyPageTest {
     }
   }
 
+  /**
+   * Fermata mentre Aria pensa, la domanda corretta è già nella chat e ci resta, con la sua foto e in un posto solo: niente bolla.
+   * La domanda in coda, che nella chat non c'è ancora, torna invece come bolla.
+   */
+  @Suppress("INVISIBLE_REFERENCE")
+  @Test fun editStoppedWhileThinkingStaysInChat() = withRuntime { runtime, repo, db ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val id = savedChat(repo, listOf(photo("prima.jpg", 1, 2)))
+    val thinking = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val engine = realEngine(context, db, repo, runtime) { thinking.complete(Unit); kotlinx.coroutines.awaitCancellation() }
+    savedPage(runtime, repo, id) { vm, tick ->
+      assertTrue(vm.editAndResend(vm.state.value.messages.first(), "Prima corretta"))
+      runtime.submit(AssistantRequest(id, "Cosa c'è qui?", AskMode.TEXT, listOf(photo("nuova.jpg", 3, 4))))
+      val serving = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+        val turn = checkNotNull(runtime.takePendingRequest())
+        runtime.deliverResult(turn, runtime.withTurn(turn) { engine.execute(turn.request, turn.token) })
+      }
+      rule.waitUntil(10_000) { tick(1); thinking.isCompleted }
+      vm.cancel()
+      rule.waitUntil(10_000) { tick(1); serving.isCompleted }
+      rule.waitUntil(5_000) { tick(1); vm.state.value.messages.firstOrNull()?.text == "Prima corretta" }
+      tick(20)
+      assertFalse(vm.state.value.live?.isBusy == true)
+      val asked = vm.state.value.messages.first()
+      assertEquals(listOf("Prima corretta", ""), vm.state.value.messages.map { it.text })
+      assertEquals(2, asked.version?.count)
+      assertEquals(listOf("prima.jpg"), asked.attachments.map { it.name })
+      assertEquals(listOf("Cosa c'è qui?"), vm.state.value.unsent.map { it.text })
+      rule.onNodeWithText("Modifica fermata", substring = true).assertDoesNotExist()
+      assertEquals("", fieldText())
+      takeAll(vm, tick)
+      assertEquals("Cosa c'è qui?", fieldText())
+      assertEquals(listOf("nuova.jpg"), vm.state.value.attachments.map { it.name })
+      rule.onNodeWithText("Modifico il messaggio").assertDoesNotExist()
+    }
+  }
+
   private fun photo(name: String, vararg bytes: Byte) = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", name, bytes)
 
   @Test fun stoppedEditSendsQueuedPhoto() = editWithNewPhoto(handoff = false)
@@ -1004,23 +1032,17 @@ class EmptyPageTest {
     runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
     val id = savedChat(repo, listOf(photo("prima.jpg", 1, 2)))
     val added = photo("nuova.jpg", 3, 4)
-    var thinking: kotlinx.coroutines.CompletableDeferred<Unit>? = kotlinx.coroutines.CompletableDeferred()
-    val engine = realEngine(context, db, repo, runtime) { thinking?.run { complete(Unit); kotlinx.coroutines.awaitCancellation() } }
+    val engine = realEngine(context, db, repo, runtime) {}
     savedPage(runtime, repo, id) { vm, tick ->
-      fun stopWhileThinking() {
-        val serving = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
-          val turn = checkNotNull(runtime.takePendingRequest())
-          runtime.deliverResult(turn, runtime.withTurn(turn) { engine.execute(turn.request, turn.token) })
-        }
-        rule.waitUntil(10_000) { tick(1); thinking?.isCompleted != false }
-        if (thinking != null) vm.cancel()
-        rule.waitUntil(10_000) { tick(1); serving.isCompleted }
+      // Prima che la domanda sia nella chat: da lì in poi ci resta, e nel campo non torna.
+      fun stopBeforeSaving() {
+        vm.cancel()
         tick(20)
         takeAll(vm, tick)
       }
       assertTrue(vm.editAndResend(vm.state.value.messages.first(), "Prima corretta"))
       if (!handoff) runtime.submit(AssistantRequest(id, "Cosa c'è qui?", AskMode.TEXT, listOf(added)))
-      stopWhileThinking()
+      stopBeforeSaving()
       if (handoff) {
         val draft = dev.pampa.pampai.feature.assistant.session.DraftHandoff(id, "Cosa c'è qui?", listOf(added), null)
         assertTrue(vm.acceptHandoff(dev.pampa.pampai.feature.assistant.session.DraftHandoffs.put(draft), id))
@@ -1031,11 +1053,17 @@ class EmptyPageTest {
       // Fermata un'altra volta, nel vassoio torna solo la foto nuova: quella di prima la ricopia sempre il motore.
       repeat(2) { round ->
         assertEquals(listOf("nuova.jpg"), vm.state.value.attachments.map { it.name })
-        thinking = if (round == 0) kotlinx.coroutines.CompletableDeferred() else null
         rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
         rule.waitUntil(5_000) { tick(1); vm.state.value.live != null }
         assertTrue(vm.state.value.attachments.isEmpty())
-        stopWhileThinking()
+        if (round == 0) stopBeforeSaving() else {
+          val serving = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+            val turn = checkNotNull(runtime.takePendingRequest())
+            runtime.deliverResult(turn, runtime.withTurn(turn) { engine.execute(turn.request, turn.token) })
+          }
+          rule.waitUntil(10_000) { tick(1); serving.isCompleted }
+          tick(20)
+        }
       }
       val asked = repo.observeMessages(id).first().first()
       assertEquals(text, asked.text)
@@ -1337,6 +1365,56 @@ class EmptyPageTest {
     rule.waitForIdle()
     verify(exactly = 1) { f.runtime.deleteUnsent(failed) }
     rule.onNodeWithText("Eliminare la domanda?").assertDoesNotExist()
+  }
+
+  private fun showHistory(history: HistoryViewModel) {
+    rule.setContent {
+      PampaiTheme(EngineSettings()) { SessionModalRoot(1L) { AriaHistoryContent(history, {}, {}, {}, {}, {}, null, null, null, onBack = {}) } }
+    }
+    rule.waitForIdle()
+  }
+
+  /** In elenco non c'è niente, ma ci sono chat di soli comandi: «Elimina tutte» c'è, e dice quante e quali. */
+  @Test fun deleteAllCountsTheCommandChats() {
+    val f = fixture(chats = MutableStateFlow(emptyList()))
+    every { f.conversations.observeUtilityChatIds() } returns MutableStateFlow(listOf(71L, 72L, 73L))
+    showHistory(HistoryViewModel(f.conversations, f.runtime, f.engine))
+    rule.onNodeWithText("si trovano con la ricerca", substring = true).assertExists()
+    rule.onNodeWithContentDescription("Menu di Aria").performClick()
+    rule.waitForIdle()
+    rule.onNodeWithText("Elimina tutte le conversazioni").performClick()
+    rule.waitForIdle()
+    rule.onNodeWithText("Tutte le 3 conversazioni, di soli comandi rapidi", substring = true).assertExists()
+    rule.onNodeWithText("Elimina tutto").performClick()
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    rule.waitForIdle()
+    io.mockk.coVerify(exactly = 1) { f.conversations.deleteAll() }
+  }
+
+  /** Una chat trovata cercando si elimina da lì, anche se non è in elenco. */
+  @Test fun aFoundChatCanBeDeleted() {
+    val f = fixture()
+    every { f.conversations.observeUtilityChatIds() } returns MutableStateFlow(listOf(71L))
+    every { f.runtime.sessionConversationId } returns MutableStateFlow<Long?>(null)
+    coEvery { f.conversations.search(any(), any(), any()) } returns listOf(
+      dev.pampa.pampai.core.assistant.db.SearchHit(71L, "Timer per la pasta", 710L, dev.pampa.pampai.core.assistant.db.MessageRole.USER, "timer di 10 minuti", 1L))
+    val history = HistoryViewModel(f.conversations, f.runtime, f.engine)
+    history.setQuery("pasta")
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300))
+    showHistory(history)
+    val row = rule.onNodeWithTag(dev.pampa.pampai.feature.assistant.history.DrawerTags.hitTitle(71L), useUnmergedTree = false)
+    val actions = androidx.compose.ui.semantics.SemanticsActions.CustomActions
+    assertEquals(listOf("Elimina"), row.fetchSemanticsNode().config[actions].map { it.label })
+    row.performTouchInput { longClick() }
+    rule.waitForIdle()
+    rule.onNodeWithText("Elimina").performClick()
+    rule.waitForIdle()
+    rule.onNodeWithText("Eliminare la conversazione?").assertExists()
+    io.mockk.coVerify(exactly = 0) { f.conversations.delete(any()) }
+    rule.onNodeWithText("Elimina").performClick()
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    rule.waitForIdle()
+    io.mockk.coVerify(exactly = 1) { f.conversations.delete(71L) }
   }
 
   @Test fun lockedDrawerHidesDrafts() {

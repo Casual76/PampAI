@@ -224,7 +224,7 @@ class ConversationsTreeRepositoryTest {
   }
 
   @Test
-  fun `una versione fermata senza testo si butta e si torna a quella di prima`() = runBlocking {
+  fun `una risposta rigenerata e fermata senza testo si butta, una domanda modificata mai`() = runBlocking {
     val c = repo.createConversation("prova", tick())
     ask(c, "uno")
     val second = ask(c, "due")
@@ -238,14 +238,14 @@ class ConversationsTreeRepositoryTest {
     assertNull(db.messages().get(regenerated.assistantId))
     assertTrue(db.runs().listByConversation(c).none { it.messageId == regenerated.assistantId })
 
-    // Una modifica fermata: se ne va anche la domanda nuova, con la copia del suo allegato.
+    // Una modifica fermata: la domanda nuova resta, col suo allegato e la risposta fermata.
     val withPhoto = ask(c, "tre", attachments = listOf(photo()))
     val edited = ask(c, "tre bis", Anchor.Edit(withPhoto.userId!!), answer = null)
     val copied = repo.message(edited.userId!!)!!.attachments.single().path
-    repo.discardVersion(edited)
-    assertFalse(File(copied).exists())
-    assertNull(db.messages().get(edited.userId!!))
-    assertEquals(withPhoto.assistantId, activeLeaf(c))
+    assertFalse(repo.discardVersion(edited))
+    assertTrue(File(copied).exists())
+    assertEquals("tre bis", db.messages().get(edited.userId!!)!!.text)
+    assertEquals(edited.assistantId, activeLeaf(c))
     assertTrue(File(repo.message(withPhoto.userId!!)!!.attachments.single().path).exists())
 
     // Una versione che ha gia' detto qualcosa resta.

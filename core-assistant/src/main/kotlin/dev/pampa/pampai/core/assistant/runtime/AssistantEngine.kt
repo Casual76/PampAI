@@ -1411,11 +1411,11 @@ class AssistantEngine @Inject constructor(
       run.persister?.cancelAndJoin()
       run.turn?.let { started ->
         runCatching {
-          if (closeCancelledTurn(conversations, started, run.anchor !is Anchor.Continue, partial,
+          if (closeCancelledTurn(conversations, started, partial,
               run.now, System.currentTimeMillis(), run.traced?.traces.orEmpty().filter { SourceBridgePolicy.actionFor(it.name, registry.find(it.name)?.isAction == true) }, run.imageInterpretations.toList(),
               interruptedMark(run))) {
             if (!fencedCancel && !run.locked) keepCached(started, run.used, run.sessionGeneration)
-          } else runtime.questionSaved(token, saved = false)
+          }
         }.onFailure { Log.w(TAG, "chiusura della domanda fermata non riuscita", it) }
       }
     }

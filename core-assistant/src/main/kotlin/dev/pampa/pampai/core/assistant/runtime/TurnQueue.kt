@@ -32,7 +32,7 @@ internal class TurnQueue(private val gone: (Long) -> Unit = {}) {
     val newChat get() = key < 0 && request.isNewHistoryChat
     /** Vero da quando comincia la scrittura in Room: da lì la X non la riprende più. */
     var saving = false
-    /** La domanda è in Room, o l'ha ancora il campo. Torna falso se la sua versione si butta senza risposta. */
+    /** La domanda è in Room, e ci resta. */
     var kept = false
     /** «Rigenera» non ha un testo da tenere: la domanda è già in Room. */
     val returnable get() = request.surface == Surface.APP && request.anchor !is Anchor.Regenerate

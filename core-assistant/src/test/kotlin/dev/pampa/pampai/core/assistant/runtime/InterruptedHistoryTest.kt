@@ -578,7 +578,8 @@ class InterruptedHistoryTest {
     val timer = FakeAction("timer_crea")
     val h = HistoryHarness(context, database("programmato.db"), scope, holder = holderOf(timer))
     h.pampai = h.pampai.copy(quickCommands = true)
-    val cases = listOf("Imposta un timer di 10 minuti per lunedì", "Metti un timer di 5 minuti per le sette", "Imposta un timer di 15 minuti per sabato", "Metti un timer di 10 minuti per domani")
+    val cases = listOf("Imposta un timer di 10 minuti per lunedì", "Metti un timer di 5 minuti per le sette", "Imposta un timer di 15 minuti per sabato", "Metti un timer di 10 minuti per domani") +
+      listOf("Santo Stefano", "San Valentino", "Ognissanti", "l'Immacolata", "San Silvestro", "mezzodì", "le ventitré", "il 26 dicembre").map { "Metti un timer di 10 minuti per $it" }
     cases.forEach { assertNotNull(h.ask(h.newChat(), it).answer) }
     val sent = h.streamRequests.flatMap { request -> request.messages.filterIsInstance<Message.User>().map { it.text } }
     assertTrue("$sent", cases.all { question -> sent.any { question in it } })
@@ -631,9 +632,13 @@ class InterruptedHistoryTest {
       assertTrue(h.told(), h.told().contains("gia' inviata"))
     }
     assertEquals(0, timer.calls.size)
-    // Una richiesta nuova dopo una risposta finita invece parte.
+    // Subito sotto un «Continua» si chiede ancora; dopo una domanda e risposta qualunque una richiesta nuova parte.
     h.asksFor(timer, ten.third)
-    assertTrue(h.sheetsWhile(yes = false) { assertNotNull(h.ask(cid, "Adesso metti il timer").answer) }.isEmpty())
+    assertEquals(1, h.sheetsWhile(yes = false) { assertNotNull(h.ask(cid, "Adesso metti il timer").answer) }.size)
+    assertEquals(0, timer.calls.size)
+    assertNotNull(h.ask(copy, "Che cos'e' il triathlon?").answer)
+    h.asksFor(timer, ten.third)
+    assertTrue(h.sheetsWhile(yes = false) { assertNotNull(h.ask(copy, "Adesso metti il timer").answer) }.isEmpty())
     assertEquals(1, timer.calls.size)
   }
 
@@ -651,6 +656,59 @@ class InterruptedHistoryTest {
     h.asksFor(timer, ten.third)
     assertTrue(h.sheetsWhile(yes = false) { assertNotNull(h.ask(cid, "Continua").answer) }.isEmpty())
     assertEquals(1, timer.calls.size)
+  }
+
+  /** Dalla quarta revisione: due stop separati da un'altra domanda, e l'app riaperta. «Continua» risale fino al primo, che aveva fatto partire il timer. */
+  @Test fun twoStopsWithAQuestionInBetween() = runBlocking {
+    val timer = FakeAction("timer_crea")
+    val h = HistoryHarness(context, database("due-stop.db"), scope, holder = holderOf(timer))
+    h.pampai = h.pampai.copy(quickCommands = true)
+    val cid = h.newChat()
+    stopped(h, cid, "Metti un timer di 10 minuti e raccontami una storia") { req ->
+      if (req.messages.last() is Message.ToolResult) { emit(HistoryHarness.text("Una volta, in una foresta inventata molto lontana")); true }
+      else { HistoryHarness.toolCall(timer.name, ten.third).forEach { emit(it) }; false }
+    }
+    assertNotNull(h.ask(cid, "Che ore sono?").answer)
+    stopped(h, cid, "Continua la storia") { emit(HistoryHarness.text("Nella foresta inventata c'era una piccola casa")); true }
+    val restarted = HistoryHarness(context, h.db, scope, holder = holderOf(timer))
+    restarted.asksFor(timer, ten.third, """{"durata":"5 minuti"}""")
+    val sheets = restarted.sheetsWhile(yes = false) { assertNotNull(restarted.ask(cid, "Continua").answer) }
+    assertEquals("solo il primo, partito prima dello stop", listOf(ten.third), timer.calls.toList())
+    assertEquals("uno, per l'altra durata", 1, sheets.size)
+    val told = restarted.streamRequests.last().messages.filterIsInstance<Message.ToolResult>().takeLast(2).map { it.content }
+    assertTrue("$told", told.first().contains("gia' inviata") && told.last().contains("non partita"))
+  }
+
+  /** Un no per tre minuti e un si' per sette, nella stessa risposta: ognuno vale per la sua azione, anche se il modello insiste. */
+  @Test fun eachAnswerCountsForItsOwnAction() = runBlocking {
+    val timer = FakeAction("timer_crea")
+    val (h, cid) = stoppedAfter("misti.db", timer, ten)
+    val three = """{"durata":"3 minuti"}"""
+    val seven = """{"durata":"7 minuti"}"""
+    h.asksFor(timer, three, seven, three, seven)
+    val shown = java.util.concurrent.CopyOnWriteArrayList<String>()
+    val answering = scope.launch { h.confirmations.current.filterNotNull().collect { shown += it.detail.orEmpty(); h.confirmations.resolve(it.id, "7 minuti" in it.detail.orEmpty()) } }
+    assertNotNull(h.ask(cid, "Metti due timer, uno di tre e uno di sette minuti").answer)
+    answering.cancel()
+    assertEquals(2, shown.size)
+    assertEquals(listOf(seven), timer.calls.toList())
+  }
+
+  /** Senza nessuno stop non si aggiunge neanche un foglio, ne' al modello ne' ai comandi rapidi. */
+  @Test fun withoutAStopNothingIsAsked() = runBlocking {
+    val timer = FakeAction("timer_crea")
+    val h = HistoryHarness(context, database("mai-fermata.db"), scope, holder = holderOf(timer))
+    val cid = h.newChat()
+    val sheets = h.sheetsWhile(yes = false) {
+      for (question in listOf("Avvia il timer per la corsa", "Lo fai partire anche per me?", "Riprova per cortesia", "Continua", "Un altro, grazie")) {
+        h.asksFor(timer, ten.third)
+        assertNotNull(h.ask(cid, question).answer)
+      }
+      h.pampai = h.pampai.copy(quickCommands = true)
+      repeat(3) { assertNotNull(h.ask(cid, "Timer di 10 minuti").answer) }
+    }
+    assertEquals(8, timer.calls.size)
+    assertTrue(sheets.isEmpty())
   }
 
   /** Due azioni diverse, due si': partono tutte e due. La stessa due volte no. */

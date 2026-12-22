@@ -241,7 +241,7 @@ class QuickCommandsTest {
     fun label(question: String) = QuickCommands.match(question)?.args?.get("etichetta")
     assertEquals("pasta", label("Timer di 10 minuti per la pasta"))
     assertEquals("pasta al forno", label("metti un timer di 40 minuti per la pasta al forno"))
-    assertEquals("compito di matematica", label("timer di 1 ora per il compito di matematica, grazie"))
+    assertEquals("compiti", label("timer di 1 ora per i compiti, grazie"))
     assertEquals("uova", label("mi metti un timer di 8 minuti per le uova?"))
     assertEquals("uovo", label("timer di 6 minuti per l'uovo"))
     assertEquals("pasta", label("timer di 10 minuti per la pasta grazie mille"))
@@ -283,28 +283,36 @@ class QuickCommandsTest {
     ).forEach { assertNull(it, QuickCommands.match(it)) }
   }
 
-  /** Le etichette comuni che la seconda revisione aveva perso, con gli accenti di chi scrive. */
+  /** Le etichette comuni, con gli accenti di chi scrive. */
   @Test
-  fun `le etichette di tutti i giorni restano comandi`() {
+  fun `le etichette dell'elenco restano comandi`() {
     fun label(question: String) = QuickCommands.match(question)?.args?.get("etichetta")
     mapOf(
       "Metti un timer di 10 minuti per le uova sode" to "uova sode", "Timer da 5 minuti per la pausa caffè" to "pausa caffè",
-      "Timer di 8 minuti per il tè verde" to "tè verde", "Timer di 8 minuti per tè verde" to "tè verde", "Timer di 20 minuti per il riso basmati" to "riso basmati",
-      "Timer di 25 minuti per studiare" to "studiare", "Timer di 10 minuti per fare la doccia" to "fare la doccia", "Timer di 10 minuti per farmi la doccia" to "farmi la doccia",
-      "Timer di 10 minuti per allenarmi" to "allenarmi", "timer di 30 minuti per leggere" to "leggere", "timer di 5 minuti per i semi di lino" to "semi di lino",
-      "timer di 12 minuti per la pasta al pesto" to "pasta al pesto", "timer di 45 minuti per la lavatrice" to "lavatrice", "timer di 20 minuti per la cena" to "cena",
-      "timer di 15 minuti per lavare i piatti" to "lavare i piatti", "timer di 7 minuti per l’uovo" to "uovo",
+      "Timer di 8 minuti per il tè verde" to "tè verde", "Timer di 8 minuti per tè verde" to "tè verde", "Timer di 5 minuti per il tè" to "tè",
+      "Timer di 5 minuti per tè" to "tè", "Timer di 20 minuti per il riso basmati" to "riso basmati", "Timer di 25 minuti per studiare" to "studiare",
+      "Timer di 10 minuti per fare la doccia" to "fare la doccia", "Timer di 10 minuti per farmi la doccia" to "farmi la doccia",
+      "timer di 45 minuti per la lavatrice" to "lavatrice", "timer di 7 minuti per l’uovo" to "uovo", "timer di 2 ore per il ragù" to "ragù",
     ).forEach { (question, expected) -> assertEquals(question, expected, label(question)) }
   }
 
-  /** Con le etichette più larghe una seconda richiesta resta vietata. */
+  /** L'elenco è chiuso: ogni sua voce passa, nessuna dice un momento, e tutto il resto lo legge il modello. */
   @Test
-  fun `un'etichetta che chiede altro va al modello`() {
+  fun `solo le etichette dell'elenco non passano dal modello`() {
+    val day = java.time.LocalDate.of(2026, 3, 2)
+    QuickCommands.TIMER_LABELS.forEach { label ->
+      assertEquals(label, Kind.TIMER, kind("timer di 10 minuti per ${if (label == "te") "il " else ""}$label"))
+      assertNull("$label dice un momento", dev.pampa.pampai.core.assistant.tools.Dates.moment("alle 5 $label", day))
+    }
     listOf(
-      "la pasta dimmi", "la pasta avvisami", "la pasta ricordamelo", "la pasta chiama", "la pasta spegni", "la pasta raccontami", "la pasta suggeriscimi",
-      "la pasta ricetta", "la pasta meteo", "la pasta musica", "chiamare mamma", "chiamare la mamma", "chiamarla", "scrivere una mail", "mandare un messaggio", "avvisarmi",
-      "ricordarmi la pasta", "spegnere il forno", "accendere la torcia", "aprire la porta", "svegliarmi", "dirmi la ricetta", "dimmi la ricetta",
-      "la traduzione", "gli ingredienti", "me", "te", "lui", "tutti",
+      // Momenti che nessun elenco di parole vietate coprirebbe tutti.
+      "mezzodì", "Santo Stefano", "San Valentino", "Ognissanti", "l'Immacolata", "San Silvestro", "il 26 dicembre", "le ventitré", "le ventiquattro", "il ponte",
+      "la partita", "la chiusura", "la cena", "il pranzo", "la colazione", "la merenda", "la buonanotte",
+      // Etichette innocue, ma fuori elenco: costano solo un secondo in più.
+      "la pasta al pesto", "il compito di matematica", "allenarmi", "leggere", "lavare i piatti", "i semi di lino", "la zuppa di Luca",
+      // Una seconda richiesta, o una persona.
+      "la pasta dimmi", "la pasta avvisami", "la pasta ricordamelo", "la pasta chiama", "la pasta ricetta", "la pasta e la ricetta", "la pasta domani", "chiamare mamma",
+      "chiamarla", "scrivere una mail", "ricordarmi la pasta", "accendere la torcia", "dirmi la ricetta", "la traduzione", "me", "te", "lui", "tutti",
     ).forEach { label -> "timer di 10 minuti per $label".let { assertNull(it, QuickCommands.match(it)) } }
   }
 

@@ -465,6 +465,24 @@ class UtilityChatsTest {
     assertTrue(listed().isEmpty())
   }
 
+  /** Tante chat uguali: con un limite largo la ricerca le raggiunge tutte, anche oltre la pagina piu' grande dell'indice. */
+  @Test fun manyIdenticalCommandsAreAllReachable() = runBlocking {
+    val ids = (1..45).map { chat("Accendi la torcia").also { id -> quick(id, "Accendi la torcia", "Torcia accesa.") } }
+    assertEquals(41, repo.search("torcia", limit = 41).size)
+    assertEquals(ids.toSet(), repo.search("torcia", limit = 640).map { it.conversationId }.toSet())
+  }
+
+  /** «Elimina tutto» porta via anche queste: chi conta deve contare tutte e due le liste. */
+  @Test fun deleteAllTakesTheUnlistedOnesToo() = runBlocking {
+    val visible = chat("vecchia").also { quick(it, "Apri WhatsApp e Spotify", proof = false) }
+    val hidden = chat("timer").also { quick(it, "Timer di 5 minuti per la pasta") }
+    assertEquals(listOf(visible), listed())
+    assertEquals(listOf(hidden), repo.observeUtilityChatIds().first())
+    repo.deleteAll()
+    assertTrue(listed().isEmpty() && repo.observeUtilityChatIds().first().isEmpty())
+    assertNull(repo.conversation(hidden))
+  }
+
   /** Mille comandi rapidi e una risposta vera: elenco e ultima chat guardano la chat giusta. */
   @Test fun largeHistoryIsSortedOut() = runBlocking {
     val quick = (1..1005).map { chat("orologio $it").also { id -> quick(id, "timer") } }

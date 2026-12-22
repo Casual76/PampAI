@@ -54,6 +54,7 @@ class HistorySearchHonestyTest {
   private var results by mutableStateOf(HistorySearch("viag", listOf(hit(chats[0], 11L, "il viaggio dura tre ore"))))
   private val opened = mutableListOf<Long>()
   private var retries = 0
+  private var more = 0
 
   private fun show() {
     rule.setContent {
@@ -61,7 +62,7 @@ class HistorySearchHonestyTest {
         SessionModalRoot(1L) {
           PhoneHistoryPage(query, { query = it }, onBack = {}, onNewChat = {}, menu = { emptyList() }) {
             drawerHistory(chats, 1L, query, results,
-              DrawerRowActions(open = { opened += it }, rename = {}, delete = {}, pin = {}, openHit = { opened += it.conversationId }, retrySearch = { retries++ }),
+              DrawerRowActions(open = { opened += it }, rename = {}, delete = {}, pin = {}, openHit = { opened += it.conversationId }, retrySearch = { retries++ }, showMore = { more++ }),
               cards = true, showDeleteAll = false)
           }
         }
@@ -130,6 +131,46 @@ class HistorySearchHonestyTest {
     coVerify(exactly = 2) { f.conversations.search("viag", any(), any()) }
   }
 
+  /** Più passaggi di quelli mostrati: «Mostra altri» li raddoppia, la parola resta la stessa, e un errore non toglie quelli già in vista. */
+  @Test fun showMoreAsksForTheRest() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val all = (1L..100L).map { hit(chats[0], it, "passaggio $it") }
+    var broken = false
+    val f = ChatVmFixture(context) { repo ->
+      coEvery { repo.search(any(), any(), any()) } answers { if (broken) throw IllegalStateException("indice di prova rotto") else all.take(secondArg()) }
+    }
+    val history = HistoryViewModel(f.conversations, f.runtime, f.engine)
+    fun settle() = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(SearchDebounceMillis + 50))
+    history.setQuery("pass")
+    settle()
+    assertEquals(HistorySearch("pass", all.take(SearchLimit), more = true), history.results.value)
+    broken = true
+    history.showMore()
+    settle()
+    assertEquals(HistorySearch("pass", all.take(SearchLimit), failed = true), history.results.value)
+    broken = false
+    history.retrySearch()
+    settle()
+    assertEquals(HistorySearch("pass", all.take(80), more = true), history.results.value)
+    history.showMore()
+    settle()
+    assertEquals(HistorySearch("pass", all), history.results.value)
+    // Senza altro da mostrare non succede niente, e un'altra parola riparte dai primi.
+    history.showMore()
+    history.setQuery("altro")
+    settle()
+    assertEquals(HistorySearch("altro", all.take(SearchLimit), more = true), history.results.value)
+  }
+
+  @Test fun showMoreIsOnlyThereWhenThereIsMore() {
+    results = HistorySearch("viag", listOf(hit(chats[0], 11L, "il viaggio dura tre ore")), more = true)
+    show()
+    rule.onNodeWithTag(DrawerTags.ShowMore).assertIsDisplayed().performClick()
+    rule.runOnIdle { assertEquals(1, more); results = results.copy(more = false) }
+    rule.waitForIdle()
+    rule.onNodeWithTag(DrawerTags.ShowMore).assertDoesNotExist()
+  }
+
   @Test fun largeTextUsesOneColumn() {
     assertTrue(historyInTwoColumns(360, 1f))
     assertTrue(historyInTwoColumns(400, 1.15f))
@@ -142,5 +183,10 @@ class HistorySearchHonestyTest {
   @Test fun deleteAllCountsProperly() {
     assertEquals("L'unica conversazione che hai, con messaggi e allegati. Non si può annullare.", deleteAllMessage(1))
     assertEquals("Tutte le 3 conversazioni, con messaggi e allegati. Non si può annullare.", deleteAllMessage(3))
+    // Le chat di soli comandi non sono in elenco, ma se ne vanno anche loro.
+    assertEquals("Tutte le 2 conversazioni, compresa 1 di soli comandi rapidi che non è in elenco, con messaggi e allegati. Non si può annullare.", deleteAllMessage(1, 1))
+    assertEquals("Tutte le 5 conversazioni, comprese 3 di soli comandi rapidi che non sono in elenco, con messaggi e allegati. Non si può annullare.", deleteAllMessage(2, 3))
+    assertEquals("L'unica conversazione che hai, di soli comandi rapidi e quindi fuori dall'elenco, con messaggi e allegati. Non si può annullare.", deleteAllMessage(0, 1))
+    assertEquals("Tutte le 4 conversazioni, di soli comandi rapidi e quindi fuori dall'elenco, con messaggi e allegati. Non si può annullare.", deleteAllMessage(0, 4))
   }
 }

@@ -182,6 +182,10 @@ internal fun AriaHistoryContent(
       openHit = { hit -> drawer?.close(); viewModel.openHit(hit, onOpenHit) },
       deleteAll = { deletingAll = true },
       retrySearch = viewModel::retrySearch,
+      deleteFound = { hit ->
+        deleting = Triple("Eliminare la conversazione?", "\"${hit.conversationTitle}\" sparisce con tutti i suoi messaggi e allegati.") { viewModel.delete(hit.conversationId) }
+      },
+      showMore = viewModel::showMore,
     )
   } else {
     null
@@ -191,7 +195,7 @@ internal fun AriaHistoryContent(
   val cards = phone && historyInTwoColumns(LocalConfiguration.current.screenWidthDp, LocalDensity.current.fontScale)
   val content: LazyListScope.() -> Unit = {
     if (rowActions != null && !locked) {
-      drawerHistory(items, active, query, results, rowActions, cards = cards, showDeleteAll = !phone, pending = rows.pending)
+      drawerHistory(items, active, query, results, rowActions, cards = cards, showDeleteAll = !phone, pending = rows.pending, unlisted = unlisted.size)
     }
   }
   if (drawer != null) {
@@ -215,7 +219,7 @@ internal fun AriaHistoryContent(
           onReminders?.let { add(FluidContextAction("Promemoria", Icons.Rounded.NotificationsActive, onClick = it)) }
           add(FluidContextAction("Consumi", Icons.Rounded.Insights, onClick = onUsage))
           add(FluidContextAction("Impostazioni", Icons.Rounded.Settings, onClick = onSettings))
-          if (query.isBlank() && items.isNotEmpty() && rowActions != null) {
+          if (query.isBlank() && (items.isNotEmpty() || unlisted.isNotEmpty()) && rowActions != null) {
             add(FluidContextAction("Elimina tutte le conversazioni", Icons.Rounded.DeleteSweep,
               destructive = true, startsSection = true, onClick = rowActions.deleteAll))
           }
@@ -258,7 +262,7 @@ internal fun AriaHistoryContent(
     FluidAlert(
       onDismissRequest = { deletingAll = false },
       title = "Eliminare tutto?",
-      message = deleteAllMessage(items.size),
+      message = deleteAllMessage(items.size, unlisted.size),
       actions = listOf(
         FluidAlertAction("Annulla", { deletingAll = false }),
         FluidAlertAction("Elimina tutto", {
@@ -283,9 +287,22 @@ private const val HistoryTileChromeDp = 102
 /** La larghezza che serve a una parola di quattordici lettere col testo di serie. */
 private const val HistoryTileTextDp = 124f
 
-/** La domanda di «Elimina tutte le conversazioni»: con una sola non dice «Tutte le 1 conversazioni». */
-internal fun deleteAllMessage(count: Int): String =
-  (if (count == 1) "L'unica conversazione che hai" else "Tutte le $count conversazioni") + ", con messaggi e allegati. Non si può annullare."
+/**
+ * La domanda di «Elimina tutte le conversazioni». [listed] sono quelle in elenco, [commands] quelle di soli comandi rapidi, che
+ * in elenco non ci sono ma se ne vanno anche loro.
+ */
+internal fun deleteAllMessage(listed: Int, commands: Int = 0): String {
+  val all = listed + commands
+  val which = when {
+    all == 1 && commands == 1 -> "L'unica conversazione che hai, di soli comandi rapidi e quindi fuori dall'elenco"
+    all == 1 -> "L'unica conversazione che hai"
+    commands == 0 -> "Tutte le $all conversazioni"
+    listed == 0 -> "Tutte le $all conversazioni, di soli comandi rapidi e quindi fuori dall'elenco"
+    commands == 1 -> "Tutte le $all conversazioni, compresa 1 di soli comandi rapidi che non è in elenco"
+    else -> "Tutte le $all conversazioni, comprese $commands di soli comandi rapidi che non sono in elenco"
+  }
+  return "$which, con messaggi e allegati. Non si può annullare."
+}
 
 /** Cosa si puo' fare con una riga: aprirla, le voci del suo menu, un passaggio trovato, «elimina tutte». */
 internal class DrawerRowActions(
@@ -299,6 +316,10 @@ internal class DrawerRowActions(
   val deleteUnsent: (NewChat) -> Unit = {},
   /** «Riprova» sotto una ricerca non riuscita. */
   val retrySearch: () -> Unit = {},
+  /** «Elimina» su una conversazione trovata cercando: può non essere in elenco. */
+  val deleteFound: (SearchHit) -> Unit = {},
+  /** «Mostra altri» in fondo ai passaggi trovati. */
+  val showMore: () -> Unit = {},
 )
 
 /** I segni del cassetto per le prove. */
@@ -307,6 +328,7 @@ internal object DrawerTags {
   const val NewChat = "aria-drawer-new-chat"
   const val HitsFor = "aria-drawer-hits-for"
   const val SearchFailed = "aria-drawer-search-failed"
+  const val ShowMore = "aria-drawer-show-more"
   fun conversation(id: Long) = "aria-drawer-conversation-$id"
   fun hit(messageId: Long) = "aria-drawer-hit-$messageId"
   fun hitTitle(conversationId: Long) = "aria-drawer-hit-title-$conversationId"
@@ -427,7 +449,8 @@ private fun NavRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label:
 
 /**
  * La lista sotto le scorciatoie: con almeno [DrawerSearchMinChars] lettere nel campo i passaggi trovati (raggruppati per
- * conversazione, la conversazione come titolo della sezione), se no le fissate, i giorni e «Elimina tutte».
+ * conversazione, la conversazione come titolo della sezione), se no le fissate, i giorni e «Elimina tutte». [unlisted]: quante
+ * conversazioni di soli comandi rapidi ci sono fuori dall'elenco.
  */
 internal fun LazyListScope.drawerHistory(
   items: List<Conversation>,
@@ -438,6 +461,7 @@ internal fun LazyListScope.drawerHistory(
   cards: Boolean = false,
   showDeleteAll: Boolean = true,
   pending: List<NewChat> = emptyList(),
+  unlisted: Int = 0,
 ) {
   val asked = query.trim()
   val drafts = pending.filter { asked.length < DrawerSearchMinChars || it.title.contains(asked, ignoreCase = true) }
@@ -464,6 +488,7 @@ internal fun LazyListScope.drawerHistory(
       // che apre la conversazione com'e' (il ramo attivo); i passaggi sotto aprono il ramo che li contiene.
       item(key = "hits-h-$conversationId") {
         val first = found.first()
+        val menu = { listOf(FluidContextAction("Elimina", Icons.Rounded.Delete, destructive = true) { actions.deleteFound(first) }) }
         FluidSidebarRow(
           label = first.conversationTitle,
           selected = false,
@@ -473,10 +498,13 @@ internal fun LazyListScope.drawerHistory(
           trailing = {
             if (conversationId in actions.unread) UnreadDot()
             first.forkedFromTitle?.let { BranchMark(conversationId, it) }
+            RowMenuButton(menu)
           },
+          contextActions = menu,
           // Giro 3: 48 dp come le altre righe toccabili del cassetto.
           minHeight = FluidSidebarDefaults.ComfortableRowHeight,
-          modifier = Modifier.testTag(DrawerTags.hitTitle(conversationId)).opensChat(),
+          modifier = Modifier.testTag(DrawerTags.hitTitle(conversationId)).opensChat()
+            .semantics { customActions = listOf(CustomAccessibilityAction("Elimina") { actions.deleteFound(first); true }) },
         )
       }
       // La chiave e' il messaggio: conversazione e ora potevano ripetersi.
@@ -486,6 +514,15 @@ internal fun LazyListScope.drawerHistory(
           DrawerHitRow(hit = hit, onClick = { actions.openHit(hit) }, modifier = Modifier.testTag(DrawerTags.hit(hit.messageId)))
         }
       }
+    }
+    if (current && results.more) item(key = "hits-more") {
+      FluidButton(
+        text = "Mostra altri",
+        onClick = actions.showMore,
+        style = FluidButtonStyle.Tinted,
+        size = FluidButtonSize.Small,
+        modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp).testTag(DrawerTags.ShowMore),
+      )
     }
     return
   }
@@ -536,8 +573,11 @@ internal fun LazyListScope.drawerHistory(
     }
   }
   if (items.isEmpty() && drafts.isEmpty()) {
-    item(key = "empty") { DrawerNote("Le conversazioni che farai restano qui.") }
-  } else if (showDeleteAll) {
+    item(key = "empty") {
+      DrawerNote("Le conversazioni che farai restano qui." + if (unlisted > 0) " I comandi rapidi non sono in elenco: si trovano con la ricerca." else "")
+    }
+  }
+  if (showDeleteAll && (items.isNotEmpty() || drafts.isNotEmpty() || unlisted > 0)) {
     item(key = "delete-all") {
       FluidSidebarRow(
         label = "Elimina tutte le conversazioni",

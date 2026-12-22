@@ -41,6 +41,8 @@ data class HistorySearch(
   val hits: List<SearchHit> = emptyList(),
   /** La ricerca di [query] non e' riuscita: non si sa se c'e' qualcosa, quindi mai «Niente per…». */
   val failed: Boolean = false,
+  /** Ci sono altri passaggi oltre a questi: «Mostra altri». */
+  val more: Boolean = false,
 )
 
 internal data class ReplyTitle(val id: Long, val title: String)
@@ -119,6 +121,9 @@ class HistoryViewModel @Inject constructor(
   /** Cresce a ogni «Riprova»: la stessa parola si cerca di nuovo. */
   private val searchRetries = MutableStateFlow(0)
 
+  /** Quanti passaggi cercare per una parola, dopo «Mostra altri». Per un'altra parola si riparte da [SearchLimit]. */
+  private val wanted = MutableStateFlow("" to SearchLimit)
+
   /** L'ultima ricerca fatta: [HistorySearch.query] dice a quale domanda rispondono i risultati. */
   val results: StateFlow<HistorySearch> = resultsFlow
 
@@ -129,16 +134,19 @@ class HistoryViewModel @Inject constructor(
   init {
     viewModelScope.launch {
       val words = queryFlow.map { it.trim() }.debounce(SearchDebounceMillis).distinctUntilChanged()
-      combine(words, searchRetries) { q, _ -> q }.collectLatest { q ->
+      combine(words, searchRetries, wanted) { q, _, (word, limit) -> q to (if (word == q) limit else SearchLimit) }.collectLatest { (q, limit) ->
         resultsFlow.value = if (q.length < DrawerSearchMinChars) {
           HistorySearch(q)
         } else {
           try {
-            HistorySearch(q, conversations.search(q, limit = SearchLimit))
+            // Uno in più di quelli che si mostrano: dice se ce ne sono altri.
+            val found = conversations.search(q, limit = limit + 1)
+            HistorySearch(q, found.take(limit), more = found.size > limit)
           } catch (e: CancellationException) {
             throw e
           } catch (ignored: Exception) {
-            HistorySearch(q, failed = true)
+            // Se non riesce «Mostra altri», quelli già trovati restano.
+            resultsFlow.value.takeIf { it.query == q }?.copy(failed = true, more = false) ?: HistorySearch(q, failed = true)
           }
         }
       }
@@ -153,6 +161,12 @@ class HistoryViewModel @Inject constructor(
   fun retrySearch() {
     resultsFlow.value = HistorySearch()
     searchRetries.update { it + 1 }
+  }
+
+  /** «Mostra altri»: la stessa parola, con il doppio dei passaggi. Intanto restano quelli di prima. */
+  fun showMore() {
+    val now = results.value
+    if (now.more) wanted.value = now.query to now.hits.size * 2
   }
 
   fun pin(id: Long, pinned: Boolean) = viewModelScope.launch { conversations.setPinned(id, pinned) }
@@ -236,5 +250,5 @@ class HistoryViewModel @Inject constructor(
 /** Quanto aspettare dopo l'ultima lettera prima di cercare. */
 internal const val SearchDebounceMillis = 200L
 
-/** Quanti passaggi al piu' nel cassetto. */
-private const val SearchLimit = 40
+/** Quanti passaggi si mostrano prima di «Mostra altri». */
+internal const val SearchLimit = 40

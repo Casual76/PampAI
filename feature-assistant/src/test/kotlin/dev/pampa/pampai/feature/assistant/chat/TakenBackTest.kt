@@ -185,6 +185,31 @@ class TakenBackTest {
     assertEquals(listOf(id), opened)
   }
 
+  /** Quarantacinque chat uguali, tutte fuori elenco: con «Mostra altri» la ricerca le raggiunge tutte. */
+  @Test fun showMoreReachesEveryCommandChat() = withRuntime { runtime, repo, _ ->
+    val ids = (1..45).map { n ->
+      val id = repo.createConversation("Accendi la torcia", n.toLong())
+      val turn = repo.startTurn(id, Anchor.Continue, "Accendi la torcia", AskMode.TEXT, emptyList(), 100L + n)
+      repo.complete(turn.assistantId, "Torcia accesa.", emptyList())
+      repo.addFailedRun(id, turn.assistantId, 3, 4, "local", null, quick = true)
+      id
+    }
+    val history = HistoryViewModel(repo, runtime, vmOn(runtime, repo, null).engine)
+    suspend fun settled(wanted: (HistorySearch) -> Boolean) = kotlinx.coroutines.withTimeout(20_000) {
+      while (!wanted(history.results.value)) { idle(); kotlinx.coroutines.delay(2) }
+      history.results.value
+    }
+    history.setQuery("torcia")
+    var shown = settled { it.query == "torcia" }
+    assertTrue("i primi non bastano", shown.more)
+    while (shown.more) {
+      val before = shown.hits.size
+      history.showMore()
+      shown = settled { it.hits.size > before }
+    }
+    assertEquals(ids.toSet(), shown.hits.map { it.conversationId }.toSet())
+  }
+
   /** La X in coda in una chat nuova, poi la prima prende l'id e si ferma: la seconda dove torna? */
   @Test fun crossBeforeIdFollowsItsChat() = withRuntime { runtime, repo, _ ->
     val other = savedChat(repo)
@@ -647,9 +672,7 @@ class TakenBackTest {
         f.vm.field = composer
       }
       suspend fun cancelled(s: Sim) {
-        s.turn?.let { t ->
-          if (!closeCancelledTurn(repo, t, s.item.request.anchor !is Anchor.Continue, null, 1, 2, emptyList(), emptyList())) runtime.questionSaved(s.item.token, saved = false)
-        }
+        s.turn?.let { t -> closeCancelledTurn(repo, t, null, 1, 2, emptyList(), emptyList()) }
         runtime.publish(s.item.token, AssistantState.Cancelled(s.item.request.question, null))
         runtime.detach(s.job); sims -= s
       }
@@ -710,8 +733,6 @@ class TakenBackTest {
             kept.filter { token in it.request.question }.forEach { _ -> add("bolla") }
             if (token in composer.text && epoch == f.vm.composerEpoch.value) add("campo")
             dying?.first?.vm?.field?.let { if (token in it.text && dyingEpoch == dying?.first?.vm?.composerEpoch?.value) add("campo-vecchio") }
-            // Versione scartata di una modifica fermata, in attesa della chiusura del posto.
-            running.filter { token in it.request.question && it.kept && room.none { m -> token in m } }.forEach { _ -> add("chiude") }
           }
           if (places.size != 1) return "domanda in ${places.size} posti $places ## $token dopo $op: ${log.takeLast(16)}"
         }
