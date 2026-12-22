@@ -357,12 +357,6 @@ private data class GroupsJson(
   /** Facoltativo (giro 1 di correzioni, nota 7): [Run.dayLimitedBefore], gli id dei servizi. */
   val dayLimitedBefore: List<String> = emptyList(),
   /**
-   * Facoltativo: un turno del modello che ha chiamato solo strumenti usa-e-getta del telefono ([UtilityChats.isEphemeralTurn]),
-   * con domanda e risposta senza niente da ritrovare ([UtilityChats.THROWAWAY_TEXT]).
-   * La cronologia lo legge in SQL ([UtilityChats.EPHEMERAL_RUN]); nessuna colonna nuova.
-   */
-  @kotlinx.serialization.SerialName(UtilityChats.RUN_MARKER_KEY) val phoneUtility: Boolean = false,
-  /**
    * F12.pampai.7a (B7, P-41) · Le fonti della risposta: pagine web ([WebSource]), app apribili ([AppSourceRef]) e al piu' un
    * luogo ([PlacePin]). Facoltative (le righe vecchie non le hanno) e lette voce per voce: una voce rovinata si perde da
    * sola, mai la riga. Nessuna colonna nuova: Room resta alla v15.
@@ -939,7 +933,7 @@ class ConversationsRepository internal constructor(
         deepModel = log.models[ModelTier.DEEP],
         tierReached = log.tierReached.name,
         groupsJson = json.encodeToString(GroupsJson(log.groups, log.modelsUsed.map { RunModelJson(it.provider.id, it.tier.name, it.model) }, log.switches.map { it.toJson() }, imageInterpretations = imageInterpretations.map { ImageInterpretationJson(it.provider.id, it.model, it.cached) },
-          context = contextMeasured?.let { ContextJson(it, contextModel) }, phoneUtility = phoneUtilityTurn(messageId, outcome, traces, log),
+          context = contextMeasured?.let { ContextJson(it, contextModel) },
           webSources = sources.web.map { json.encodeToJsonElement(WebSource.serializer(), it) },
           appSources = sources.apps.map { json.encodeToJsonElement(AppSourceRef.serializer(), it) },
           place = sources.place?.let { json.encodeToJsonElement(PlacePin.serializer(), it) })),
@@ -959,27 +953,12 @@ class ConversationsRepository internal constructor(
     )
 
   /**
-   * Un turno del modello riuscito ([outcome] `ok`) che ha chiamato solo strumenti usa-e-getta del telefono
-   * ([UtilityChats.isEphemeralTurn]), tutti riusciti: si controlla l'unione di [traces] e `log.tools` (N-1). Domanda e
-   * risposta, gia' salvate, non devono avere niente da ritrovare: la stessa condizione SQL che poi nasconde la chat.
-   */
-  private suspend fun phoneUtilityTurn(messageId: Long, outcome: String, traces: List<PampaiToolTrace>, log: AiRequestLog): Boolean {
-    if (outcome != "ok") return false
-    if (traces.any { !it.ok } || log.tools.any { !it.ok }) return false
-    val names = (traces.map { it.name } + log.tools.map { it.name }).distinct()
-    return UtilityChats.isEphemeralTurn(names) && messageDao.isThrowawayText(messageId)
-  }
-
-  /**
-   * F12.pampai.6a: un passaggio privato rende privati nell'indice la risposta e la sua domanda. Un passaggio usa-e-getta
-   * (comando rapido, turno del modello solo con strumenti del telefono) puo' far uscire la chat dalla cronologia
-   * ([UtilityChats]): l'indice ricontrolla la risposta, e con lei tutta la conversazione.
+   * F12.pampai.6a: un passaggio privato rende privati nell'indice la risposta e la sua domanda. Un comando rapido puo' far
+   * uscire la chat dalla cronologia ([UtilityChats]): l'indice ricontrolla la risposta, e con lei tutta la conversazione.
    */
   private suspend fun RunDao.insertIndexed(messageId: Long, outcome: String, entity: RunEntity): Long =
     insert(entity).also {
-      val utility = outcome == dev.pampa.pampai.core.assistant.runtime.LOCAL_OUTCOME ||
-        entity.groupsJson?.let { raw -> decodeGroups(raw)?.phoneUtility } == true
-      if (outcome in PRIVATE_OUTCOMES || utility) index { indexMessage(messageId) }
+      if (outcome in PRIVATE_OUTCOMES || outcome == dev.pampa.pampai.core.assistant.runtime.LOCAL_OUTCOME) index { indexMessage(messageId) }
     }
 
   suspend fun addFailedRun(
@@ -1511,15 +1490,26 @@ class ConversationsRepository internal constructor(
    * corso ([UtilityChats.ABANDONED_UTILITY], ricontrollato nella transazione che cancella). Le chat normali, temporanee,
    * fissate e i rami non si toccano mai.
    *
+   * [keep] e' una fotografia: mentre si cancella una chat si puo' riaprire. Per questo [release] si chiede per ultimo, dentro
+   * la transazione: falso se la chat adesso e' in uso, e allora resta. Dopo un vero chi l'ha detto non la riapre piu'; se poi
+   * la cancellazione non riesce, [restore] la rende di nuovo.
+   *
    * @return solo gli id davvero cancellati, da dimenticare anche dalla memoria del processo.
    */
-  suspend fun deleteAbandonedUtilityChats(keep: Collection<Long> = emptyList()): List<Long> =
+  suspend fun deleteAbandonedUtilityChats(
+    keep: Collection<Long> = emptyList(),
+    release: (Long) -> Boolean = { true },
+    restore: (Long) -> Unit = {},
+  ): List<Long> =
     conversationDao.abandonedUtilityIds().filter { it !in keep }.filter { id ->
+      var released = false
       try {
-        delete(id, guard = { conversationDao.isAbandonedUtility(id) })
+        delete(id, guard = { conversationDao.isAbandonedUtility(id) && release(id).also { released = it } })
       } catch (e: kotlinx.coroutines.CancellationException) {
+        if (released) restore(id)
         throw e
       } catch (e: Exception) {
+        if (released) restore(id)
         false
       }
     }

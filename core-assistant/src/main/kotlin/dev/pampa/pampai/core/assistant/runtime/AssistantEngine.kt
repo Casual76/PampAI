@@ -1305,12 +1305,9 @@ class AssistantEngine @Inject constructor(
       val preferred = ordered.firstOrNull { it.provider.id == result.provider } ?: ordered.firstOrNull()
       launchAfterTurn(conversationId, messageId, memoryTurn, preferred, history.zone)
     }
-    // Temporary conversations do not need a title in persistent history. Nemmeno una chat «solo comandi rapidi»
-    // (UtilityChats: un timer, la torcia chiesti al modello): e' fuori dalla cronologia, e una chiamata al modello per il
-    // suo titolo sarebbe sprecata. Se un turno sostanziale la porta in cronologia, il titolo arriva allora (`autoTitled`
-    // e' ancora falso).
-    if (!locked && !turnPrivacy.privateTurn && !toolContext.deletesCurrentConversation && stored != null && !stored.autoTitled && !stored.temporary &&
-      !runCatching { conversations.isUtilityOnly(conversationId) }.getOrDefault(false)) {
+    // Temporary conversations do not need a title in persistent history. Una chat «solo comandi rapidi» (UtilityChats) non
+    // passa di qui: il titolo arriva con la prima risposta del modello, che la porta in cronologia.
+    if (!locked && !turnPrivacy.privateTurn && !toolContext.deletesCurrentConversation && stored != null && !stored.autoTitled && !stored.temporary) {
       // Prima chi ha appena risposto: se il primo della lista era al limite per la domanda,
       // lo e' anche per il titolo, e chiederglielo lo stesso vuol dire non avere il titolo.
       val forTitle = ordered.sortedBy { it.provider.id != result.provider }
@@ -2233,11 +2230,11 @@ class AssistantEngine @Inject constructor(
    * Le chat «solo comandi rapidi» lasciate ([dev.pampa.pampai.core.assistant.db.UtilityChats]) se ne vanno con le
    * temporanee: da disco e dalla memoria del processo. Mai quelle aperte adesso (la chat dell'app e quella dell'overlay,
    * lette qui e non da chi chiama: chi ci sta dentro puo' continuare a scriverci), mai [keep], mai una con un turno in
-   * corso, mai una chat normale.
+   * corso, mai una chat normale. Una riaperta nel frattempo la tiene [AssistantRuntime.releaseChat].
    */
   suspend fun dropAbandonedUtility(keep: Long? = null) {
     val open = runCatching { runtime.protectedConversationIds() }.getOrDefault(emptySet()) + setOfNotNull(keep)
-    runCatching { conversations.deleteAbandonedUtilityChats(open) }.getOrDefault(emptyList()).forEach { forget(it) }
+    runCatching { conversations.deleteAbandonedUtilityChats(open, runtime::releaseChat, runtime::restoreChat) }.getOrDefault(emptyList()).forEach { forget(it) }
   }
 }
 

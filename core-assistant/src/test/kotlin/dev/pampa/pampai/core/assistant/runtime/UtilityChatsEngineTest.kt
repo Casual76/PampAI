@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -27,9 +28,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * Le chat «solo comandi rapidi» (`UtilityChats`) sul motore vero con un servizio finto: un comando rapido e un turno del
- * modello che chiama solo la torcia restano fuori dalla cronologia e non costano una chiamata per il titolo; una domanda
- * vera nella stessa chat la porta in cronologia, col titolo dal modello.
+ * Le chat «solo comandi rapidi» (`UtilityChats`) sul motore vero con un servizio finto: un comando rapido resta fuori dalla
+ * cronologia e non costa una chiamata per il titolo; una risposta del modello, anche solo sulla batteria, porta la chat in
+ * cronologia col titolo (dal 22/12/2026; prima restava fuori, e con lei si perdevano risposte vere).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -64,33 +65,30 @@ class UtilityChatsEngineTest {
     assertTrue(h.conversations.observeConversations().first().isEmpty())
   }
 
-  @Test fun modelBatteryTurnSkipsTitleThenPromotes() = runBlocking {
+  @Test fun modelBatteryTurnIsKeptWithItsTitle() = runBlocking {
     val h = HistoryHarness(context, database("utility-model.db"), scope)
-    val cid = h.conversations.createConversation("quanta batteria mi resta?", 1_000L)
+    h.pampai = PampaiSettings(quickCommands = true)
+    val cid = h.conversations.createConversation("che ore sono", 1_000L)
+    assertNotNull(h.ask(cid, "che ore sono?").answer)
+    h.settle()
+    assertTrue(h.conversations.isUtilityOnly(cid))
+    assertEquals(0, h.titleCalls())
     h.streamHandler = { req ->
       if (req.messages.last() is Message.ToolResult) listOf(HistoryHarness.text("La batteria e' all'80%."), HistoryHarness.finish())
       else HistoryHarness.toolCall("batteria", "{}")
     }
-    assertNotNull(h.ask(cid, "quanta batteria mi resta?").answer)
+    assertNotNull(h.ask(cid, "secondo te la batteria mi basta fino a stasera?").answer)
     h.settle()
-    val run = h.conversations.observeRuns(cid).first().single()
+    val run = h.conversations.observeRuns(cid).first().last()
     assertEquals(listOf("batteria"), run.tools.map { it.name })
-    assertTrue("lo strumento effimero e' riuscito davvero (R-4)", run.tools.single().ok)
-    assertTrue(h.conversations.isUtilityOnly(cid))
-    assertTrue(h.conversations.observeConversations().first().isEmpty())
-    assertEquals(0, h.titleCalls())
-    assertFalse(h.conversations.conversation(cid)!!.autoTitled)
-
-    // Una domanda vera nella stessa chat: in cronologia con tutta la storia, e il titolo arriva adesso.
-    h.streamHandler = { listOf(HistoryHarness.text("La fotosintesi trasforma la luce in zuccheri."), HistoryHarness.finish()) }
-    assertNotNull(h.ask(cid, "spiegami la fotosintesi").answer)
-    h.settle()
+    assertTrue("lo strumento e' riuscito davvero (R-4)", run.tools.single().ok)
+    // Una risposta del modello: in cronologia con tutta la storia, e il titolo arriva adesso.
     assertFalse(h.conversations.isUtilityOnly(cid))
     assertEquals(listOf(cid), h.conversations.observeConversations().first().map { it.id })
     assertEquals(cid, h.conversations.latest()?.id)
     assertEquals(1, h.titleCalls())
     assertEquals("Titolo di prova", h.conversations.conversation(cid)!!.title)
-    assertEquals("quanta batteria mi resta?", h.conversations.observeMessages(cid).first().first().text)
+    assertEquals("che ore sono?", h.conversations.observeMessages(cid).first().first().text)
     assertEquals(setOf(cid), h.conversations.search("batteria").map { it.conversationId }.toSet())
   }
 
@@ -137,15 +135,12 @@ class UtilityChatsEngineTest {
     assertEquals(1, h.titleCalls())
   }
 
-  /** R-1 · Una chat utility con una richiesta in coda o in avvio prima di `startTurn` non viene cancellata dalla pulizia. */
-  @Test fun inFlightUtilityChatProtectedFromCleanup() = runBlocking {
-    val h = HistoryHarness(context, database("utility-inflight.db"), scope)
-    h.pampai = PampaiSettings(quickCommands = true)
+  private fun runtimeOn(h: HistoryHarness): AssistantRuntime {
     val selection = mockk<ModelSelection>(relaxed = true).also {
       every { it.state } returns MutableStateFlow(ModelPickerState())
       every { it.activeAttempt } returns MutableStateFlow(null)
     }
-    val runtime = AssistantRuntime(
+    return AssistantRuntime(
       context = context,
       settingsStore = mockk(relaxed = true),
       modelSelection = selection,
@@ -159,6 +154,79 @@ class UtilityChatsEngineTest {
       notifications = mockk(relaxed = true),
       voiceConfirmation = mockk(relaxed = true),
     )
+  }
+
+  /**
+   * La fotografia delle chat protette e' vecchia: la chat si riapre, o riceve una domanda, mentre la pulizia e' gia' partita.
+   * Vince chi arriva prima, e la domanda non si perde in nessuno dei due casi.
+   */
+  @Test fun chatReopenedDuringCleanupIsKept() = runBlocking {
+    val h = HistoryHarness(context, database("utility-corsa.db"), scope)
+    h.pampai = PampaiSettings(quickCommands = true)
+    val runtime = runtimeOn(h)
+    try {
+      kotlinx.coroutines.withTimeout(10_000) { runtime.preflight(AssistantRequest(null, "che ore sono?", AskMode.TEXT)) }
+      val (reopened, asked, session, late) = List(4) {
+        h.conversations.createConversation("che ore sono", 1_000L).also { id -> assertNotNull(h.ask(id, "che ore sono?").answer) }
+      }
+      h.settle()
+      val photo = runtime.protectedConversationIds()
+      assertTrue(listOf(reopened, asked, session, late).none { it in photo })
+      // Dopo la fotografia: una si riapre, una riceve una domanda (e si passa ad altro), una va nel pop-up.
+      runtime.selectConversation(asked)
+      assertTrue(runtime.submitIfCurrent(AssistantRequest(asked, "e spiegami la fotosintesi", AskMode.TEXT), runtime.requestGeneration))
+      runtime.selectConversation(reopened)
+      runtime.selectSessionConversation(session)
+      val deleted = h.conversations.deleteAbandonedUtilityChats(photo, runtime::releaseChat, runtime::restoreChat)
+      assertEquals(listOf(late), deleted)
+      listOf(reopened, asked, session).forEach { assertNotNull("$it", h.conversations.conversation(it)) }
+
+      // Troppo tardi per l'ultima: chi la chiede trova una chat nuova, e la domanda parte li'.
+      runtime.selectConversation(late)
+      assertEquals(null, runtime.activeConversationId.value)
+      assertTrue(runtime.submitIfCurrent(AssistantRequest(late, "domanda arrivata tardi", AskMode.TEXT), runtime.requestGeneration))
+      val waiting = generateSequence { runtime.takePendingRequest() }.first { it.request.question == "domanda arrivata tardi" }
+      assertEquals(null, waiting.request.conversationId)
+      runtime.selectSessionConversation(late)
+      assertEquals(null, runtime.sessionConversationId.value)
+    } finally {
+      runtime.scope.cancel()
+    }
+  }
+
+  /** Aperture e pulizie insieme, molte volte: una chat aperta non sparisce mai da sotto. */
+  @Test fun openingAndCleaningTogetherNeverLosesTheOpenChat() = runBlocking {
+    val h = HistoryHarness(context, database("utility-insieme.db"), scope)
+    val runtime = runtimeOn(h)
+    try {
+      kotlinx.coroutines.withTimeout(10_000) { runtime.preflight(AssistantRequest(null, "che ore sono?", AskMode.TEXT)) }
+      repeat(40) { round ->
+        val id = h.conversations.createConversation("timer $round", 1_000L)
+        val turn = h.conversations.startTurn(id, dev.pampa.pampai.core.assistant.db.Anchor.Continue, "timer", AskMode.TEXT, emptyList(), 1_000L)
+        h.conversations.atomically {
+          h.conversations.complete(turn.assistantId, "Fatto", emptyList())
+          h.conversations.addFailedRun(id, turn.assistantId, 1, 2, LOCAL_OUTCOME, null)
+        }
+        runtime.selectConversation(null)
+        val cleaning = launch(Dispatchers.IO) {
+          h.conversations.deleteAbandonedUtilityChats(runtime.protectedConversationIds(), runtime::releaseChat, runtime::restoreChat)
+        }
+        val opening = launch(Dispatchers.Default) { runtime.selectConversation(id) }
+        cleaning.join()
+        opening.join()
+        val open = runtime.activeConversationId.value
+        assertEquals("giro $round: aperta $open", open == id, h.conversations.conversation(id) != null)
+      }
+    } finally {
+      runtime.scope.cancel()
+    }
+  }
+
+  /** R-1 · Una chat utility con una richiesta in coda o in avvio prima di `startTurn` non viene cancellata dalla pulizia. */
+  @Test fun inFlightUtilityChatProtectedFromCleanup() = runBlocking {
+    val h = HistoryHarness(context, database("utility-inflight.db"), scope)
+    h.pampai = PampaiSettings(quickCommands = true)
+    val runtime = runtimeOn(h)
     try {
       // Come l'invio dell'app, attendi la pulizia di avvio prima di scrivere nel database.
       // Il motore di HistoryHarness usa un runtime separato e non attraversa questo preflight.
