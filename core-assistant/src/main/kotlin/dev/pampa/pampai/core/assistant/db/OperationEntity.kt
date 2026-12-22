@@ -22,6 +22,9 @@ data class OperationEntity(
   val resultJson: String? = null,
 )
 
+/** Davanti al tentativo di una scrittura copiata, se nella chat di partenza l'aveva fatta una risposta interrotta che non si copia. */
+internal const val CUT_COPY = "interrotta:"
+
 @Dao
 interface OperationDao {
   @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -30,6 +33,13 @@ interface OperationDao {
   suspend fun equivalent(conversationId: Long, lineage: String, key: String): OperationEntity?
   @Query("SELECT * FROM tool_operations WHERE conversationId = :conversationId AND lineageId = :lineage AND isWrite = 1 AND (attemptId != :attempt OR (toolName = :tool AND state IN ('DISPATCHED', 'UNCERTAIN', 'ACCEPTED', 'PARTIAL'))) ORDER BY rowid LIMIT 1")
   suspend fun priorWrite(conversationId: Long, lineage: String, attempt: String, tool: String): OperationEntity?
+  /**
+   * Le domande con un'azione partita da una versione interrotta ([statuses]) della loro risposta. Nella copia di una chat quella
+   * versione non c'e': lo dice il segno messo copiando la riga ([CUT_COPY]). Una scrittura respinta non era partita.
+   */
+  @Query("SELECT DISTINCT o.lineageId FROM tool_operations o LEFT JOIN messages m ON m.id = o.messageId WHERE o.conversationId = :conversationId" +
+    " AND o.isWrite = 1 AND o.state != 'ERROR' AND (m.status IN (:statuses) OR instr(o.attemptId, '$CUT_COPY') = 1)")
+  suspend fun interruptedLineages(conversationId: Long, statuses: Set<String>): List<String>
   @Query("SELECT * FROM tool_operations WHERE operationId = :id")
   suspend fun get(id: String): OperationEntity?
   @Query("UPDATE tool_operations SET state = :state, outputText = :text, resultJson = :result, updatedAtMillis = :now WHERE operationId = :id")

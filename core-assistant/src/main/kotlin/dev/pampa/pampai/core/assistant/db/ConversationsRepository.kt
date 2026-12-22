@@ -1172,33 +1172,44 @@ class ConversationsRepository internal constructor(
 
   /**
    * Le domande interrotte subito sopra [turn], come linee del registro: si risale il cammino finche' le risposte sono
-   * interrotte o la domanda chiedeva solo di continuare ([goesOn]). Con [replacing], anche la domanda che una «Modifica»
-   * sostituisce, se la sua risposta era interrotta. Se la domanda di adesso chiede solo di continuare si riprende l'ultima
-   * cosa interrotta, anche con altre domande in mezzo. Vuoto se non si era interrotto niente.
+   * interrotte o la domanda chiedeva solo di continuare ([goesOn]). Conta come interrotta anche una risposta finita, se la stessa
+   * domanda ne aveva una versione fermata dopo un'azione («Rigenera»), e la domanda che «Modifica» ha sostituito con quella di
+   * adesso. Se la domanda di adesso chiede solo di continuare si riprende l'ultima cosa interrotta, anche con altre domande in
+   * mezzo e anche se intanto era stata modificata: «continua» non chiede un'azione nuova. Mai le domande di un altro ramo.
+   * Vuoto se non si era interrotto niente.
    */
-  suspend fun interruptedBefore(turn: Turn, replacing: Long? = null, goesOn: (String) -> Boolean): Set<String> {
-    val lineages = LinkedHashSet<String>()
-    var interrupted = false
-    val resuming = messageDao.get(turn.questionId)?.let { goesOn(it.text) } == true
-    // Di solito la prima risposta e' conclusa e ci si ferma li': bastano due righe. La chat intera solo se serve risalire.
-    val all = if (resuming || replacing != null) messageDao.listByConversation(turn.conversationId).associateBy { it.id } else emptyMap()
-    if (replacing != null && all.values.any { it.parentId == replacing && it.status in InterruptedTurns.STATUSES }) {
-      interrupted = true
-      lineages += replacing.toString()
-    }
+  suspend fun interruptedBefore(turn: Turn, goesOn: (String) -> Boolean): Set<String> {
+    val asked = messageDao.get(turn.questionId) ?: return emptySet()
+    val resuming = goesOn(asked.text)
+    val cutLineages = interruptedLineages(turn.conversationId)
+    val lineages = LinkedHashSet(replacedBy(asked, cutLineages))
+    var interrupted = lineages.isNotEmpty()
+    // Di solito la prima risposta e' conclusa e ci si ferma li': bastano poche righe. La chat intera solo se serve risalire.
+    val all = if (resuming) messageDao.listByConversation(turn.conversationId).associateBy { it.id } else emptyMap()
     suspend fun find(id: Long?): MessageEntity? = id?.let { all[it] ?: messageDao.get(it) }
     var answer = find(turn.historyLeafId)
     while (answer != null && answer.role == MessageRole.ASSISTANT.name) {
       val question = find(answer.parentId) ?: break
-      val cut = answer.status in InterruptedTurns.STATUSES
+      val replaced = if (resuming) replacedBy(question, cutLineages) else emptyList()
+      val cut = answer.status in InterruptedTurns.STATUSES || replaced.isNotEmpty() || question.id.toString() in cutLineages
       if (cut || goesOn(question.text)) {
         interrupted = interrupted || cut
         lineages += question.id.toString()
+        lineages += replaced
       } else if (!resuming || interrupted) break
       answer = find(question.parentId)
     }
     return if (interrupted) lineages else emptySet()
   }
+
+  /** Le domande con un'azione partita da una risposta interrotta, come linee del registro. */
+  private suspend fun interruptedLineages(conversationId: Long): Set<String> =
+    db.operations().interruptedLineages(conversationId, InterruptedTurns.STATUSES).toHashSet()
+
+  /** Quelle di [lineages] che «Modifica» ha sostituito con [question]. */
+  private suspend fun replacedBy(question: MessageEntity, lineages: Set<String>): List<String> =
+    if (lineages.isEmpty()) emptyList()
+    else messageDao.replacedQuestions(question.conversationId, question.parentId, question.id).map { it.toString() }.filter { it in lineages }
 
   /** Vero se la risposta interrotta [answerId] torna al modello ([interruptedExchange]): la storia in memoria va riletta. */
   suspend fun replaysInterrupted(answerId: Long): Boolean {
@@ -1427,17 +1438,28 @@ class ConversationsRepository internal constructor(
     }
     // § 6.3b · Le scritture del registro, per linea.
     val lineages = questions.associate { it.id.toString() to ids.getValue(it.id) }
-    db.operations().writesOf(conversationId).filter { it.lineageId in lineages }.forEach { write ->
-      val question = lineages.getValue(write.lineageId)
+    // Una domanda modificata porta con se' le azioni partite dalla versione interrotta di prima: valgono come sue. Se la stessa
+    // azione l'ha gia' lei ne resta una, col segno: la chat nuova deve sapere che prima c'era stato uno stop.
+    val cutLineages = interruptedLineages(conversationId)
+    val replaced = questions.flatMap { question -> replacedBy(question, cutLineages).map { it to ids.getValue(question.id) } }.toMap()
+    val writes = db.operations().writesOf(conversationId)
+    val inherited = writes.filter { it.lineageId in replaced && it.state != ToolOutcome.ERROR.name }
+    val stopped = inherited.mapTo(HashSet()) { replaced.getValue(it.lineageId) to it.equivalence }
+    val own = writes.filter { it.lineageId in lineages && !(it.state == ToolOutcome.ERROR.name && lineages.getValue(it.lineageId) to it.equivalence in stopped) }
+    (own + inherited).forEach { write ->
+      val question = lineages[write.lineageId] ?: replaced.getValue(write.lineageId)
+      val cut = question to write.equivalence in stopped ||
+        (write.messageId !in ids && messageDao.get(write.messageId)?.status in InterruptedTurns.STATUSES)
       val operationId = UUID.randomUUID().toString()
       // Giro 2 (verifica 3, rilievo 1): la ricevuta e' della riga nuova, cosi' la rilettura di una card (una playlist) resta legata.
       val reserved = db.operations().reserve(
         write.copy(
           operationId = operationId, conversationId = newId, lineageId = question.toString(), messageId = ids[write.messageId] ?: question,
+          attemptId = if (cut) CUT_COPY + write.attemptId else write.attemptId,
           resultJson = remapReceiptOperation(write.resultJson, write.operationId, operationId),
         ),
       )
-      check(reserved != -1L) { "scrittura del registro ${write.operationId} non copiata" }
+      check(reserved != -1L || write.lineageId in replaced) { "scrittura del registro ${write.operationId} non copiata" }
     }
     // I passaggi delle risposte copiate, senza gettoni ne' costo.
     runDao.listByConversation(conversationId).filter { it.messageId in ids && it.outcome != RESEARCH_CHECKPOINT }.forEach { run ->

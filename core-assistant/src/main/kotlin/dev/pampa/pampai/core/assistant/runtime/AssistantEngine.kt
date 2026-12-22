@@ -681,7 +681,7 @@ class AssistantEngine @Inject constructor(
     val attached = if (anchor !is Anchor.Continue) conversations.pendingAttachmentsOf(started.questionId) else request.attachments
     run.request = request.copy(question = run.question, attachments = attached)
     // Dopo una risposta interrotta il registro guarda anche le azioni gia' partite li'. Un testo condiviso non e' un ordine.
-    val interrupted = conversations.interruptedBefore(started, (anchor as? Anchor.Edit)?.replacing) { RepeatWishes.of(it) == RepeatWish.CONTINUE }
+    val interrupted = conversations.interruptedBefore(started) { RepeatWishes.of(it) == RepeatWish.CONTINUE }
       .takeIf { it.isNotEmpty() }
       ?.let { InterruptedBefore(it, if (request.source == "share" && !request.shareConfirmed) RepeatWish.UNCLEAR else RepeatWishes.of(run.question)) }
     val toolAttempt = operationLedger.attempt(started.conversationId, started.questionId.toString(), started.assistantId, isWrite = { SourceBridgePolicy.actionFor(it, registry.find(it)?.isAction == true) }, interrupted = interrupted, reconcile = receiptActions::reconcile)

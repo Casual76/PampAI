@@ -305,6 +305,10 @@ interface MessageDao {
   @Query("SELECT * FROM messages WHERE id = :id")
   suspend fun get(id: Long): MessageEntity?
 
+  /** Le domande che «Modifica» ha sostituito con [id]: stesso punto della chat ([parentId]), scritte prima. Mai quelle di un altro ramo. */
+  @Query("SELECT id FROM messages WHERE conversationId = :conversationId AND parentId IS :parentId AND role = 'USER' AND id < :id ORDER BY id")
+  suspend fun replacedQuestions(conversationId: Long, parentId: Long?, id: Long): List<Long>
+
   /**
    * F12.pampai.6a · Quanti messaggi la ricerca (`engine-search`, `PampaiSearchIndex`) deve avere nell'indice: quelli
    * conclusi e non vuoti delle conversazioni che non sono temporanee. La ricerca nel testo non passa piu' di qui (niente

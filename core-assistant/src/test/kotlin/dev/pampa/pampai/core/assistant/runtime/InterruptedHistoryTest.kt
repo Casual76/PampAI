@@ -585,6 +585,74 @@ class InterruptedHistoryTest {
     assertTrue(timer.calls.isEmpty())
   }
 
+  /** Ferma, «Rigenera» finito bene, «Continua»: la versione fermata non e' piu' in vista, ma il suo timer era partito. */
+  @Test fun regenerateThenContinueDoesNotRepeat() = runBlocking {
+    val timer = FakeAction("timer_crea")
+    val h = HistoryHarness(context, database("rigenera-continua.db"), scope, holder = holderOf(timer))
+    val cid = h.newChat()
+    stopped(h, cid, "Metti un timer di 10 minuti e fammi un esempio di esercizio") { req ->
+      if (req.messages.last() is Message.ToolResult) { emit(HistoryHarness.text("Come primo esempio di esercizio puoi provare ...")); true }
+      else { HistoryHarness.toolCall(timer.name, ten.third).forEach { emit(it) }; false }
+    }
+    assertEquals(1, timer.calls.size)
+    val stoppedId = h.conversations.observeMessages(cid).first().last().id
+    h.asksFor(timer, ten.third)
+    assertTrue(h.sheetsWhile(yes = true) { assertNotNull(h.ask(cid, "Metti un timer di 10 minuti e fammi un esempio di esercizio") { it.copy(anchor = Anchor.Regenerate(stoppedId)) }.answer) }.isEmpty())
+    assertTrue(h.told(), h.told().contains("gia' inviata"))
+    repeat(2) {
+      h.asksFor(timer, ten.third)
+      assertTrue(h.sheetsWhile(yes = true) { assertNotNull(h.ask(cid, "Continua").answer) }.isEmpty())
+      assertTrue(h.told(), h.told().contains("gia' inviata"))
+    }
+    assertEquals(1, timer.calls.size)
+    // Lo stesso in «Nuova chat da qui», dove la versione fermata non si copia.
+    val copy = (h.conversations.copyBranch(cid, h.conversations.observeMessages(cid).first()[1].id, 10_000) as CopyResult.Copied).conversationId
+    h.asksFor(timer, ten.third)
+    assertTrue(h.sheetsWhile(yes = true) { assertNotNull(h.ask(copy, "Continua").answer) }.isEmpty())
+    assertEquals(1, timer.calls.size)
+    assertTrue(h.told(), h.told().contains("gia' inviata"))
+  }
+
+  /**
+   * Ferma, «Modifica» finita bene, «Continua». La domanda modificata prende il posto di quella fermata nello stesso punto della
+   * chat: «continua» non e' una richiesta nuova, e senza guardarla il timer ripartirebbe da solo.
+   */
+  @Test fun editThenContinueDoesNotRepeat() = runBlocking {
+    val timer = FakeAction("timer_crea")
+    val (h, cid) = stoppedAfter("modifica-continua.db", timer, ten)
+    val question = h.conversations.observeMessages(cid).first().first().id
+    h.asksFor(timer, ten.third)
+    assertEquals(1, h.sheetsWhile(yes = false) { assertNotNull(h.ask(cid, "Fammi un esempio di esercizio") { it.copy(anchor = Anchor.Edit(question)) }.answer) }.size)
+    val edited = h.conversations.observeMessages(cid).first().last().id
+    val copy = (h.conversations.copyBranch(cid, edited, 10_000) as CopyResult.Copied).conversationId
+    for (chat in listOf(cid, copy)) {
+      h.asksFor(timer, ten.third)
+      assertTrue(h.sheetsWhile(yes = true) { assertNotNull(h.ask(chat, "Continua").answer) }.isEmpty())
+      assertTrue(h.told(), h.told().contains("gia' inviata"))
+    }
+    assertEquals(0, timer.calls.size)
+    // Una richiesta nuova dopo una risposta finita invece parte.
+    h.asksFor(timer, ten.third)
+    assertTrue(h.sheetsWhile(yes = false) { assertNotNull(h.ask(cid, "Adesso metti il timer").answer) }.isEmpty())
+    assertEquals(1, timer.calls.size)
+  }
+
+  /** Lo stop era in un altro ramo: qui non c'entra, neanche con «Continua». */
+  @Test fun aStopInAnotherBranchDoesNotCount() = runBlocking {
+    val timer = FakeAction("timer_crea")
+    val h = HistoryHarness(context, database("altro-ramo.db"), scope, holder = holderOf(timer))
+    val cid = h.newChat()
+    assertNotNull(h.ask(cid, "Che cos'e' il triathlon?").answer)
+    val first = h.conversations.observeMessages(cid).first().first().id
+    val turn = h.conversations.turn(cid, "Metti un timer di 10 minuti e fammi un esempio", 5_000)
+    write(h.db, turn, ten.first, ten.second, ten.third)
+    h.conversations.stop(turn, "Come primo esempio puoi provare")
+    assertNotNull(h.ask(cid, "Che cos'e' il duathlon?") { it.copy(anchor = Anchor.Edit(first)) }.answer)
+    h.asksFor(timer, ten.third)
+    assertTrue(h.sheetsWhile(yes = false) { assertNotNull(h.ask(cid, "Continua").answer) }.isEmpty())
+    assertEquals(1, timer.calls.size)
+  }
+
   /** Due azioni diverse, due si': partono tutte e due. La stessa due volte no. */
   @Test fun twoConfirmedTimersBothStart() = runBlocking {
     val timer = FakeAction("timer_crea")
