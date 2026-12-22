@@ -31,6 +31,10 @@ class PreRouterTest {
 
   @Test
   fun `un'azione con le azioni spente non e' mai decisa da sola`() {
+    // I promemoria di PampAI non dipendono dall'interruttore.
+    val reminder = router.decide("metti un promemoria alle 18", actionsEnabled = false)
+    assertTrue(reminder.confident)
+    assertEquals(setOf(PampaiGroup.PROMEMORIA), reminder.groups)
     val verdict = router.decide("accendi la torcia", actionsEnabled = false)
     assertFalse(verdict.confident)
     assertTrue(PampaiGroup.SISTEMA in verdict.groups)

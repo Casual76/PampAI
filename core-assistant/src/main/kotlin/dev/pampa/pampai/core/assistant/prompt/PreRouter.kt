@@ -38,7 +38,7 @@ class PreRouter(private val extraRules: List<Rule> = emptyList()) {
     // telefono (SISTEMA: «metti la vibrazione»), delle notifiche o del web, ne' «apri le impostazioni del…» (APRI).
     Rule(PampaiGroup.ARIA, "\\b(suggeriment\\w*|vibrazione mentre scriv\\w*|aptica|leggi le risposte|lettura ad alta voce|riserva automatica|solo (?:modelli )?gratuiti|tetto (?:di spesa|giornaliero)|azioni fidate|politica dei dati|ricorda da sol[oa]|comandi rapidi|tema (?:scuro|chiaro|nero|amoled|di sistema|sistema)|chiavi api|usa (?:gemini|groq|openrouter)|cambia (?:servizio|modello|voce|tema)|cosa (?:hai|ho) cambiato|(?:accendi|spegni|riattiva) le azioni|ordine dei servizi|rispondimi (?:piu|in modo|sempre)|dammi del (?:tu|lei))\\b"),
     Rule(PampaiGroup.OROLOGIO, "\\b(svegli[ae]|timer|conto alla rovescia|svegliami|allarm[ei])\\b", action = true),
-    Rule(PampaiGroup.PROMEMORIA, "\\b(ricordami|promemoria|avvisami|ricordati di dirmi)\\b", action = true),
+    Rule(PampaiGroup.PROMEMORIA, "\\b(ricordami|promemoria|avvisami|ricordati di dirmi)\\b"), // non e' un'"azione": i promemoria di PampAI restano permessi anche con le azioni spente
     Rule(PampaiGroup.CALENDARIO, "\\b(calendario|appuntament[oi]|riunion[ei]|event[oi]|impegn[oi] (di|del|per)|che ho (oggi|domani)|sono libero|libera)\\b"),
     Rule(PampaiGroup.CONTATTI, "\\b(chiam\\w*|telefon\\w*|contatt[oi]|numero di|messaggi[oa]?|whatsapp|sms|scrivi a|mail|email|condivid\\w*|manda a)\\b", action = true),
     Rule(PampaiGroup.NOTIFICHE, "\\b(notific\\w*|mi ha scritto|nuovi messaggi|cosa (e'|e|c e|c'e') arrivato)\\b"),
