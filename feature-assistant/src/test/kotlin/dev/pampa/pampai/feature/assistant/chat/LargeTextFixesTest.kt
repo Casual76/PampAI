@@ -123,7 +123,7 @@ class LargeTextFixesTest {
       val layout = layoutOf(label)
       assertEquals("$label su una riga", 1, layout.lineCount)
       assertEquals("$label con tutte le lettere", label.length, layout.getLineEnd(0, visibleEnd = true))
-      // In altezza la pillola cresce con il testo (`TipAction`): quella dell'engine, alta 32 dp fissi, lo tagliava di 1 dp.
+      // In altezza la pillola dell'engine cresce con il testo (R39.2): alta 32 dp fissi, lo tagliava di 1 dp.
       // In larghezza `didOverflowWidth` non dice niente qui: per un `Text` semplice il paragrafo letto dalla semantica e'
       // largo quanto il vincolo, non quanto il testo.
       assertFalse("$label tagliato in altezza: ${layout.size}, testo alto ${layout.multiParagraph.height}", layout.didOverflowHeight)
