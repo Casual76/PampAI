@@ -43,7 +43,7 @@ class AssistTestApp : Application(), AssistHostSource {
 
   /** F12.pampai.4d: la superficie finta del sì (ricorda cosa mostra) e il broker che la finestra e il ricevitore leggono. */
   val confirmPresenter = RecordingConfirmPresenter()
-  @Volatile var confirmations: AssistConfirmationBroker = AssistConfirmationBroker(confirmPresenter, 10_000L, 150L)
+  @Volatile var confirmations: AssistConfirmationBroker = AssistConfirmationBroker(confirmPresenter, CONFERMA_DI_PROVA_MILLIS, 150L)
 
   override fun assistConfirmations(): AssistConfirmationBroker = confirmations
 
@@ -120,3 +120,9 @@ internal object Wire {
   /** La versione del contratto delle domande non fidate (`AiAssistExecutor.untrustedContract`, F8.123b). */
   const val UNTRUSTED_CONTRACT = 1
 }
+
+/**
+ * Quanto dura una conferma nelle prove. È tempo vero: con 10 s, su una macchina carica la richiesta scadeva prima del tocco
+ * (VM, 23/12: una prova da 35 s). Chi prova la scadenza si fa un broker suo, corto.
+ */
+internal const val CONFERMA_DI_PROVA_MILLIS = 120_000L

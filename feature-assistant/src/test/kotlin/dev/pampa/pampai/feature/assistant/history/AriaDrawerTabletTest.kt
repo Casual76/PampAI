@@ -19,8 +19,11 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -331,8 +334,34 @@ class AriaDrawerTabletTest {
     rule.waitForIdle()
     rule.onNodeWithTag(DrawerTags.hit(21)).assertIsDisplayed()
     rule.onNodeWithText("…soffritto, carne e pomodoro…").assertIsDisplayed()
-    // Cercando, le scorciatoie di Aria restano dove sono.
+    // Cercando, le scorciatoie di Aria lasciano il posto: il primo risultato sta subito sotto il campo, sopra la tastiera.
+    rule.onNodeWithText("La personalità di Aria").assertDoesNotExist()
+    val density = rule.activity.resources.displayMetrics.density
+    val field = rule.onNodeWithTag(DrawerTags.Search).fetchSemanticsNode().boundsInRoot
+    val first = rule.onNodeWithTag(DrawerTags.HitsFor).fetchSemanticsNode().boundsInRoot
+    assertTrue("campo $field, risultati $first", (first.top - field.bottom) / density in 0f..32f)
+    // A ricerca vuota tornano.
+    rule.onNode(hasSetTextAction()).performTextClearance()
+    rule.waitForIdle()
     rule.onNodeWithText("La personalità di Aria").assertIsDisplayed()
+  }
+
+  /** Con l'elenco già sceso, la ricerca riparte dalla cima: se no i primi risultati resterebbero nascosti sopra. */
+  @Test
+  fun searchStartsFromTheTopOfTheList() {
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        var query by remember { mutableStateOf("") }
+        DrawerWorkspace(query, { query = it }, {}, {}, {}) {
+          items(70, key = { "riga-$it" }) { androidx.compose.material3.Text(if (query.isEmpty()) "Chat $it" else "Trovata $it") }
+        }
+      }
+    }
+    rule.onNode(hasScrollToIndexAction()).performScrollToIndex(50)
+    rule.waitForIdle()
+    rule.onNode(hasSetTextAction()).performTextInput("so")
+    rule.waitForIdle()
+    rule.onNodeWithText("Trovata 0").assertIsDisplayed()
   }
 
   /** Collaudo Tab S9 (9/12): il titolo della conversazione trovata si tocca e apre la conversazione. */

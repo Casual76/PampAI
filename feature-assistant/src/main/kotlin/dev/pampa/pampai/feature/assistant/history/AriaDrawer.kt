@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.rounded.Add
@@ -31,10 +32,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -371,8 +374,9 @@ private fun Modifier.withoutHeight(): Modifier = layout { measurable, constraint
 internal const val DrawerSearchMinChars = 2
 
 /**
- * Il pannello: [FluidDrawer] con la testa e il piede fermi. Cercando cambia solo la lista: «Nuova chat», il campo, le
- * scorciatoie di Aria (le prime righe della lista) e «Impostazioni» restano dove sono.
+ * Il pannello: [FluidDrawer] con la testa e il piede fermi. Cercando cambia solo la lista: «Nuova chat», il campo e
+ * «Impostazioni» restano dove sono, le scorciatoie di Aria lasciano il posto ai risultati e tornano a ricerca vuota (scelta di
+ * Alessio, 23/12: sul Tab S9 in orizzontale i risultati nascevano sotto la tastiera). La lista riparte dalla cima a ogni parola.
  */
 @Composable
 internal fun DrawerWorkspace(
@@ -390,8 +394,19 @@ internal fun DrawerWorkspace(
   modifier: Modifier = Modifier,
   history: LazyListScope.() -> Unit,
 ) {
+  val asked = query.trim().takeIf { it.length >= DrawerSearchMinChars }
+  val listState = rememberLazyListState()
+  // Anche dopo una rotazione: si torna in cima solo se la parola è cambiata, non a ogni composizione nuova.
+  var shown by rememberSaveable { mutableStateOf(asked) }
+  LaunchedEffect(asked) {
+    if (shown != asked) {
+      shown = asked
+      listState.scrollToItem(0)
+    }
+  }
   FluidDrawer(
     state = state,
+    listState = listState,
     backdrop = backdrop,
     modifier = modifier,
     // PA-11 e docs/aria-adaptive-layout.md: 360 dp al piu', e mai oltre l'85% della finestra (il tetto dell'engine).
@@ -426,12 +441,14 @@ internal fun DrawerWorkspace(
       )
     },
   ) {
-    item(key = "aria-section") { FluidSidebarSection(title = "Aria") }
-    if (onFromApps != null) item(key = "nav-from-apps") { NavRow(Icons.Rounded.Apps, "Dalle app", onFromApps) }
-    item(key = "nav-personality") { NavRow(Icons.Rounded.Face, PERSONALITY_LABEL, onPersonality) }
-    if (onMemoryPage != null) item(key = "nav-memory") { NavRow(Icons.Rounded.Psychology, "Cosa ricordo di te", onMemoryPage) }
-    if (onReminders != null) item(key = "nav-reminders") { NavRow(Icons.Rounded.NotificationsActive, "Promemoria", onReminders) }
-    if (onUsage != null) item(key = "nav-usage") { NavRow(Icons.Rounded.Insights, "Consumi", onUsage) }
+    if (asked == null) {
+      item(key = "aria-section") { FluidSidebarSection(title = "Aria") }
+      if (onFromApps != null) item(key = "nav-from-apps") { NavRow(Icons.Rounded.Apps, "Dalle app", onFromApps) }
+      item(key = "nav-personality") { NavRow(Icons.Rounded.Face, PERSONALITY_LABEL, onPersonality) }
+      if (onMemoryPage != null) item(key = "nav-memory") { NavRow(Icons.Rounded.Psychology, "Cosa ricordo di te", onMemoryPage) }
+      if (onReminders != null) item(key = "nav-reminders") { NavRow(Icons.Rounded.NotificationsActive, "Promemoria", onReminders) }
+      if (onUsage != null) item(key = "nav-usage") { NavRow(Icons.Rounded.Insights, "Consumi", onUsage) }
+    }
     history()
   }
 }

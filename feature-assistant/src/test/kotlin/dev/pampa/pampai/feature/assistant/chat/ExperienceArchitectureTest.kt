@@ -160,13 +160,15 @@ class ExperienceArchitectureTest {
         else item { Text("Nessun risultato") }
       }
     } }
-    val labels = listOf("Nuova chat", "La personalità di Aria", "Impostazioni")
+    val labels = listOf("Nuova chat", "Impostazioni")
     val before = labels.map { rule.onNodeWithText(it).fetchSemanticsNode().boundsInRoot }
     rule.onNode(hasSetTextAction()).performTextInput("ricerca senza risultato")
     rule.onNodeWithText("Nessun risultato").assertIsDisplayed()
     labels.forEachIndexed { index, label ->
       assertEquals(before[index], rule.onNodeWithText(label).fetchSemanticsNode().boundsInRoot)
     }
+    // Le scorciatoie di Aria cedono il posto ai risultati (23/12, Tab S9 in orizzontale).
+    rule.onNodeWithText("La personalità di Aria").assertDoesNotExist()
   }
 
   @Test fun attachmentMenuSeparatesConversationAndHasNoCompetingEffort() {

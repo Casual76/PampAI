@@ -125,7 +125,7 @@ class FinestraConfermaTest {
     aperta.controller.saveInstanceState(stato)
     val intent = aperta.controller.get().intent
     assertNull("l'intent che resta non ha id ne' gettone", intent.extras)
-    app.confirmations = AssistConfirmationBroker(app.confirmPresenter, 10_000L, 150L)
+    app.confirmations = AssistConfirmationBroker(app.confirmPresenter, CONFERMA_DI_PROVA_MILLIS, 150L)
     ShadowDialog.reset()
     val rinata = Robolectric.buildActivity(AssistConfirmActivity::class.java, intent).create(stato).inPrimoPiano().get()
     assertTrue(rinata.isFinishing)
