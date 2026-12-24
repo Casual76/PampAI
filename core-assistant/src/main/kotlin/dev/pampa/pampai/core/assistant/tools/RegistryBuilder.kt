@@ -293,7 +293,7 @@ class RegistryHolder @Inject constructor(
     return listOf(full, short).map { it.trim() }.filter { it.length >= 4 }.distinct()
   }
 
-  private companion object {
+  internal companion object {
     const val TAG = "RegistryHolder"
     const val REACHABLE_LINE_CHARS = 110
 
@@ -314,7 +314,7 @@ class RegistryHolder @Inject constructor(
       "mail" to "mail email posta casella messaggi messaggio inbox scrivi rispondi allegati mittente oggetto",
       "archive" to "archivio file documenti documento cartelle cartella scansioni ricevute fatture",
       "notes" to "note nota appunti appunto quaderno trascrizione",
-      "fy" to "spotify ascoltati ascolti storia playlist artisti brani album",
+      "fluidify" to "spotify ascoltati ascolti storia playlist artisti brani album",
     )
 
     /** La riga del prompt di ogni app collegata: i verbi del mestiere, corti (F12.pampai.2a; serve anche a .18). */
@@ -327,7 +327,7 @@ class RegistryHolder @Inject constructor(
       "mail" to "leggere, cercare e preparare la posta",
       "archive" to "cercare e aprire i file e i documenti dell'archivio",
       "notes" to "leggere e cercare le note",
-      "fy" to "storia degli ascolti, playlist, artisti",
+      "fluidify" to "storia degli ascolti, playlist, artisti",
     )
 
     /** Le parole di un gruppo solo (F9.2b): "che tempo fa sabato" trova le previsioni dei giorni. */
