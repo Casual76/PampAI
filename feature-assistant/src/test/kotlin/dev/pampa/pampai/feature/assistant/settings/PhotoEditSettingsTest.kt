@@ -279,6 +279,26 @@ class PhotoEditSettingsTest {
     compose.waitForIdle()
   }
 
+  /** Uscita 2.0.0 · Senza un'app che modifica le foto la voce non c'è, né in «Modelli» né nella ricerca. */
+  @Test
+  fun senzaAppPerLeFotoLaVoceNonCe() {
+    val packages = appContext.packageManager
+    assertFalse("nessuna app installata", photoEditAppInstalled(packages))
+    val senza = settingsLinks(null, AssistantSettingsUiState(), false, false, true, photoEditAvailable = false)
+    assertFalse("foto" in senza)
+    assertFalse(searchSettings(senza.values, "modifica foto").any { it.section == "foto" })
+    assertTrue("le altre voci restano", "trascrizione" in senza && "chiavi" in senza)
+
+    shadowOf(packages).installPackage(
+      android.content.pm.PackageInfo().apply {
+        packageName = "dev.pampa.keyboard"
+        applicationInfo = android.content.pm.ApplicationInfo().apply { packageName = "dev.pampa.keyboard" }
+      },
+    )
+    assertTrue("con Fluid Keyboard la voce serve", photoEditAppInstalled(packages))
+    assertTrue("foto" in settingsLinks(null, AssistantSettingsUiState(), false, false, true))
+  }
+
   @Test
   fun modelloUnicoSceltoAMano() {
     // 1. Senza chiavi: la riga «Modifica delle foto» è visibile in Modelli → Configurazione e trovata dalla ricerca.

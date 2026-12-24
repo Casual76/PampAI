@@ -85,6 +85,8 @@ internal fun settingsLinks(
   currentBrand: AriaBrand? = null,
   /** F12.pampai.6b3 (§ 3.7) · Le parole dei suggerimenti di seguito, solo quando l'interruttore si vede. */
   followUpsAvailable: Boolean = dev.pampa.pampai.core.assistant.chat.FollowUpPolicy.AVAILABLE,
+  /** «Modifica delle foto» serve solo alle app che la chiedono: senza, la voce non c'è ([photoEditAppInstalled]). */
+  photoEditAvailable: Boolean = true,
 ): Map<String, SettingLink> {
   val keys = state?.verified.orEmpty()
   val services = when {
@@ -117,7 +119,7 @@ internal fun settingsLinks(
       "modello conversazione cambiare chi risponde chat impegno ragionamento immagini supporto preferiti intelligenza artificiale ai uso attuale")
     link("trascrizione", AriaGlyph.Voice, "Servizi, modelli e tempi per parola",
       "dettatura trascrizioni lunghe registrazioni audio notes whisper mistral")
-    link("foto", AriaGlyph.Photos, photoEditDirectorySummary(state),
+    if (photoEditAvailable) link("foto", AriaGlyph.Photos, photoEditDirectorySummary(state),
       "foto immagini modifica galleria tastiera mycloud gallery keyboard ritocco")
     link("chiavi", AriaGlyph.Keys, services, "chiave api token verifica servizi gemini groq openrouter dati privacy fatturazione")
     link("voce", AriaGlyph.Voice, "Dettatura, lettura e vibrazione",

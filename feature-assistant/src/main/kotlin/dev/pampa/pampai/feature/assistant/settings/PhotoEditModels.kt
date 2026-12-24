@@ -1,5 +1,6 @@
 package dev.pampa.pampai.feature.assistant.settings
 
+import android.content.pm.PackageManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.lazy.LazyListScope
@@ -14,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
 import dev.antigravity.fluidengine.ai.keys.AiFreeOnly
 import dev.antigravity.fluidengine.ai.keys.AiKeyBilling
 import dev.antigravity.fluidengine.ai.keys.AiKeyCost
@@ -71,6 +73,12 @@ internal fun photoEditCostLabel(
 }
 
 /** Sintesi mostrata nella riga «Modifica delle foto» dentro Modelli e nella ricerca impostazioni. */
+/** C'è un'app che modifica le foto con Aria? Senza, «Modifica delle foto» non porterebbe a niente. */
+internal fun photoEditAppInstalled(packages: PackageManager, policy: AiAssistPolicy = AiAssistPolicy()): Boolean =
+  policy.apps.keys.filter { policy.allows(it, AiAssistPolicy.ScopeImageEdit) }.any { base ->
+    (listOf("") + AiAssistPolicy.DEV_SUFFIXES).any { suffix -> runCatching { packages.getApplicationInfo(base + suffix, 0) }.isSuccess }
+  }
+
 internal fun photoEditDirectorySummary(state: AssistantSettingsUiState?): String {
   if (state == null) return PHOTO_CHOOSE_MODEL_LABEL
   val choice = state.pampai.photoEdit ?: return PHOTO_CHOOSE_MODEL_LABEL

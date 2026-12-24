@@ -120,6 +120,8 @@ fun SettingsRoute(
   val strings = if (page == SettingsPage.KEYS) ariaKeyStrings() else AriaAiStrings
   val hubChat = if (page.showsCurrentModel) chat.state.collectAsStateWithLifecycle().value else null
   val currentModel = hubChat?.let { modelSummary(state, it) }
+  val packages = LocalContext.current.packageManager
+  val photoAppInstalled = androidx.compose.runtime.remember(packages) { photoEditAppInstalled(packages) }
   val currentBrand = hubChat?.takeIf { state.verified.isNotEmpty() }?.let {
     it.selection.selected(it.conversation?.id)?.identity?.model?.let(::modelBrand)
   }
@@ -127,6 +129,8 @@ fun SettingsRoute(
     onOpenPersonality = onOpenPersonality, onOpenSettingChanges = onOpenSettingChanges, onOpenSources = onOpenSources, onOpenMemoryPage = onOpenMemoryPage,
     onOpenReminders = onOpenReminders, onOpenAssistApps = onOpenAssistApps,
     currentModel = currentModel, currentBrand = currentBrand, state = state,
+    // Un modello già scelto resta sempre raggiungibile, anche se l'app che lo usava non c'è più.
+    photoEditAvailable = photoAppInstalled || state.pampai.photoEdit != null,
     content = {
       if (page == SettingsPage.OVERVIEW) item(key = "models-current") {
         ModelOverview(state, chat, onOpenSection)
@@ -167,6 +171,7 @@ internal fun SettingsPageContent(
   currentModel: String? = null,
   currentBrand: AriaBrand? = null,
   state: AssistantSettingsUiState? = null,
+  photoEditAvailable: Boolean = true,
   content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {},
 ) {
   val focus = LocalFocusManager.current
@@ -192,9 +197,10 @@ internal fun SettingsPageContent(
   val links = androidx.compose.runtime.remember(
     defaultsDetail,
     currentModel, currentBrand, state?.settings, state?.catalogues, state?.verified, state?.pampai?.photoEdit, state?.keys,
-    onOpenMemoryPage != null, onOpenReminders != null, onOpenAssistApps != null,
+    onOpenMemoryPage != null, onOpenReminders != null, onOpenAssistApps != null, photoEditAvailable,
   ) {
-    val directory = settingsLinks(currentModel, state, onOpenMemoryPage != null, onOpenReminders != null, onOpenAssistApps != null, currentBrand)
+    val directory = settingsLinks(currentModel, state, onOpenMemoryPage != null, onOpenReminders != null, onOpenAssistApps != null, currentBrand,
+      photoEditAvailable = photoEditAvailable)
     if (defaultsDetail == null) directory
     else directory + ("predefiniti" to directory.getValue("predefiniti").copy(summary = defaultsDetail))
   }

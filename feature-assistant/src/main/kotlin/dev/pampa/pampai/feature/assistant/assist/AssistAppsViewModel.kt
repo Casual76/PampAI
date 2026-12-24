@@ -152,7 +152,9 @@ class AssistAppsViewModel internal constructor(
     val policy = host.policy
     val historyByApp = counts.associateBy { it.app }
     val packages = linkedSetOf<String>()
-    packages.addAll(policy.apps.keys)
+    // Dall'elenco dell'engine solo le app installate: nomina anche app non ancora uscite. Le altre entrano qui sotto, per una
+    // traccia vera (un consenso, una risposta, un blocco, un tetto): quelle scelte non si nascondono mai.
+    packages.addAll(policy.apps.keys.filter(metaCache::isInstalled))
     if (variant.testBuild) {
       policy.apps.keys.forEach { base ->
         val debugPkg = "$base.debug"

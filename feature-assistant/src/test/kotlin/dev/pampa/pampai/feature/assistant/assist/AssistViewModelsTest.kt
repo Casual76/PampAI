@@ -1,6 +1,8 @@
 package dev.pampa.pampai.feature.assistant.assist
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.pm.ProviderInfo
 import android.database.sqlite.SQLiteException
@@ -58,6 +60,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /**
@@ -78,6 +81,10 @@ class AssistViewModelsTest {
     companion object {
       @Volatile var current: AiAssistHost? = null
     }
+  }
+
+  private companion object {
+    const val WEATHER = "dev.pampa.fluidweather"
   }
 
   private open class InMemoryHistoryDao : AssistHistoryDao {
@@ -297,6 +304,37 @@ class AssistViewModelsTest {
       val out = provider.call("assist_ask", null, Bundle().apply { putString("json", json) })
       val parsed = Json.parseToJsonElement(out.getString("json")!!).jsonObject
       assertEquals(AiAssistError.ConsentRequired, parsed["error"]?.jsonPrimitive?.content)
+    } finally {
+      store.clear()
+    }
+  }
+
+  /** Uscita 2.0.0 · L'elenco dell'engine nomina anche app che non ci sono: compaiono solo le installate e quelle con una scelta. */
+  @Test
+  fun appsNeverInstalledAreNotListed() = runBlocking {
+    val history = AssistHistoryStore(dagger.Lazy { InMemoryHistoryDao() })
+    val host = buildHost(history)
+    val memory = mockk<MemoryRepository>(relaxed = true)
+    val blocked = MutableStateFlow<Set<String>>(emptySet())
+    every { memory.observeBlockedApps() } returns blocked
+    every { memory.observeVaultProblem() } returns MutableStateFlow(null)
+    shadowOf(context.packageManager).installPackage(
+      PackageInfo().apply {
+        packageName = WEATHER
+        applicationInfo = ApplicationInfo().apply { packageName = WEATHER }
+      },
+    )
+    val store = ViewModelStore()
+    try {
+      val vm = AssistAppsViewModel(context, { host }, history, memory, buildRevocations(host, history, memory), variant)
+      store.put("apps-uscita", vm)
+      val listed = withTimeout(3_000L) { vm.apps.first { it.isNotEmpty() } }
+      assertEquals(listOf(WEATHER to true), listed.map { it.packageName to it.installed })
+
+      // Una scelta gia' fatta non si nasconde, anche se l'app non c'e' (piu').
+      blocked.value = setOf(AiAssistPolicy.MailPackage)
+      val withChoice = withTimeout(3_000L) { vm.apps.first { it.size == 2 } }
+      assertFalse(withChoice.first { it.packageName == AiAssistPolicy.MailPackage }.installed)
     } finally {
       store.clear()
     }
