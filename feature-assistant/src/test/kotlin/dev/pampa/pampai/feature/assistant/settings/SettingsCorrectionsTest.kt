@@ -117,6 +117,20 @@ class SettingsCorrectionsTest {
     assertTrue(File("src/main/assets/licenses/lobe-icons.txt").readText().startsWith("MIT License"))
   }
 
+  /** Uscita 2.0.0 · La licenza BSD di Protocol Buffers (arriva con DataStore) chiede copyright e testo insieme all'app. */
+  @Test fun protobufLicenceIsShown() {
+    assertEquals("BSD-3-Clause", PampaiLicenses.single { it.name == "Protocol Buffers" }.licence)
+    rule.setContent {
+      PampaiTheme(EngineSettings(dynamicColorEnabled = false)) {
+        LazyColumn(androidx.compose.ui.Modifier.testTag("licenze")) { fluidLicensesSection(licences = PampaiLicenses) }
+      }
+    }
+    rule.onNodeWithTag("licenze").performScrollToNode(hasText("Protocol Buffers"))
+    rule.onNodeWithText("Protocol Buffers").assertIsDisplayed()
+    val text = File("src/main/assets/licenses/protobuf.txt").readText()
+    assertTrue(text.startsWith("Copyright 2008 Google Inc.") && "Redistributions in binary form" in text && "AS IS" in text)
+  }
+
   /** Rilievo 9 · Rifiutato il microfono, la riga passa a «Gestisci» e lo resta anche dopo una rotazione. */
   @Test fun askedPermissionSurvivesRotation() {
     val registry = object : ActivityResultRegistry() {
