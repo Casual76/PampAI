@@ -1,6 +1,8 @@
 package dev.pampa.pampai.feature.assistant.assist
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
@@ -101,6 +103,11 @@ class AppPermissionsTest {
 
   private fun open(vararg stored: Pair<String, String?>, pkg: String = PKG, held: Boolean = false, running: String? = null) {
     prefs.edit().clear().apply { stored.forEach { (key, value) -> if (value != null) putString(key, value) } }.commit()
+    // Senza una scelta salvata la pagina mostra solo le app installate.
+    shadowOf(context.packageManager).installPackage(PackageInfo().apply {
+      packageName = pkg
+      applicationInfo = ApplicationInfo().apply { packageName = pkg }
+    })
     val dao = mockk<AssistHistoryDao>(relaxed = true)
     every { dao.observeAppCounts() } returns flowOf(emptyList())
     val history = AssistHistoryStore(dagger.Lazy { dao })

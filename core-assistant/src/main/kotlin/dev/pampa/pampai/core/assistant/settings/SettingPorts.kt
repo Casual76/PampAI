@@ -19,6 +19,7 @@ import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.pampa.pampai.core.assistant.assist.AssistHistoryStore
 import dev.pampa.pampai.core.assistant.assist.AssistRevocationCoordinator
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
+import dev.pampa.pampai.core.assistant.assist.presentApps
 import dev.pampa.pampai.core.assistant.db.MemoryRepository
 import dev.pampa.pampai.core.assistant.memory.ProfileFieldLabels
 import dev.pampa.pampai.core.assistant.permissions.SpecialAccess
@@ -187,8 +188,7 @@ class AppSettingPorts @Inject constructor(
   override suspend fun forgetAllMemories(): Boolean = runCatching { memory.get().forgetAll() >= 0 }.getOrDefault(false)
 
   override fun knownApps(): Map<String, String> = runCatching {
-    val host = hosting.get().host
-    (host.policy.apps.keys + host.consents.known()).associateWith { pkg -> ProfileFieldLabels.appLabel(context, pkg) ?: pkg }
+    hosting.get().host.presentApps(context).associateWith { pkg -> ProfileFieldLabels.appLabel(context, pkg) ?: pkg }
   }.getOrDefault(emptyMap())
 
   override fun appConsent(packageName: String): AiAssistConsentState? =

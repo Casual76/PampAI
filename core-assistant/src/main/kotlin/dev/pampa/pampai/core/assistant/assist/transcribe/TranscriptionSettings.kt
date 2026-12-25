@@ -5,6 +5,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
 import dev.pampa.pampai.core.assistant.assist.foto.RicevuteFoto
+import dev.pampa.pampai.core.assistant.assist.presentApps
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.db.TranscribeCapEntity
 import dev.pampa.pampai.core.assistant.db.TranscribeSpendEntity
@@ -70,7 +71,7 @@ class TranscriptionSettings internal constructor(
     db::get, { hosting.transcriptionParts }, hosting::appLabel,
     clients = {
       val host = hosting.host
-      (host.policy.apps.keys + host.consents.known()).filterTo(mutableSetOf()) {
+      host.presentApps(context).filterTo(mutableSetOf()) {
         host.policy.allows(it, AiAssistPolicy.ScopeTranscribe)
       }
     },
