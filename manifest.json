@@ -14,22 +14,32 @@
       "ref": "main"
     },
     "stable": {
-      "version": "1.4.0",
-      "releaseDate": "2026-11-08",
-      "changelog": "Aria introduce il profilo personale, fonti collegate e impostazioni organizzate per categoria.\n\n- Le app installate vengono mostrate anche quando richiedono un aggiornamento per il collegamento alla memoria. Firma, account e autorizzazione esplicita restano necessari.\n- Corretto il back predittivo nelle categorie delle impostazioni e nella configurazione degli aggiornamenti del profilo.\n- I controlli della pagina corrente rispondono anche durante le transizioni; quelli della pagina uscente non eseguono azioni.\n- Scelta esatta di servizio, modello e impegno per richiesta, con coda e supporto immagini esplicito.\n- Profilo consultabile e correggibile, esclusioni, ricevute e gestione più affidabile di Stop e operazioni dall’esito incerto.\n\nIl collegamento privato richiede versioni compatibili di Fluidify e ClasseViva. Gli aggiornamenti silenziosi del profilo restano spenti finché non vengono configurati esplicitamente. Le verifiche complete su servizi reali, overlay di sistema, accessibilità e scheduling Android restano aperte.",
-      "releaseTag": "stable-pampai-v1.4.0",
-      "apkAsset": "pampai-1.4.0.apk",
-      "sizeBytes": 15021560
+      "version": "2.0.0",
+      "releaseDate": "2026-12-25",
+      "changelog": "PampAI 2.0.0: Aria tutta nuova, sul nuovo Fluid Engine 4.\n\n- **Chat rifatta.** Fino a tre chat insieme, ricerca che apre il messaggio trovato, fonti da toccare e schede al posto dei lunghi elenchi.\n- **«Oggi».** Una striscia nella pagina iniziale con le cose della giornata. Si spegne dalle impostazioni.\n- **Aria da ogni app.** Tieni premuto il tasto di accensione per il pop-up, oppure seleziona un testo e scegli «Chiedi ad Aria», Riassumi, Traduci o Spiega.\n- **La sua personalità e i tuoi ricordi.** Leggi e correggi come parla e che cosa ricorda di te. Puoi chiederle in chat di cambiare un'impostazione, e annullare.\n- **Campo nuovo.** Foto, documenti e file dal «+», dettatura col testo che compare mentre parli, risposte lette ad alta voce. Invio va a capo, si manda con la freccia.\n- **Consumi chiari.** Richieste e costi per servizio, limiti di spesa e l'opzione «Solo modelli gratuiti».\n\nDa sapere:\n- Serve una tua chiave di Groq, Gemini o OpenRouter. Le domande vanno al servizio che scegli.\n- Al primo avvio PampAI mette al sicuro una copia dell'archivio e lo aggiorna: chat e ricordi restano. Dopo non si può più tornare alla 1.4.0.\n- Il permesso nuovo è la fotocamera, per le foto dal «+». Android lo chiede solo quando la usi.",
+      "releaseTag": "stable-pampai-v2.0.0",
+      "apkAsset": "pampai-2.0.0.apk",
+      "sizeBytes": 43598517,
+      "sha256": "b9b2aca51cd88606f8126383c640dc41d9894a3cdf9a621769e99672848fdb90"
     },
     "beta": {
-      "version": "1.4.0",
-      "releaseDate": "2026-11-08",
-      "changelog": "Aria introduce il profilo personale, fonti collegate e impostazioni organizzate per categoria.\n\n- Le app installate vengono mostrate anche quando richiedono un aggiornamento per il collegamento alla memoria. Firma, account e autorizzazione esplicita restano necessari.\n- Corretto il back predittivo nelle categorie delle impostazioni e nella configurazione degli aggiornamenti del profilo.\n- I controlli della pagina corrente rispondono anche durante le transizioni; quelli della pagina uscente non eseguono azioni.\n- Scelta esatta di servizio, modello e impegno per richiesta, con coda e supporto immagini esplicito.\n- Profilo consultabile e correggibile, esclusioni, ricevute e gestione più affidabile di Stop e operazioni dall’esito incerto.\n\nIl collegamento privato richiede versioni compatibili di Fluidify e ClasseViva. Gli aggiornamenti silenziosi del profilo restano spenti finché non vengono configurati esplicitamente. Le verifiche complete su servizi reali, overlay di sistema, accessibilità e scheduling Android restano aperte.",
-      "releaseTag": "stable-pampai-v1.4.0",
-      "apkAsset": "pampai-1.4.0.apk",
-      "sizeBytes": 15021560
+      "version": "2.0.0",
+      "releaseDate": "2026-12-25",
+      "changelog": "PampAI 2.0.0: Aria tutta nuova, sul nuovo Fluid Engine 4.\n\n- **Chat rifatta.** Fino a tre chat insieme, ricerca che apre il messaggio trovato, fonti da toccare e schede al posto dei lunghi elenchi.\n- **«Oggi».** Una striscia nella pagina iniziale con le cose della giornata. Si spegne dalle impostazioni.\n- **Aria da ogni app.** Tieni premuto il tasto di accensione per il pop-up, oppure seleziona un testo e scegli «Chiedi ad Aria», Riassumi, Traduci o Spiega.\n- **La sua personalità e i tuoi ricordi.** Leggi e correggi come parla e che cosa ricorda di te. Puoi chiederle in chat di cambiare un'impostazione, e annullare.\n- **Campo nuovo.** Foto, documenti e file dal «+», dettatura col testo che compare mentre parli, risposte lette ad alta voce. Invio va a capo, si manda con la freccia.\n- **Consumi chiari.** Richieste e costi per servizio, limiti di spesa e l'opzione «Solo modelli gratuiti».\n\nDa sapere:\n- Serve una tua chiave di Groq, Gemini o OpenRouter. Le domande vanno al servizio che scegli.\n- Al primo avvio PampAI mette al sicuro una copia dell'archivio e lo aggiorna: chat e ricordi restano. Dopo non si può più tornare alla 1.4.0.\n- Il permesso nuovo è la fotocamera, per le foto dal «+». Android lo chiede solo quando la usi.",
+      "releaseTag": "stable-pampai-v2.0.0",
+      "apkAsset": "pampai-2.0.0.apk",
+      "sizeBytes": 43598517,
+      "sha256": "b9b2aca51cd88606f8126383c640dc41d9894a3cdf9a621769e99672848fdb90"
     },
     "history": [
+      {
+        "version": "1.4.0",
+        "releaseDate": "2026-11-08",
+        "changelog": "Aria introduce il profilo personale, fonti collegate e impostazioni organizzate per categoria.\n\n- Le app installate vengono mostrate anche quando richiedono un aggiornamento per il collegamento alla memoria. Firma, account e autorizzazione esplicita restano necessari.\n- Corretto il back predittivo nelle categorie delle impostazioni e nella configurazione degli aggiornamenti del profilo.\n- I controlli della pagina corrente rispondono anche durante le transizioni; quelli della pagina uscente non eseguono azioni.\n- Scelta esatta di servizio, modello e impegno per richiesta, con coda e supporto immagini esplicito.\n- Profilo consultabile e correggibile, esclusioni, ricevute e gestione più affidabile di Stop e operazioni dall’esito incerto.\n\nIl collegamento privato richiede versioni compatibili di Fluidify e ClasseViva. Gli aggiornamenti silenziosi del profilo restano spenti finché non vengono configurati esplicitamente. Le verifiche complete su servizi reali, overlay di sistema, accessibilità e scheduling Android restano aperte.",
+        "releaseTag": "stable-pampai-v1.4.0",
+        "apkAsset": "pampai-1.4.0.apk",
+        "sizeBytes": 15021560
+      },
       {
         "version": "1.3.1",
         "releaseDate": "2026-11-03",
