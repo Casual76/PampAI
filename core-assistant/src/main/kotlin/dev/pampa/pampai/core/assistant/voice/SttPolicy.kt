@@ -38,17 +38,20 @@ object YesNo {
 
   /** Le parole che accompagnano un si' senza cambiarlo: la cortesia, il nome di Aria, il verbo dell'azione ripetuto. */
   private val around = setOf(
-    "grazie", "mille", "aria", "pure", "dai", "bene", "prego", "perfavore", "perpiacere", "subito", "adesso", "ora", "cosi", "e", "tranquilla",
-    "cancella", "cancellalo", "cancellala", "cancellali", "cancellale", "elimina", "eliminalo", "eliminala", "eliminali", "eliminale",
-    "chiama", "chiamalo", "chiamala", "chiamali", "chiamale", "manda", "mandalo", "mandala", "invia", "invialo", "inviala", "crea", "crealo", "creala",
-    "aggiungi", "aggiungilo", "aggiungila", "metti", "mettilo", "mettila", "dimentica", "dimenticalo", "dimenticala", "dimenticali", "dimenticale",
+    "grazie", "mille", "aria", "pure", "dai", "bene", "prego", "perfavore", "perpiacere", "subito", "adesso", "ora", "e", "tranquilla",
+    "cancellalo", "cancellala", "cancellali", "cancellale", "eliminalo", "eliminala", "eliminali", "eliminale",
+    "chiamalo", "chiamala", "chiamali", "chiamale", "mandalo", "mandala", "invialo", "inviala", "crealo", "creala",
+    "aggiungi", "aggiungilo", "aggiungila", "metti", "mettilo", "mettila", "dimenticalo", "dimenticala", "dimenticali", "dimenticale",
     "spegni", "spegnila", "spegnilo", "accendi", "accendilo", "accendila",
-    "please", "thanks", "thank", "you",
+    "please", "thanks", "thankyou",
   )
-  private val no = setOf("no", "annulla", "ferma", "fermati", "lascia", "niente", "non", "nope", "negativo", "aspetta", "stop", "mai", "dont", "cancel", "wait", "never")
+
+  /** Verbi che sono un ordine («sì, chiama») ma anche una cosa detta di qualcuno («si chiama»): valgono solo dopo un si' certo. */
+  private val doubleSense = setOf("chiama", "cancella", "elimina", "manda", "invia", "crea", "dimentica", "conferma")
+  private val no = setOf("no", "annulla", "ferma", "fermati", "lascia", "niente", "non", "nope", "negativo", "aspetta", "stop", "mai", "dont", "not", "cancel", "wait", "never")
 
   /** Quante frasi dicono qualcosa, oltre alla cortesia. */
-  private fun sentences(text: String): Int = text.split(Regex("[.!?;…]+")).count { s -> words(s).any { it !in around } }
+  private fun sentences(text: String): Int = text.split(Regex("[.!;…]+")).count { s -> words(s).any { it !in around } }
 
   /** Vero per si', falso per no, null se non si capisce. */
   fun parse(text: String): Boolean? {
@@ -57,14 +60,20 @@ object YesNo {
     if (said.any { it in no }) return false
     // «Sicuro?», «sure?»: chi chiede non ha ancora detto si'. E con due frasi non si sa a chi parlava (il passeggero, la
     // radio): si richiede. La cortesia dopo il punto («Sì. Grazie.») non conta come un'altra frase.
-    if (text.trimEnd().endsWith('?') || sentences(text) > 1) return null
-    return if (said.any { it in yes } && said.all { it in yes || it in around }) true else null
+    if ('?' in text || sentences(text) > 1) return null
+    if (said.none { it in yes } || said.any { it !in yes && it !in around && it !in doubleSense }) return null
+    if (said.any { it in doubleSense }) {
+      // Chi trascrive scrive «sì» quando e' un assenso e «si» quando e' «si chiama»: senza accento non si indovina.
+      val bareSi = text.lowercase().split(Regex("[^\\p{L}\\p{M}]+")).any { it == "si" }
+      if (bareSi || said.first() !in yes || "aria" in said) return null
+    }
+    return true
   }
 
   private fun words(text: String): List<String> = java.text.Normalizer.normalize(text.lowercase(), java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
     .replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
-    .replace(Regex("\\bva bene\\b"), "vabene").replace(Regex("\\bd accordo\\b"), "daccordo").replace(Regex("\\bcerto che si\\b"), "certo")
+    .replace(Regex("\\bva bene\\b"), "vabene").replace(Regex("\\bd accordo\\b"), "daccordo").replace(Regex("\\bcerto che si$"), "certo")
     .replace(Regex("\\bper (favore|piacere)\\b"), "per$1").replace(Regex("\\bgo ahead\\b"), "goahead").replace(Regex("\\bdo it\\b"), "doit")
-    .replace(Regex("\\bof course\\b"), "ofcourse").replace(Regex("\\ball right\\b"), "alright").replace(Regex("\\bdon t\\b"), "dont")
+    .replace(Regex("\\bof course\\b"), "ofcourse").replace(Regex("\\ball right\\b"), "alright").replace(Regex("\\bdon t\\b"), "dont").replace(Regex("\\bthank you\\b"), "thankyou")
     .split(" ").filter { it.isNotEmpty() }
 }

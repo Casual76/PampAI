@@ -382,6 +382,9 @@ interface AttachmentDao {
   @Query("SELECT a.* FROM attachments a INNER JOIN messages m ON m.id = a.messageId WHERE m.conversationId = :conversationId")
   suspend fun listByConversation(conversationId: Long): List<AttachmentEntity>
 
+  @Query("SELECT path FROM attachments")
+  suspend fun allPaths(): List<String>
+
   @Insert
   suspend fun insert(entity: AttachmentEntity): Long
 

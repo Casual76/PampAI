@@ -157,23 +157,23 @@ class DimenticaTool : AiTool<PampaiToolContext> {
 
   override suspend fun describe(args: JsonObject, ctx: PampaiToolContext): ConfirmationText? {
     if (forgetsAll(args)) return ConfirmationText(ALL_TITLE, null)
-    return args.str("testo")?.let { confirmationFor(ctx.memory.matching(it)) }
+    return args.str("testo")?.let { confirmationFor(found(it, ctx)) }
   }
 
   private fun forgetsAll(args: JsonObject) = (args["tutto"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
 
+  /**
+   * I ricordi con queste parole, senza quelli che sembrano riservati: il loro testo non si puo' mostrare qui, e quello che non
+   * si mostra non si cancella. Si tolgono dalla pagina Memoria.
+   */
+  private suspend fun found(text: String, ctx: PampaiToolContext) = ctx.memory.matching(text).filterNot { AiMemoryPolicy.looksSecret(it.text) }
+
   /** 2.0.1 · U3: la domanda mostra i ricordi che si perdono, non la parola cercata; null se non ce n'e' nessuno. */
   private fun confirmationFor(found: List<MemoryRepository.Match>): ConfirmationText? {
     if (found.isEmpty()) return null
-    val shown = found.map {
-      "• " + if (AiMemoryPolicy.looksSecret(it.text)) "un ricordo che sembra riservato (lo vedi in Memoria)" else Text.oneLine(it.text, 90)
-    }
     // Uno solo sta nel titolo, che e' quello che Aria legge a voce.
-    if (found.size == 1 && !AiMemoryPolicy.looksSecret(found[0].text)) return ConfirmationText("Dimenticare «${Text.oneLine(found[0].text)}»?", null)
-    return ConfirmationText(
-      if (found.size == 1) "Dimenticare questo ricordo?" else "Dimenticare questi ${found.size} ricordi?",
-      shown.joinToString("\n"),
-    )
+    if (found.size == 1) return ConfirmationText("Dimenticare «${Text.oneLine(found[0].text)}»?", null)
+    return ConfirmationText("Dimenticare questi ${found.size} ricordi?", found.joinToString("\n") { "• " + Text.oneLine(it.text, 90) })
   }
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
@@ -183,23 +183,25 @@ class DimenticaTool : AiTool<PampaiToolContext> {
     val all = forgetsAll(args)
     val text = args.str("testo")
     if (!all && text == null) return ToolOutput.error("di' cosa dimenticare, o tutto=true")
-    if (ctx.memory.currentVaultProblem() != null) {
-      return ToolText.output { line("rifiutato", "la cassaforte della memoria è in sola lettura: non posso modificare i ricordi adesso.") }
-    }
+    if (ctx.memory.currentVaultProblem() != null) return readOnly()
     ctx.requireActions()?.let { return it }
     // Si cancella proprio quello che la domanda ha mostrato: lo stesso elenco, preso una volta sola.
-    val found = if (all) emptyList() else ctx.memory.matching(text!!)
+    val found = if (all) emptyList() else found(text!!, ctx)
+    // La ricerca puo' essere stata la prima ad aprire la cassaforte.
+    if (!all && found.isEmpty() && ctx.memory.currentVaultProblem() != null) return readOnly()
     // Quello che non si riesce a mostrare non si cancella.
     if (found.size > MAX_SHOWN) {
       return ToolOutput.error("${found.size} ricordi contengono queste parole: troppi per mostrarli in una domanda. Chiedi all'utente parole piu' precise, o digli di toglierli dalla pagina Memoria")
     }
     val confirmation = if (all) ConfirmationText(ALL_TITLE, null) else confirmationFor(found)
-      ?: return ToolText.output { line("fatto", "nessun ricordo contiene tutte queste parole: guarda memoria_elenco e riprova con quelle esatte") }
+      ?: return ToolText.output { line("fatto", "nessun ricordo contiene tutte queste parole: guarda memoria_elenco e riprova con quelle esatte. Quelli che sembrano riservati si tolgono dalla pagina Memoria") }
     // Un ricordo dimenticato non torna: il si' vale solo col tocco, coi ricordi davanti agli occhi (G1).
     ctx.confirmTouch(name, confirmation.title, confirmation.detail)?.let { return it }
     val removed = if (all) ctx.memory.forgetAll() else ctx.memory.forgetShown(found)
     return ToolText.output { line("fatto", if (removed == 0) "nessun fatto corrispondeva" else "dimenticati $removed fatti") }
   }
+
+  private fun readOnly() = ToolText.output { line("rifiutato", "la cassaforte della memoria è in sola lettura: non posso modificare i ricordi adesso.") }
 
   private companion object {
     const val ALL_TITLE = "Dimenticare tutta la memoria?"

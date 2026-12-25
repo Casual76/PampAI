@@ -48,7 +48,7 @@ class SttPolicyTest {
     val yes = listOf(
       "sì", "si", "Sì.", "Sì, grazie", "si grazie", "sì sì", "ok", "Ok Aria", "va bene", "va bene, grazie", "d'accordo", "D’accordo Aria!", "certo",
       "certo che sì", "certo, procedi pure", "sì cancella pure", "sì, chiamala", "vai pure", "ok procedi", "confermo", "sì, per favore", "fallo",
-      "sì chiamalo", "ok vai", "sì chiama", "vai vai", "Sì. Grazie.", "Va bene, chiamala pure.",
+      "sì chiamalo", "ok vai", "sì chiama", "ok chiama", "Sì, chiama pure.", "vai vai", "si chiamalo", "ora sì", "Sì. Grazie.", "Va bene, chiamala pure.",
       "yes", "Yes, please", "yeah", "sure", "go ahead", "do it", "of course", "okay, thank you", "confirm",
     )
     val unclear = listOf(
@@ -56,6 +56,8 @@ class SttPolicyTest {
       "vai a casa", "ok ma solo quella di ieri", "sì ma domani", "quanti sono?", "si vede?", "esatto quale?", "certo, dopo", "sì, chiama Luca invece",
       "ok aspettiamo", "sicuro?", "sì?", "così così", "silenzio", "grazie Aria", "sì, anzi alle sette", "certo, però cambia il titolo", "sì forse domani",
       "cosa si cancella esattamente?", "si sente bene?", "se si può fare domani", "ok solo quello di oggi", "", "che ore sono", "forse",
+      "si chiama", "Si chiama Aria", "si chiama così", "ora si chiama", "certo che si chiama", "si cancella", "ora si cancella", "si cancella subito",
+      "si elimina", "si conferma", "ok si chiama", "va bene così", "ok così", "you sure", "Sì? Grazie.", "Sure? Thanks.", "sì chiama Aria",
       "chiama casa", "sì chiama casa", "ok gira qui", "vai dritto", "gira a destra", "metti più alta la radio", "Sì. Chiama anche Luca.", "Ok. Vai.",
       "sì sono in macchina", "aspettavo te, sì",
       "yes but tomorrow", "okay at six", "sure, which one?", "sure?", "what's his name?", "maybe", "yes, call Luke instead",
@@ -63,6 +65,7 @@ class SttPolicyTest {
     val no = listOf(
       "no", "no grazie", "non farlo", "annulla", "aspetta", "ok no", "sì anzi no", "sì però non farlo", "lascia perdere", "ferma", "mai", "si può annullare? no",
       "no aspetta", "no non lui", "Sì. No, aspetta.", "ferma, ho sbagliato",
+      "do not", "of course not",
       "no thanks", "don't do it", "Don’t", "cancel", "wait", "never mind", "stop", "yes, no, wait",
     )
     assertTrue("la tavola chiesta: almeno 40 frasi", (yes + unclear + no).toSet().size >= 40)

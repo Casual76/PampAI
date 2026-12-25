@@ -56,7 +56,9 @@ sealed interface SettingOp {
   data class ClearAssist(val packageName: String?) : SettingOp {
     override val forever get() = true
   }
-  data class ForgetApp(val packageName: String) : SettingOp
+  data class ForgetApp(val packageName: String) : SettingOp {
+    override val forever get() = true
+  }
 }
 
 /**

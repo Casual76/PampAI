@@ -3,11 +3,17 @@ package dev.pampa.pampai.core.assistant.startup
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import dev.antigravity.fluidengine.ai.orchestrator.AskMode
 import dev.pampa.pampai.core.assistant.assist.files.AssistChatStore
 import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileStorage
+import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
+import dev.pampa.pampai.core.assistant.db.Anchor
+import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.core.assistant.db.ConversationsRepository
 import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_NAME
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
+import dev.pampa.pampai.core.assistant.db.archiveStateFile
+import dev.pampa.pampai.core.assistant.db.lastSetAsideMillis
 import dev.pampa.pampai.core.assistant.db.startFreshArchive
 import java.io.File
 import kotlinx.coroutines.runBlocking
@@ -75,12 +81,32 @@ class ArchivioMessoDaParteTest {
     val adesso = System.currentTimeMillis()
     val allegati = File(context.filesDir, "attachments")
     val diPrima = file(allegati, "di-prima.jpg", adesso - 5 * ora)
-    val nuovo = file(allegati, "nuovo.jpg", adesso - ora)
     ricominciato(adesso - 3 * ora)
-    val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(), json, db).deleteAll()
+    val nuovo = chatConFoto()
+    conversazioni().deleteAll()
     assertTrue("era dell'archivio di prima", diPrima.exists())
     assertFalse(nuovo.exists())
+  }
+
+  @Test
+  fun `u7 - se lo stato dell'archivio non si legge si tolgono solo i file di queste chat`() = runBlocking {
+    val diPrima = file(File(context.filesDir, "attachments"), "di-prima.jpg", System.currentTimeMillis() - 5 * ora)
+    val nuovo = chatConFoto()
+    archiveStateFile(context.getDatabasePath(PAMPAI_DB_NAME).parentFile!!.apply { mkdirs() }).writeText("questo non e' uno stato")
+    assertTrue("la prova mette davvero in scena l'errore", runCatching { lastSetAsideMillis(context) }.isFailure)
+    conversazioni().deleteAll()
+    assertTrue("nel dubbio resta", diPrima.exists())
+    assertFalse(nuovo.exists())
+  }
+
+  private fun conversazioni() =
+    ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(), Json { ignoreUnknownKeys = true; encodeDefaults = true }, db)
+
+  /** Una chat dell'archivio in uso con una foto: il file che il repository ha scritto. */
+  private suspend fun chatConFoto(): File {
+    val chat = conversazioni().createConversation("Nuova inventata", 1L)
+    conversazioni().startTurn(chat, Anchor.Continue, "Guarda", AskMode.TEXT, listOf(PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", "nuovo.jpg", byteArrayOf(1, 2, 3))), 2L)
+    return File(db.attachments().allPaths().single()).also { assertTrue(it.exists()) }
   }
 
   @Test

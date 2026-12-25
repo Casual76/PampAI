@@ -19,12 +19,15 @@ import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.testing.WorkManagerTestInitHelper
 import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_NAME
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
+import dev.pampa.pampai.core.assistant.db.ReminderDao
 import dev.pampa.pampai.core.assistant.startup.DataStartup
 import dev.pampa.pampai.core.assistant.startup.DataStartupMarks
 import dev.pampa.pampai.core.assistant.startup.DataStartupState
 import dev.pampa.pampai.core.assistant.startup.DataStartupStep
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -195,6 +198,7 @@ class ReminderDoorsTest {
   /** 2.0.1 · G4: Android ha tolto le sveglie (arresto forzato): riaprendo l'app tornano, e quella scaduta suona. */
   @Test
   fun `all'avvio dell'app le sveglie tolte da Android tornano`() = runBlocking {
+    notificationsOn(true)
     val now = System.currentTimeMillis()
     val future = repository.add("Dentista inventato", now + 3 * 3_600_000L, ReminderRepeat.NONE)
     val missed = repository.add("Bolletta inventata", now + 60_000L, ReminderRepeat.NONE)
@@ -238,6 +242,52 @@ class ReminderDoorsTest {
       assertTrue("$repeat: niente seconda notifica", notifications().isEmpty())
       assertEquals("$repeat: niente salto", after.atMillis, repository.get(entity.id)!!.atMillis)
     }
+  }
+
+  /**
+   * Avvio a freddo acceso dalla sveglia, nell'ordine peggiore: chi rimette le sveglie ha gia' letto l'elenco, e mentre e' fermo
+   * il ricevitore suona. Senza la fila la sveglia appena suonata torna in coda.
+   */
+  @Test
+  fun `la rimessa delle sveglie non riporta quella che sta suonando`() = runBlocking {
+    notificationsOn(true)
+    val now = System.currentTimeMillis()
+    val once = repository.add("Una volta inventata", now - 500L, ReminderRepeat.NONE)
+    val daily = repository.add("Ogni giorno inventata", now - 500L, ReminderRepeat.DAILY)
+    PendingReminders(context).put(daily.id, ReminderReceiver.ACTION_SNOOZED_FIRE, now - 500L)
+    val read = CompletableDeferred<Unit>()
+    val go = CompletableDeferred<Unit>()
+    val real = database.reminders()
+    val slow = ReminderRepository(context, object : ReminderDao by real {
+      override suspend fun listEnabled() = real.listEnabled().also { read.complete(Unit); go.await() }
+    })
+    val starting = launch(Dispatchers.IO) { slow.rescheduleOnAppStart() }
+    read.await()
+    val ringing = launch(Dispatchers.IO) {
+      ReminderDoors.onAlarm(context, ReminderReceiver.ACTION_FIRE, once.id, ready, { repository })
+      ReminderDoors.onAlarm(context, ReminderReceiver.ACTION_FIRE, daily.id, ready, { repository })
+      ReminderDoors.onAlarm(context, ReminderReceiver.ACTION_SNOOZED_FIRE, daily.id, ready, { repository })
+    }
+    kotlinx.coroutines.withTimeoutOrNull(500) { ringing.join() }
+    go.complete(Unit)
+    starting.join()
+    ringing.join()
+    assertEquals("resta solo la volta dopo", listOf(repository.get(daily.id)!!.atMillis), alarms())
+  }
+
+  /** In Doze una sveglia doppia puo' arrivare molto dopo: non risuona e non fa saltare il giorno dopo. */
+  @Test
+  fun `una sveglia doppia che arriva tardi non risuona`() = runBlocking {
+    notificationsOn(true)
+    val now = System.currentTimeMillis()
+    val daily = repository.add("Tardi inventata", now + 86_400_000L, ReminderRepeat.DAILY)
+    database.reminders().update(daily.copy(lastFiredAtMillis = now - 15 * 60_000L))
+    val once = repository.add("Spenta inventata", now, ReminderRepeat.NONE)
+    database.reminders().update(once.copy(enabled = false, lastFiredAtMillis = now - 15 * 60_000L))
+    ReminderDoors.onAlarm(context, ReminderReceiver.ACTION_FIRE, daily.id, ready, { repository })
+    ReminderDoors.onAlarm(context, ReminderReceiver.ACTION_FIRE, once.id, ready, { repository })
+    assertTrue(notifications().isEmpty())
+    assertEquals(daily.atMillis, repository.get(daily.id)!!.atMillis)
   }
 
   @Test

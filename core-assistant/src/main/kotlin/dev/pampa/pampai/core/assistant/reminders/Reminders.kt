@@ -43,6 +43,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Come si ripete un promemoria. */
@@ -105,18 +107,18 @@ class ReminderRepository @Inject constructor(
     return entity
   }
 
-  suspend fun remove(id: Long): Boolean {
-    val entity = dao.get(id) ?: return false
+  suspend fun remove(id: Long): Boolean = reminderLock.withLock {
+    val entity = dao.get(id) ?: return@withLock false
     scheduler.cancel(entity.id)
     scheduler.cancelSnooze(entity.id)
     pending.remove(entity.id)
     dao.delete(id)
-    return true
+    true
   }
 
   /** Sposta un promemoria a un altro momento, tenendo la sua ripetizione (dalla pagina Promemoria). */
-  suspend fun reschedule(id: Long, atMillis: Long) {
-    val entity = dao.get(id) ?: return
+  suspend fun reschedule(id: Long, atMillis: Long): Unit = reminderLock.withLock {
+    val entity = dao.get(id) ?: return@withLock
     val updated = entity.copy(atMillis = atMillis, enabled = true)
     dao.update(updated)
     scheduler.cancelSnooze(id)
@@ -131,14 +133,14 @@ class ReminderRepository @Inject constructor(
    * La sveglia a parte va anche fra i promemoria in sospeso ([PendingReminders]): una sveglia sola
    * sparisce con un riavvio.
    */
-  suspend fun snooze(id: Long, minutes: Int) {
-    val entity = dao.get(id) ?: return
+  suspend fun snooze(id: Long, minutes: Int): Unit = reminderLock.withLock {
+    val entity = dao.get(id) ?: return@withLock
     val at = System.currentTimeMillis() + minutes * 60_000L
     if (ReminderRepeat.valueOf(entity.repeat) != ReminderRepeat.NONE && entity.enabled) {
       runCatching { pending.put(entity.id, ReminderReceiver.ACTION_SNOOZED_FIRE, at) }
         .onFailure { Log.w(ReminderReceiver.TAG, "rinvio di ${entity.id} non salvato: resta la sola sveglia", it) }
       scheduler.scheduleSnooze(entity.id, at)
-      return
+      return@withLock
     }
     val updated = entity.copy(atMillis = at, enabled = true)
     dao.update(updated)
@@ -146,8 +148,8 @@ class ReminderRepository @Inject constructor(
   }
 
   /** E' suonato: quelli ricorrenti passano alla prossima volta, gli altri si spengono. */
-  suspend fun fired(id: Long) {
-    val entity = dao.get(id) ?: return
+  suspend fun fired(id: Long): Unit = reminderLock.withLock {
+    val entity = dao.get(id) ?: return@withLock
     val next = ReminderRepeat.next(ReminderRepeat.valueOf(entity.repeat), entity.atMillis, System.currentTimeMillis(), ZoneId.systemDefault())
     val updated = if (next != null) entity.copy(atMillis = next, lastFiredAtMillis = System.currentTimeMillis()) else entity.copy(enabled = false, lastFiredAtMillis = System.currentTimeMillis())
     dao.update(updated)
@@ -159,7 +161,7 @@ class ReminderRepository @Inject constructor(
    * Rimette tutte le sveglie. Quelle scadute suonano adesso; con [graceMillis] non prima di quel margine dopo la loro ora:
    * all'avvio dell'app puo' essere proprio la sveglia ad aver acceso il processo, e il ricevitore la sta gia' suonando.
    */
-  suspend fun rescheduleAll(graceMillis: Long = 0L) {
+  suspend fun rescheduleAll(graceMillis: Long = 0L): Unit = reminderLock.withLock {
     val now = System.currentTimeMillis()
     // All'avvio, a notifiche spente, quelli gia' scaduti restano in attesa: suonare senza farsi vedere non serve (G3).
     val silent = graceMillis > 0L && !canShow
@@ -300,17 +302,24 @@ class ReminderScheduler internal constructor(
 /** Quanto un ricevitore aspetta l'avvio dei dati: poi passa la mano al worker (un broadcast ha i secondi contati). */
 internal const val RECEIVER_WAIT_MILLIS = 8_000L
 
+/** Il permesso «Sveglie e promemoria» ridato (`AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED`, da Android 12). */
+internal const val EXACT_ALARMS_ALLOWED = "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED"
+
 /** «Fra 10 min». */
 internal const val SNOOZE_MINUTES = 10
 
-/** Suonato da poco, e adesso niente da suonare: spento, o gia' passato alla volta dopo. */
-private fun ReminderEntity.justRang(nowMillis: Long): Boolean {
-  val rang = lastFiredAtMillis ?: return false
-  return nowMillis - rang in 0..RANG_JUST_NOW_MILLIS && (!enabled || atMillis > nowMillis)
-}
+/**
+ * Una sveglia arrivata quando non c'e' niente da suonare: il promemoria e' gia' suonato e spento, o e' gia' passato alla volta
+ * dopo. In Doze una sveglia puo' arrivare molti minuti tardi, quindi non conta da quanto e' suonato.
+ */
+private fun ReminderEntity.nothingDue(nowMillis: Long): Boolean =
+  !enabled || (lastFiredAtMillis != null && atMillis > nowMillis + 60_000L)
 
-/** Entro quanto una seconda sveglia dello stesso promemoria e' un doppione. */
-internal const val RANG_JUST_NOW_MILLIS = 5 * 60_000L
+/**
+ * Chi rimette le sveglie e chi le consuma vanno in fila. All'avvio a freddo succedono insieme (e' la sveglia ad accendere il
+ * processo): senza, una sveglia appena suonata poteva tornare in coda dalla lettura fatta un attimo prima.
+ */
+internal val reminderLock = Mutex()
 
 /** All'avvio dell'app una sveglia appena scaduta si rimette a questo margine dalla sua ora (il ricevitore ha 8 secondi). */
 internal const val APP_START_GRACE_MILLIS = 2 * 60_000L
@@ -404,8 +413,8 @@ internal object ReminderDoors {
       when (action) {
         ReminderReceiver.ACTION_FIRE -> {
           val entity = reminders().get(id) ?: return
-          if (entity.justRang(now())) {
-            // Una sveglia doppia (rimessa all'avvio mentre questa suonava): non si suona due volte e non si salta un giorno.
+          if (entity.nothingDue(now())) {
+            // Una sveglia doppia: non si suona due volte e non si salta un giorno.
             if (entity.enabled) ReminderScheduler(context) { afterArchive }.schedule(entity)
             return
           }
@@ -431,8 +440,10 @@ internal object ReminderDoors {
         // rinvio esce dai promemoria in sospeso.
         ReminderReceiver.ACTION_SNOOZED_FIRE -> {
           reminders().get(id)?.let { showReminder(context, it, afterArchive) }
-          PendingReminders(context) { afterArchive }.remove(id, ReminderReceiver.ACTION_SNOOZED_FIRE)
-          ReminderScheduler(context) { afterArchive }.cancelSnooze(id)
+          reminderLock.withLock {
+            PendingReminders(context) { afterArchive }.remove(id, ReminderReceiver.ACTION_SNOOZED_FIRE)
+            ReminderScheduler(context) { afterArchive }.cancelSnooze(id)
+          }
         }
         ReminderReceiver.ACTION_SNOOZE -> reminders().snooze(id, SNOOZE_MINUTES)
       }
@@ -646,7 +657,7 @@ class BootReceiver : BroadcastReceiver() {
 
   override fun onReceive(context: Context, intent: Intent) {
     if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED || intent.action == "android.intent.action.QUICKBOOT_POWERON" ||
-      intent.action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED) {
+      intent.action == EXACT_ALARMS_ALLOWED) {
       val result = goAsync()
       CoroutineScope(Dispatchers.IO).launch {
         try {

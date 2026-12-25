@@ -1579,6 +1579,7 @@ class ConversationsRepository internal constructor(
     }
 
   suspend fun deleteAll() {
+    val mine = attachmentDao.allPaths()
     db.withTransaction {
       db.dispatches().deleteAll()
       db.operations().deleteAll()
@@ -1592,10 +1593,10 @@ class ConversationsRepository internal constructor(
     index { clearConversations() }
     withContext(Dispatchers.IO) {
       // 2.0.1 · U7: gli allegati di un archivio messo da parte restano con lui (PA-25), come il suo database.
-      val setAside = runCatching { lastSetAsideMillis(context) }.getOrNull()
-      val attachments = File(context.filesDir, "attachments")
-      if (setAside == null) attachments.deleteRecursively()
-      else attachments.listFiles()?.forEach { if (it.lastModified() > setAside) it.deleteRecursively() }
+      // La cartella si svuota solo se e' certo che non ce n'e' uno; se lo stato non si legge, via solo i file di queste chat.
+      val setAside = runCatching { lastSetAsideMillis(context) }
+      if (setAside.isSuccess && setAside.getOrNull() == null) File(context.filesDir, "attachments").deleteRecursively()
+      else mine.forEach { runCatching { File(it).delete() } }
       shareProvenance.clearAll()
       runCatching { shareFiles.deleteAll() }
     }
