@@ -8,7 +8,7 @@
   Per questo anche l'icona e' diversa (gli altri file di questa cartella).
 -->
 <resources>
-  <string name="app_name">PampAI debug</string>
+  <string name="app_name">PampAI prova</string>
   <!-- Nel menu di un testo selezionato non ci sono icone: con tutte e due le app installate due voci uguali non si
        distinguono. -->
   <string name="ask_aria">Chiedi ad Aria (prova)</string>

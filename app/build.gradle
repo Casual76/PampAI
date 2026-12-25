@@ -141,7 +141,7 @@ android {
 
   sourceSets {
     main.java.setSrcDirs(['src/main/kotlin'])
-    // Il nome «PampAI debug» e l'icona da cantiere, una volta sola per le due build di prova.
+    // Il nome «PampAI prova» e l'icona da cantiere, una volta sola per le due build di prova.
     debug.res.srcDir 'src/diProva/res'
     prova.res.srcDir 'src/diProva/res'
     // Il servizio IA finto a copione (PA-18), nelle due build di prova e mai nella release. Il manifest della `prova` e'
