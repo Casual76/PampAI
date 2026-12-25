@@ -2379,6 +2379,11 @@ class ChatViewModel @Inject constructor(
    */
   val notices = MutableSharedFlow<String>(extraBufferCapacity = 4)
 
+  /** 2.0.2 · «Elimina tutto» ha lasciato qualcosa sul telefono: resta qui finche' la chat non l'ha mostrato. */
+  val cleanupNotice: StateFlow<String?> = conversations.cleanupNotice
+
+  fun cleanupNoticeShown() = conversations.cleanupNoticeShown()
+
   /** Un file scelto dal picker: immagini rimpicciolite, PDF e testi come documenti. */
   fun attach(uri: Uri) = viewModelScope.launch { attachNow(uri) }
 

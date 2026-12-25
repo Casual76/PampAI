@@ -101,7 +101,11 @@ class FreshStartTest {
     assertTrue(startup.ensureStarted() is DataStartupState.Failed)
     val questions = AssistPendingQuestions(context)
     questions.add("chat-di-prima", "Testo inventato della persona")
+    // 2.0.2 (engine E-333): anche le mappe guardate dalle chat di prima.
+    val seen = listOf(File(context.cacheDir, "fluid-map/abc.img"), File(context.filesDir, "mbgl-offline.db"))
+    seen.forEach { it.parentFile!!.mkdirs(); it.writeText("prova") }
     assertNull(FreshStart(context, recovery, startup, questions).confirm("rovinato (inventato)"))
+    assertTrue(seen.none { it.exists() })
     assertTrue(questions.of("chat-di-prima").isEmpty())
     assertTrue(context.getSharedPreferences("domande-dalle-app", Context.MODE_PRIVATE).all.isEmpty())
   }

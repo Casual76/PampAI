@@ -186,6 +186,14 @@ fun ChatRoute(
       else android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
     }
   }
+  val cleanupNotice by viewModel.cleanupNotice.collectAsStateWithLifecycle()
+  LaunchedEffect(cleanupNotice) {
+    val text = cleanupNotice ?: return@LaunchedEffect
+    val host = notifications
+    if (host != null) host.show(FluidNotification(id = "pulizia", title = "Aria", message = text, durationMillis = 8_000L))
+    else android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_LONG).show()
+    viewModel.cleanupNoticeShown()
+  }
   // La visibilità decide la consegna degli avvisi. La coda prosegue nel servizio.
   val lifecycle = LocalLifecycleOwner.current.lifecycle
   LaunchedEffect(lifecycle, viewModel) {

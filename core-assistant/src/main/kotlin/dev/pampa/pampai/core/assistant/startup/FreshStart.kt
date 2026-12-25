@@ -32,7 +32,8 @@ class FreshStart internal constructor(
   private val startup: DataStartup,
   private val now: () -> Long = System::currentTimeMillis,
   /** F12.pampai.6b2 (§ 2.5) · Cosa si toglie con l'archivio di prima: i file delle chat condivise (`ChatShareFiles.deleteAll`)
-   * e le domande scritte per le chat «Dalle app», che restavano senza la loro chat (`AssistPendingQuestions.forgetAll`). */
+   * e le domande scritte per le chat «Dalle app», che restavano senza la loro chat (`AssistPendingQuestions.forgetAll`).
+   * 2.0.2 (engine E-333) · Anche le mappe guardate (`ChatLeftovers.clearPlaces`): si rifanno da sole. */
   private val afterFreshArchive: () -> Unit = {},
 ) {
 
@@ -41,6 +42,7 @@ class FreshStart internal constructor(
     this({ context.getDatabasePath(PAMPAI_DB_NAME).parentFile!! }, recovery, startup,
       afterFreshArchive = {
         try { dev.pampa.pampai.core.assistant.chat.ChatShareFiles(context).deleteAll() } finally { questions.forgetAll() }
+        dev.pampa.pampai.core.assistant.chat.ChatLeftovers(context).clearPlaces()
       })
 
   /** Il nome del file dell'archivio in uso, per il dialogo di conferma; null se lo stato non si legge. Su IO. */

@@ -38,6 +38,8 @@ import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -487,6 +489,18 @@ class ConversationsRepository internal constructor(
 
   /** F12.pampai.6b2 (§ 2.5, I5) · I file della chat condivisa: si cancellano subito con la loro chat. */
   private val shareFiles = dev.pampa.pampai.core.assistant.chat.ChatShareFiles(context)
+
+  /** 2.0.2 (engine E-333) · Le mappe guardate e la cache: le prove lo cambiano. */
+  @Volatile internal var leftovers = dev.pampa.pampai.core.assistant.chat.ChatLeftovers(context)
+
+  private val cleanupNoticeFlow = MutableStateFlow<String?>(null)
+
+  /** 2.0.2 · Quello che «Elimina tutto» non e' riuscito a togliere, da dire una volta nella chat ([cleanupNoticeShown]). */
+  val cleanupNotice: StateFlow<String?> = cleanupNoticeFlow
+
+  fun cleanupNoticeShown() {
+    cleanupNoticeFlow.value = null
+  }
 
   /** La ricerca, per chi la usa dal repository (lo strumento `conversazioni_cerca`, il cassetto). */
   val search: PampaiSearchEngine get() = searchEngine()
@@ -1528,6 +1542,10 @@ class ConversationsRepository internal constructor(
    */
   private suspend fun delete(conversationId: Long, guard: (suspend () -> Boolean)?): Boolean {
     val files = attachmentDao.listByConversation(conversationId).map { it.path }
+    // 2.0.2: una riga che non si legge vale come un luogo, cosi' nel dubbio le mappe si svuotano.
+    val hadPlace = runDao.listByConversation(conversationId).any { run ->
+      run.groupsJson?.let { raw -> decodeGroups(raw).let { it == null || it.place != null } } ?: false
+    }
     val deleted = db.withTransaction {
       if (guard != null && !guard()) return@withTransaction false
       db.dispatches().deleteConversation(conversationId)
@@ -1550,6 +1568,7 @@ class ConversationsRepository internal constructor(
       shareProvenance.clearConversation(conversationId)
       // F12.pampai.6b2 (§ 2.5): anche il file condiviso, subito (e quindi anche quello di una temporanea lasciata).
       runCatching { shareFiles.deleteFor(conversationId) }
+      if (hadPlace) leftovers.clearPlaces()
     }
     return true
   }
@@ -1595,10 +1614,12 @@ class ConversationsRepository internal constructor(
       // 2.0.1 · U7: gli allegati di un archivio messo da parte restano con lui (PA-25), come il suo database.
       // La cartella si svuota solo se e' certo che non ce n'e' uno; se lo stato non si legge, via solo i file di queste chat.
       val setAside = runCatching { lastSetAsideMillis(context) }
-      if (setAside.isSuccess && setAside.getOrNull() == null) File(context.filesDir, "attachments").deleteRecursively()
-      else mine.forEach { runCatching { File(it).delete() } }
+      val attachments =
+        if (setAside.isSuccess && setAside.getOrNull() == null) listOf(File(context.filesDir, "attachments")) else mine.map(::File)
       shareProvenance.clearAll()
       runCatching { shareFiles.deleteAll() }
+      // 2.0.2 (engine E-333): anche le mappe guardate e la cache, e se qualcosa resta la chat lo dice.
+      if (!leftovers.clearAll(attachments)) cleanupNoticeFlow.value = dev.pampa.pampai.core.assistant.chat.ChatLeftovers.SOMETHING_LEFT
     }
   }
 

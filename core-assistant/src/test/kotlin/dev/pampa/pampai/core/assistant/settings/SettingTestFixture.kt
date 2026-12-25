@@ -155,7 +155,8 @@ internal class RecordingCleanup(private val conversations: ConversationsReposito
 internal class SettingWorld(val confirm: ConfirmationOutcome = ConfirmationOutcome.CONFIRMED) : AutoCloseable {
   val app: Context = ApplicationProvider.getApplicationContext()
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-  private val dir = File(app.cacheDir, "imposta-${UUID.randomUUID()}").also { it.mkdirs() }
+  // Fuori da cacheDir: «Elimina tutto» la svuota (2.0.2), e qui ci sono le impostazioni della prova.
+  private val dir = File(app.filesDir, "imposta-${UUID.randomUUID()}").also { it.mkdirs() }
   val db: PampaiDatabase = Room.inMemoryDatabaseBuilder(app, PampaiDatabase::class.java).allowMainThreadQueries().build()
   val conversations = ConversationsRepository(app, db.conversations(), db.messages(), db.attachments(), db.runs(), Json, db)
   val pampai = PampaiSettingsStore(app)

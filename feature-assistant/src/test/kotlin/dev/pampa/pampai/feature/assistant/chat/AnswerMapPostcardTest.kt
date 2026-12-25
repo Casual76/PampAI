@@ -59,6 +59,24 @@ class AnswerMapPostcardTest {
 
   private fun px(dp: Dp): Float = with(rule.density) { dp.toPx() }
 
+  /** 2.0.2 (engine E-333) · La cartella dell'engine e' davvero quella che `ChatLeftovers` svuota (li' il nome e' scritto a mano). */
+  @Test
+  fun drawnPostcardIsForgotten() {
+    val app = rule.activity.applicationContext
+    val folder = java.io.File(app.cacheDir, "fluid-map").apply { deleteRecursively() }
+    fun drawn() = folder.listFiles { f -> f.name.endsWith(".img") }.orEmpty().size
+    dev.antigravity.fluidengine.map.FluidMapSnapshots.clearMemory()
+    installLiveCaches(app)
+    try {
+      host { AnswerMapPostcard(AnswerSourcesFixture.place) }
+      rule.waitUntil(10_000) { drawn() > 0 }
+      assertTrue(dev.pampa.pampai.core.assistant.chat.ChatLeftovers(app).clearAll())
+      assertEquals(0, drawn())
+    } finally {
+      dev.pampa.pampai.core.assistant.chat.ChatLeftovers.live = null
+    }
+  }
+
   @Test
   fun postcardOpensThePlace() {
     host { AnswerMapPostcard(AnswerSourcesFixture.place) }

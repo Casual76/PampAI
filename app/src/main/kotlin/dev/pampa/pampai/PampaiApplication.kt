@@ -143,6 +143,8 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
     super.onCreate()
     // F12.pampai.6c: lo scanner di documenti del «+» (engine-scan) col tema di PampAI, anche riaperto da Android.
     dev.pampa.pampai.feature.assistant.theme.installPampaiScanTheme { engineSettings.get().settings }
+    // 2.0.2 (engine E-333): le mappe e le copertine tenute in memoria, che «Elimina tutto» svuota.
+    dev.pampa.pampai.feature.assistant.chat.installLiveCaches(this)
     // F12.pampai.6b2 (§ 10.1): il registro di «Leggi ad alta voce» nel logcat (tag AriaVoce), senza contenuto, solo in debug e prova.
     if (BuildConfig.TEST_VARIANT) {
       dev.pampa.pampai.core.assistant.voice.AriaVoiceLog.sink = { line ->
@@ -165,6 +167,7 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
       runCatching { dev.pampa.pampai.core.assistant.assist.files.AssistFileCleanupWorker.schedule(this@PampaiApplication) }
       // F12.pampai.6b2 (§ 2.5): i file delle chat condivise piu' vecchi di un'ora, all'avvio e con il lavoro un'ora dopo.
       launch(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching { dev.pampa.pampai.core.assistant.chat.ChatLeftovers(this@PampaiApplication).retryPending() }
         runCatching { dev.pampa.pampai.core.assistant.chat.ChatShareFiles(this@PampaiApplication).cleanOld() }
         runCatching { dev.pampa.pampai.core.assistant.chat.ChatShareCleanupWorker.schedule(this@PampaiApplication) }
       }
