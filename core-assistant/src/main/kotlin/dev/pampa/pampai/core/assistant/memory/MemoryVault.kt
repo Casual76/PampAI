@@ -254,7 +254,7 @@ class MemoryVault private constructor(
       } catch (e: CancellationException) {
         throw e
       } catch (e: Throwable) {
-        if (removeIntentOnPrepareFail) runCatching { journal.removeIntent(stamped.id) }
+        if (removeIntentOnPrepareFail) removeIntentOrClose(cur.book, stamped.id)
         throw e
       }
       val result = try {
@@ -267,7 +267,7 @@ class MemoryVault private constructor(
         invalidateOnWriteFailureLocked(cur.book, e)
         throw e
       }
-      journal.removeIntent(stamped.id)
+      removeIntentOrClose(cur.book, stamped.id)?.let { throw it }
       return result
     }
     return when (observed) {
@@ -311,6 +311,14 @@ class MemoryVault private constructor(
       stateFlow.value = MemoryVaultState.Unreadable(problem)
     }
   }
+
+  /**
+   * 2.0.1 · U6: toglie dal registro una revoca gia' fatta (o rinunciata). Se il registro non si scrive, la revoca si
+   * riapplichera' alla prossima apertura: fino ad allora la cassaforte si chiude, cosi' non accetta ricordi che poi
+   * andrebbero persi. Torna l'errore, o null.
+   */
+  private suspend fun removeIntentOrClose(book: AiMemoryBook, id: String): Throwable? =
+    runCatching { journal.removeIntent(id) }.exceptionOrNull()?.also { invalidateOnWriteFailureLocked(book, it) }
 
   private fun invalidateOnWriteFailureLocked(book: AiMemoryBook, error: Throwable) {
     runCatching { book.close() }

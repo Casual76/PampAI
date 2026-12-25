@@ -12,6 +12,7 @@ import dev.pampa.pampai.core.assistant.db.MemoryDao
 import dev.pampa.pampai.core.assistant.db.MemoryRepository
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.tools.aria.DimenticaTool
+import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -125,5 +126,33 @@ class RicordiPersiTest {
     // Il telefono si riavvia: stesso deposito, stesso registro.
     val riaperta = MemoryRepository(MemoryVault({ AiMemoryBook.open(deposito) }, registro), vero, db.durable())
     assertEquals("Il si' valeva per i ricordi di allora", listOf("Ricordo nuovo inventato"), riaperta.listAiMemories().map { it.text })
+  }
+
+  @Test
+  fun u6SeIlRegistroNonSiScriveUnRicordoAccettatoRestaDavvero() = runBlocking {
+    val file = File(context.noBackupFilesDir, "registro-prova.json").apply { parentFile?.mkdirs() }
+    var scritto = ""
+    val vero = db.memories()
+    // Il comando e' fatto, ma nel registro non si riesce piu' a scrivere: li' resta «Dimentica tutto».
+    val dao = object : MemoryDao by vero {
+      override suspend fun markAllForgotten() {
+        vero.markAllForgotten()
+        scritto = file.readText()
+        assertTrue(file.delete() && File(file, "occupato").mkdirs())
+      }
+    }
+    val deposito = AiMemoryStore.inMemory()
+    val memoria = MemoryRepository(MemoryVault({ AiMemoryBook.open(deposito) }, MemoryJournal(file)), dao, db.durable())
+    memoria.remember(AiMemoryProposal("Ricordo di prima inventato"), AiMemorySource.Manual, confirmed = true)
+    runCatching { memoria.forgetAll() }
+    val accettato = runCatching {
+      memoria.remember(AiMemoryProposal("Ricordo nuovo inventato"), AiMemorySource.Manual, confirmed = true).memory != null
+    }.getOrDefault(false)
+
+    assertTrue(scritto, scritto.contains(MemoryIntent.FORGET_ALL))
+    file.deleteRecursively()
+    file.writeText(scritto)
+    val riaperta = MemoryRepository(MemoryVault({ AiMemoryBook.open(deposito) }, MemoryJournal(file)), vero, db.durable())
+    assertEquals("un ricordo accettato non sparisce dopo", accettato, riaperta.listAiMemories().any { it.text == "Ricordo nuovo inventato" })
   }
 }
