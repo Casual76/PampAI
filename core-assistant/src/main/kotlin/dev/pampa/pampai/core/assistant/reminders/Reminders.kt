@@ -27,6 +27,7 @@ import dev.pampa.pampai.core.assistant.R
 import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_NAME
 import dev.pampa.pampai.core.assistant.db.ReminderDao
 import dev.pampa.pampai.core.assistant.db.ReminderEntity
+import dev.pampa.pampai.core.assistant.service.AssistantNotifications
 import dev.pampa.pampai.core.assistant.startup.DataStartup
 import dev.pampa.pampai.core.assistant.startup.DataStartupState
 import dev.pampa.pampai.core.assistant.startup.usable
@@ -40,7 +41,6 @@ import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -89,7 +89,6 @@ class ReminderRepository @Inject constructor(
   private val dao: ReminderDao,
 ) {
 
-  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val scheduler = ReminderScheduler(context)
   private val pending = PendingReminders(context)
 
@@ -152,19 +151,19 @@ class ReminderRepository @Inject constructor(
     val next = ReminderRepeat.next(ReminderRepeat.valueOf(entity.repeat), entity.atMillis, System.currentTimeMillis(), ZoneId.systemDefault())
     val updated = if (next != null) entity.copy(atMillis = next, lastFiredAtMillis = System.currentTimeMillis()) else entity.copy(enabled = false, lastFiredAtMillis = System.currentTimeMillis())
     dao.update(updated)
-    if (next != null) scheduler.schedule(updated)
+    // Una sveglia di riserva rimessa all'avvio ([rescheduleAll] con un margine) non deve suonare di nuovo.
+    if (next != null) scheduler.schedule(updated) else scheduler.cancel(id)
   }
 
-  suspend fun rescheduleAll() {
+  /**
+   * Rimette tutte le sveglie. Quelle scadute suonano adesso; con [graceMillis] non prima di quel margine dopo la loro ora:
+   * all'avvio dell'app puo' essere proprio la sveglia ad aver acceso il processo, e il ricevitore la sta gia' suonando.
+   */
+  suspend fun rescheduleAll(graceMillis: Long = 0L) {
     val now = System.currentTimeMillis()
-    dao.listEnabled().forEach { entity ->
-      if (entity.atMillis > now) {
-        scheduler.schedule(entity)
-      } else {
-        // Scaduto mentre il telefono era spento: suona adesso, poi la logica delle ripetizioni fa il resto.
-        scheduler.schedule(entity.copy(atMillis = now + 5_000L))
-      }
-    }
+    fun due(atMillis: Long) = if (atMillis > now) atMillis else maxOf(atMillis + graceMillis, now + 5_000L)
+    // Scaduto mentre il telefono era spento: suona adesso, poi la logica delle ripetizioni fa il resto.
+    dao.listEnabled().forEach { entity -> scheduler.schedule(entity.copy(atMillis = due(entity.atMillis))) }
     // I rinvii in sospeso, anche di un promemoria che non si ripete piu': quello scaduto suona adesso,
     // quello di un promemoria cancellato si toglie, e quelli di un archivio di prima pure.
     pending.forgetOtherArchives()
@@ -172,16 +171,21 @@ class ReminderRepository @Inject constructor(
       if (dao.get(entry.id) == null) {
         pending.remove(entry.id)
       } else {
-        scheduler.scheduleSnooze(entry.id, maxOf(entry.atMillis, now + 5_000L))
+        scheduler.scheduleSnooze(entry.id, due(entry.atMillis))
       }
     }
   }
 
-  fun rescheduleAllAsync() {
-    scope.launch { runCatching { rescheduleAll() } }
-  }
+  /**
+   * 2.0.1 · G4: a ogni avvio dell'app. Android toglie le sveglie dopo «Forza interruzione», l'ibernazione e la revoca di
+   * «Sveglie e promemoria»: prima tornavano solo riavviando il telefono, e la pagina diceva lo stesso «da suonare».
+   */
+  suspend fun rescheduleOnAppStart() = rescheduleAll(APP_START_GRACE_MILLIS)
 
   val exactAllowed: Boolean get() = scheduler.exactAllowed
+
+  /** Falso se la notifica di un promemoria non si vedrebbe (notifiche di PampAI o canale «Promemoria» spenti). */
+  val canShow: Boolean get() = reminderCanShow(context)
 }
 
 /** La sveglia di sistema per un promemoria: esatta se il telefono lo consente, altrimenti "quasi". */
@@ -296,6 +300,15 @@ internal const val RECEIVER_WAIT_MILLIS = 8_000L
 /** «Fra 10 min». */
 internal const val SNOOZE_MINUTES = 10
 
+/** All'avvio dell'app una sveglia appena scaduta si rimette a questo margine dalla sua ora (il ricevitore ha 8 secondi). */
+internal const val APP_START_GRACE_MILLIS = 2 * 60_000L
+
+/** Vero se la notifica di un promemoria si vede: il permesso, l'app non silenziata e il canale «Promemoria» acceso. */
+internal fun reminderCanShow(context: Context): Boolean {
+  val channel = context.getSystemService(NotificationManager::class.java)?.getNotificationChannel(ReminderReceiver.CHANNEL)
+  return AssistantNotifications.allowed(context) && channel?.importance != NotificationManager.IMPORTANCE_NONE
+}
+
 /**
  * Quello che fanno i ricevitori dei promemoria, fuori dai ricevitori per poterlo provare. La regola
  * (F12.pampai.1a, correzioni): **un promemoria non si perde** perche' i dati non sono pronti. Se l'avvio
@@ -380,6 +393,12 @@ internal object ReminderDoors {
         ReminderReceiver.ACTION_FIRE -> {
           val entity = reminders().get(id) ?: return
           showReminder(context, entity, afterArchive)
+          // 2.0.1 · G3: con le notifiche spente nessuno l'ha visto. Resta fra quelli da suonare, e suona quando si puo'; uno
+          // che si ripete va avanti, se no si fermerebbe.
+          if (!reminderCanShow(context) && ReminderRepeat.valueOf(entity.repeat) == ReminderRepeat.NONE) {
+            Log.w(ReminderReceiver.TAG, "promemoria $id non mostrato: notifiche spente, resta da suonare")
+            return
+          }
           try {
             reminders().fired(id)
           } catch (e: CancellationException) {
@@ -396,6 +415,7 @@ internal object ReminderDoors {
         ReminderReceiver.ACTION_SNOOZED_FIRE -> {
           reminders().get(id)?.let { showReminder(context, it, afterArchive) }
           PendingReminders(context) { afterArchive }.remove(id, ReminderReceiver.ACTION_SNOOZED_FIRE)
+          ReminderScheduler(context) { afterArchive }.cancelSnooze(id)
         }
         ReminderReceiver.ACTION_SNOOZE -> reminders().snooze(id, SNOOZE_MINUTES)
       }
@@ -608,7 +628,8 @@ class BootReceiver : BroadcastReceiver() {
   @Inject lateinit var reminders: dagger.Lazy<ReminderRepository>
 
   override fun onReceive(context: Context, intent: Intent) {
-    if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED || intent.action == "android.intent.action.QUICKBOOT_POWERON") {
+    if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED || intent.action == "android.intent.action.QUICKBOOT_POWERON" ||
+      intent.action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED) {
       val result = goAsync()
       CoroutineScope(Dispatchers.IO).launch {
         try {

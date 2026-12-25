@@ -178,7 +178,7 @@ class ImpostaTool : AiTool<PampaiToolContext> {
     val source = request.sourceLabel ?: if (!confirm.touchOnly) null else ATTACHMENT.takeIf { attachedNow } ?: earlierOthersText(ctx) ?: ATTACHMENT
     val before = if (request.sourceLabel != null) request.sourceBefore else !attachedNow
     val detail = confirm.detail + (source?.let { if (before) "\nPrima avevo letto $it." else "\nDopo aver letto $it." } ?: "")
-    return if (confirm.touchOnly) ctx.confirmTouch(NAME, confirm.title, detail) else ctx.confirmSafety(NAME, confirm.title, detail)
+    return if (confirm.touchOnly || confirm.forever) ctx.confirmTouch(NAME, confirm.title, detail) else ctx.confirmSafety(NAME, confirm.title, detail)
   }
 
   private suspend fun undo(

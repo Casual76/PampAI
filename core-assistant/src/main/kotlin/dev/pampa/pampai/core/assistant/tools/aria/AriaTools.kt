@@ -170,6 +170,8 @@ class DimenticaTool : AiTool<PampaiToolContext> {
     }
     val rest = found.size - shown.size
     val more = if (rest > 0) listOf(if (rest == 1) "e un altro" else "e altri $rest") else emptyList()
+    // Uno solo sta nel titolo, che e' quello che si legge a voce.
+    if (found.size == 1 && !AiMemoryPolicy.looksSecret(found[0].text)) return ConfirmationText("Dimenticare «${Text.oneLine(found[0].text)}»?", null)
     return ConfirmationText(
       if (found.size == 1) "Dimenticare questo ricordo?" else "Dimenticare questi ${found.size} ricordi?",
       (shown + more).joinToString("\n"),
@@ -191,7 +193,9 @@ class DimenticaTool : AiTool<PampaiToolContext> {
     val found = if (all) emptyList() else ctx.memory.matching(text!!)
     val confirmation = if (all) ConfirmationText(ALL_TITLE, null) else confirmationFor(found)
       ?: return ToolText.output { line("fatto", "nessun ricordo contiene tutte queste parole: guarda memoria_elenco e riprova con quelle esatte") }
-    ctx.confirm(name, confirmation.title, confirmation.detail)?.let { return it }
+    // A voce si sente solo il titolo: se non dice tutto quello che si perde, il si' vale solo col tocco (G1).
+    val titleSaysAll = !all && confirmation.detail == null
+    (if (titleSaysAll) ctx.confirm(name, confirmation.title, null) else ctx.confirmTouch(name, confirmation.title, confirmation.detail))?.let { return it }
     val removed = if (all) ctx.memory.forgetAll() else ctx.memory.forgetShown(found)
     return ToolText.output { line("fatto", if (removed == 0) "nessun fatto corrispondeva" else "dimenticati $removed fatti") }
   }

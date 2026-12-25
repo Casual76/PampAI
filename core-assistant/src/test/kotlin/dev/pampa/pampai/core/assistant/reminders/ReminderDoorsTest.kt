@@ -167,6 +167,75 @@ class ReminderDoorsTest {
     assertEquals(0, pendingWorkers())
   }
 
+  private fun notificationsOn(on: Boolean) {
+    if (on) shadowOf(context as android.app.Application).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+    shadowOf(context.getSystemService(NotificationManager::class.java)).setNotificationsEnabled(on)
+  }
+
+  private fun alarms(): List<Long> = shadowOf(context.getSystemService(AlarmManager::class.java)).scheduledAlarms.map { it.triggerAtMs }
+
+  /** 2.0.1 · G3: suonato a notifiche spente, nessuno l'ha visto: non sparisce dalla pagina. */
+  @Test
+  fun `notifiche spente - un promemoria resta fra quelli da suonare`() = runBlocking {
+    notificationsOn(false)
+    val entity = repository.add("Innaffiare il cactus inventato", System.currentTimeMillis() + 60_000L, ReminderRepeat.NONE)
+    ReminderDoors.onAlarm(context, ReminderReceiver.ACTION_FIRE, entity.id, ready, { repository })
+    assertEquals(listOf(entity.id), repository.list().map { it.id })
+  }
+
+  @Test
+  fun `notifiche accese - un promemoria suonato si spegne`() = runBlocking {
+    notificationsOn(true)
+    val entity = repository.add("Innaffiare il cactus inventato", System.currentTimeMillis() + 60_000L, ReminderRepeat.NONE)
+    ReminderDoors.onAlarm(context, ReminderReceiver.ACTION_FIRE, entity.id, ready, { repository })
+    assertEquals(1, notifications().size)
+    assertTrue(repository.list().isEmpty())
+  }
+
+  /** 2.0.1 · G4: Android ha tolto le sveglie (arresto forzato): riaprendo l'app tornano, e quella scaduta suona. */
+  @Test
+  fun `all'avvio dell'app le sveglie tolte da Android tornano`() = runBlocking {
+    val now = System.currentTimeMillis()
+    val future = repository.add("Dentista inventato", now + 3 * 3_600_000L, ReminderRepeat.NONE)
+    val missed = repository.add("Bolletta inventata", now + 60_000L, ReminderRepeat.NONE)
+    database.reminders().update(missed.copy(atMillis = now - 3 * 86_400_000L))
+    listOf(future, missed).forEach { ReminderScheduler(context) { PAMPAI_DB_NAME }.cancel(it.id) }
+    assertTrue(alarms().isEmpty())
+
+    repository.rescheduleOnAppStart()
+
+    val back = alarms().sorted()
+    assertEquals(2, back.size)
+    assertTrue("quella persa suona fra pochi secondi: ${back[0] - now}", back[0] - now in 1_000L..30_000L)
+    assertEquals(future.atMillis, back[1])
+  }
+
+  /** 2.0.1 · G4: se e' la sveglia ad aver acceso il processo, il promemoria non suona due volte. */
+  @Test
+  fun `all'avvio dell'app un promemoria che sta suonando non suona due volte`() = runBlocking {
+    notificationsOn(true)
+    val now = System.currentTimeMillis()
+    val entity = repository.add("Forno inventato", now + 60_000L, ReminderRepeat.NONE)
+    database.reminders().update(entity.copy(atMillis = now - 500L))
+    repository.rescheduleOnAppStart()
+    assertTrue("di riserva, dopo che il ricevitore ha finito: ${alarms().single() - now}", alarms().single() - now > 60_000L)
+    ReminderDoors.onAlarm(context, ReminderReceiver.ACTION_FIRE, entity.id, ready, { repository })
+    assertTrue("suonato: la sveglia di riserva si toglie", alarms().isEmpty())
+    assertEquals(1, notifications().size)
+  }
+
+  @Test
+  fun `all'avvio dell'app un rinvio che sta suonando non suona due volte`() = runBlocking {
+    notificationsOn(true)
+    val now = System.currentTimeMillis()
+    val entity = repository.add("Vitamine inventate", now + 86_400_000L, ReminderRepeat.DAILY)
+    PendingReminders(context).put(entity.id, ReminderReceiver.ACTION_SNOOZED_FIRE, now - 500L)
+    repository.rescheduleOnAppStart()
+    assertEquals(2, alarms().size)
+    ReminderDoors.onAlarm(context, ReminderReceiver.ACTION_SNOOZED_FIRE, entity.id, ready, { repository })
+    assertEquals("resta solo la ripetizione", listOf(entity.atMillis), alarms())
+  }
+
   @Test
   fun `il worker riprova finche' i dati non ci sono, poi rimette le sveglie`() = runBlocking {
     var broken = true

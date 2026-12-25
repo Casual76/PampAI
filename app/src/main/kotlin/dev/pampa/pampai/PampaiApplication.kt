@@ -33,6 +33,8 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
 
   @Inject lateinit var dataStartup: DataStartup
 
+  /** I promemoria: pigri, apre il database solo dopo l'avvio dei dati (G4). */
+  @Inject lateinit var reminders: dagger.Lazy<dev.pampa.pampai.core.assistant.reminders.ReminderRepository>
   /**
    * F12.pampai.6a · La ricerca (`engine-search`, derivata da Room): pigra, si allinea a Room solo dopo l'avvio dei dati
    * (mai sul filo principale, mai prima di `DataStartup.usable`: `DataStartupWiringTest`).
@@ -165,6 +167,10 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
       launch(kotlinx.coroutines.Dispatchers.IO) {
         runCatching { dev.pampa.pampai.core.assistant.chat.ChatShareFiles(this@PampaiApplication).cleanOld() }
         runCatching { dev.pampa.pampai.core.assistant.chat.ChatShareCleanupWorker.schedule(this@PampaiApplication) }
+      }
+      // G4: le sveglie dei promemoria che Android ha tolto (arresto forzato, ibernazione, permesso revocato), a ogni avvio.
+      launch(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching { reminders.get().rescheduleOnAppStart() }.onFailure { Log.w(TAG, "sveglie dei promemoria non rimesse: ${it.javaClass.simpleName}") }
       }
       // I modelli scelti contro il catalogo vero, una volta al giorno: solo dopo l'avvio dei dati
       // (D1 / FreeOnlyStartupStep), cosi' refreshIfStale/reconcile non anticipa mai la decisione D1.

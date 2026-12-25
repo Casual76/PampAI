@@ -411,13 +411,13 @@ class SettingChangePlanner(
       "cancella_cronologia" -> Ready(
         SettingPlan(
           entry, summary = "Ho cancellato tutta la cronologia delle chat", beforeLabel = "Tutte le chat", afterLabel = "Cancellate",
-          confirm = SettingConfirm("Cancellare tutta la cronologia delle chat?", unsentLoss(unsent()) + irreversible), op = SettingOp.DeleteAllChats,
+          confirm = SettingConfirm("Cancellare tutta la cronologia delle chat?", unsentLoss(unsent()) + irreversible, forever = true), op = SettingOp.DeleteAllChats,
         ),
       )
       "cancella_ricordi" -> Ready(
         SettingPlan(
           entry, summary = "Ho cancellato tutti i ricordi", beforeLabel = "Tutti i ricordi", afterLabel = "Cancellati",
-          confirm = SettingConfirm("Cancellare tutti i ricordi?", irreversible), op = SettingOp.ForgetMemories,
+          confirm = SettingConfirm("Cancellare tutti i ricordi?", irreversible, forever = true), op = SettingOp.ForgetMemories,
         ),
       )
       else -> planClearAssist(entry, request, irreversible)
@@ -432,7 +432,7 @@ class SettingChangePlanner(
     return Ready(
       SettingPlan(
         entry, summary = if (label == null) "Ho cancellato la cronologia di «Dalle app»" else "Ho cancellato «Dalle app» per $label",
-        beforeLabel = label ?: "Tutte le app", afterLabel = "Cancellata", confirm = SettingConfirm(title, irreversible),
+        beforeLabel = label ?: "Tutte le app", afterLabel = "Cancellata", confirm = SettingConfirm(title, irreversible, forever = true),
         op = SettingOp.ClearAssist(pkg),
       ),
     )

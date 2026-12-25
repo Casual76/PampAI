@@ -34,9 +34,9 @@ data class SettingRequest(
 
 /**
  * F12.pampai.20b · Il foglio di conferma di un cambio di classe B. [touchOnly]: vale solo il tocco sullo schermo, non un sì a
- * voce (DC-20).
+ * voce (DC-20). [forever]: cancella tutto e non si annulla, quindi un si' capito male a voce non basta (2.0.1, G1).
  */
-data class SettingConfirm(val title: String, val detail: String, val touchOnly: Boolean = false)
+data class SettingConfirm(val title: String, val detail: String, val touchOnly: Boolean = false, val forever: Boolean = false)
 
 /** F12.pampai.20b · I cambi che non sono una preferenza da riscrivere: la personalita', le pagine, le cancellazioni. */
 sealed interface SettingOp {

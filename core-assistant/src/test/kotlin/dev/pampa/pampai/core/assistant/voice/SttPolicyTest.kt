@@ -42,6 +42,23 @@ class SttPolicyTest {
     assertFalse(YesNo.parse("non farlo")!!)
   }
 
+  /** 2.0.1 · G1: un si' dentro una frase che dice altro non conferma niente. */
+  @Test
+  fun yesNeedsTheWholeSentence() {
+    val notYes = listOf(
+      "ok ma alle sei", "sì però prima fammi vedere quali", "come si chiama?", "certo che è tardi", "ma si può annullare?", "vai a casa",
+      "ok ma solo quella di ieri", "sì ma domani", "quanti sono?", "si vede?", "esatto quale?", "certo, dopo", "sì, chiama Luca invece", "ok aspettiamo",
+    )
+    assertEquals(emptyList<String>(), notYes.filter { YesNo.parse(it) == true })
+    val yes = listOf(
+      "sì", "si", "Sì.", "Sì, grazie", "sì sì", "ok", "Ok Aria", "va bene", "va bene, grazie", "d'accordo", "D’accordo!", "certo", "certo che sì",
+      "sì cancella pure", "sì, chiamala", "vai pure", "ok procedi", "confermo", "sì per favore", "fallo", "perfetto, vai",
+    )
+    assertEquals(emptyList<String>(), yes.filter { YesNo.parse(it) != true })
+    val no = listOf("no", "no grazie", "non farlo", "annulla", "aspetta", "ok no", "sì anzi no", "lascia perdere", "mai")
+    assertEquals(emptyList<String>(), no.filter { YesNo.parse(it) != false })
+  }
+
   @Test
   fun yesNoRefusesTheAmbiguous() {
     assertNull(YesNo.parse(""))

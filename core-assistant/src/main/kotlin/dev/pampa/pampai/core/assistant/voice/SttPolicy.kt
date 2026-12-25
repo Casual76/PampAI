@@ -23,21 +23,37 @@ object SttPolicy {
   }
 }
 
-/** "Si'" e "no" detti a voce, per le conferme: lessico corto, tollerante, niente altro. */
+/**
+ * "Si'" e "no" detti a voce, per le conferme. Non sono simmetrici: per il no basta una parola in mezzo alla frase, il si'
+ * vale solo se **tutta** la frase e' un assenso (2.0.1, G1). Prima bastava che ci fosse «si», «ok» o «certo»: «ok ma alle
+ * sei» e «come si chiama?» confermavano l'azione, anche una cancellazione senza ritorno.
+ */
 object YesNo {
-  private val yes = setOf("si", "sì", "ok", "okay", "vai", "conferma", "confermo", "certo", "procedi", "esatto", "va bene", "d'accordo", "d accordo", "yes", "affermativo", "fallo")
-  private val no = setOf("no", "annulla", "ferma", "lascia", "niente", "non", "nope", "negativo", "lascia stare", "aspetta", "stop")
+  /** Le parole che da sole vogliono dire si'. */
+  private val yes = setOf(
+    "si", "ok", "okay", "okey", "vai", "conferma", "confermo", "confermato", "certo", "certamente", "procedi", "esatto", "vabene", "daccordo", "yes",
+    "affermativo", "fallo", "falla", "fai", "assolutamente", "giusto", "perfetto", "volentieri", "sicuro", "ovvio", "ovviamente",
+  )
+
+  /** Le parole che accompagnano un si' senza cambiarlo: la cortesia, il nome di Aria, il verbo dell'azione ripetuto. */
+  private val around = setOf(
+    "grazie", "mille", "aria", "pure", "dai", "bene", "prego", "perfavore", "perpiacere", "subito", "adesso", "ora", "cosi", "e", "tranquilla",
+    "cancella", "cancellalo", "cancellala", "cancellali", "cancellale", "elimina", "eliminalo", "eliminala", "eliminali", "eliminale",
+    "chiama", "chiamalo", "chiamala", "manda", "mandalo", "mandala", "invia", "invialo", "inviala", "crea", "crealo", "creala",
+    "aggiungi", "aggiungilo", "aggiungila", "metti", "mettilo", "mettila", "dimentica", "dimenticalo", "dimenticala", "dimenticali", "dimenticale",
+    "spegni", "spegnila", "spegnilo", "accendi", "accendilo", "accendila",
+  )
+  private val no = setOf("no", "annulla", "ferma", "fermati", "lascia", "niente", "non", "nope", "negativo", "aspetta", "stop", "mai")
 
   /** Vero per si', falso per no, null se non si capisce. */
   fun parse(text: String): Boolean? {
-    val normalized = text.lowercase().trim().replace(Regex("[^a-zàèéìòù' ]"), " ").replace(Regex(" +"), " ").trim()
-    if (normalized.isEmpty()) return null
-    if (normalized in yes) return true
-    if (normalized in no) return false
-    val words = normalized.split(" ")
-    val first = words.first()
-    if (words.any { it in no } || first.startsWith("non")) return false
-    if (words.any { it in yes }) return true
-    return null
+    val words = java.text.Normalizer.normalize(text.lowercase(), java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
+      .replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+      .replace(Regex("\\bva bene\\b"), "vabene").replace(Regex("\\bd accordo\\b"), "daccordo").replace(Regex("\\bcerto che si\\b"), "certo")
+      .replace(Regex("\\bper (favore|piacere)\\b"), "per$1")
+      .split(" ").filter { it.isNotEmpty() }
+    if (words.isEmpty()) return null
+    if (words.any { it in no }) return false
+    return if (words.any { it in yes } && words.all { it in yes || it in around }) true else null
   }
 }

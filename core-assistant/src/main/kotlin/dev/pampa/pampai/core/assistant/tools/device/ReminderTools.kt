@@ -47,6 +47,7 @@ class PromemoriaCreaTool : AiTool<PampaiToolContext> {
       line("quando", Dates.label(at))
       if (moment.time == null) line("nota", "nessuna ora indicata: messo alle ${"%02d:%02d".format(at.hour, at.minute)}; dillo all'utente")
       line("ripeti", repeat.label)
+      if (!ctx.reminders.canShow) line("nota", "le notifiche di PampAI sono spente: finche' restano spente questo promemoria non si vede ne' si sente. Dillo all'utente [[impostazioni:permessi]]")
       if (!ctx.reminders.exactAllowed) line("nota", "senza il permesso \"sveglie precise\" puo' suonare con qualche minuto di ritardo [[impostazioni:permessi]]")
     }
   }
