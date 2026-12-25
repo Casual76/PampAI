@@ -47,6 +47,15 @@ class PampaiConfirmationGate @Inject constructor(
     return (currentCoroutineContext()[TurnGate]?.gate ?: gate).ask(title, detail)
   }
 
+  /**
+   * 2.0.1 · G1: come [ask] (un'azione fidata non chiede), ma il si' vale solo col tocco: per cio' che esce dal telefono o
+   * finisce in un'altra app e non si riprende (una chiamata, un invio), una parola capita male non basta.
+   */
+  suspend fun askOnScreen(tool: String, title: String, detail: String?): ConfirmationOutcome {
+    if (canTrust(tool) && settings.current().trustedActions.contains(tool)) return ConfirmationOutcome.CONFIRMED
+    return askTouch(title, detail)
+  }
+
   /** Chiede sempre, e solo con un tocco: le azioni fidate non contano e a voce non si risponde ([TurnGate.touchOnly]). */
   suspend fun askTouch(title: String, detail: String?): ConfirmationOutcome {
     val turn = currentCoroutineContext()[TurnGate]

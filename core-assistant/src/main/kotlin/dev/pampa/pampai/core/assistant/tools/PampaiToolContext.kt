@@ -382,6 +382,12 @@ class PampaiToolContext private constructor(
     return confirmSafety(tool, title, detail)
   }
 
+  /** Come [confirm], ma il si' a voce non vale ([PampaiConfirmationGate.askOnScreen]): chiamate e azioni nelle altre app (G1). */
+  suspend fun confirmOnScreen(tool: String, title: String, detail: String?): ToolOutput? {
+    requireActions()?.let { return it }
+    return ask(tool, title, detail, touch = true, trustable = true)
+  }
+
   /**
    * Una conferma che non e' un'azione ma una rete di sicurezza: `ricorda` dopo che la domanda ha
    * letto testo scritto da altri. Si chiede sempre, anche con l'interruttore "Azioni" spento:
@@ -400,7 +406,7 @@ class PampaiToolContext private constructor(
     return confirmSafety(PampaiConfirmationGate.REPEAT, notice.title, notice.detail)
   }
 
-  private suspend fun ask(tool: String, title: String, detail: String?, touch: Boolean): ToolOutput? {
+  private suspend fun ask(tool: String, title: String, detail: String?, touch: Boolean, trustable: Boolean = false): ToolOutput? {
     // Con l'avviso di una ripetizione si chiede sempre, anche per un'azione fidata.
     currentCoroutineContext()[RepeatNotice]?.takeUnless { it.shown }?.let { notice ->
       notice.shown = true
@@ -412,6 +418,7 @@ class PampaiToolContext private constructor(
     val outcome = when {
       override != null -> override(tool, title, detail)
       surface == Surface.ASSIST -> ConfirmationOutcome.REJECTED
+      touch && trustable -> gate.askOnScreen(tool, title, detail)
       touch -> gate.askTouch(title, detail)
       else -> gate.ask(tool, title, detail)
     }

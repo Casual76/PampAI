@@ -68,6 +68,7 @@ class AzioniSpenteTest {
       every { this@mockk.permissions } returns permissions
       every { requireActions() } returns if (actions) null else off
       coEvery { confirm(any(), any(), any()) } returns if (actions) null else off
+      coEvery { confirmOnScreen(any(), any(), any()) } returns if (actions) null else off
       coEvery { confirmSafety(any(), any(), any()) } returns null
       coEvery { memory.currentVaultProblem() } returns null
       every { fluidify.installed } returns true

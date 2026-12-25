@@ -66,13 +66,7 @@ class RemoteCatalogs @Inject constructor(
   private val refreshing = MutableStateFlow(false)
   val isRefreshing: StateFlow<Boolean> = refreshing
 
-  /** Come i tool remoti chiedono conferma, parlano e rispettano l'interruttore delle azioni: con il contesto di Aria. */
-  private val host = object : RemoteToolHost<PampaiToolContext> {
-    override suspend fun confirm(ctx: PampaiToolContext, toolName: String, text: ConfirmationText): ToolOutput? = ctx.confirm(toolName, text.title, text.detail)
-    override fun language(ctx: PampaiToolContext): String = ctx.language
-    override fun actionsEnabled(ctx: PampaiToolContext): Boolean = ctx.actionsEnabled
-    override val actionsOffText: String get() = ACTIONS_OFF
-  }
+  private val host: RemoteToolHost<PampaiToolContext> = AriaRemoteToolHost
 
   private var started = false
 
@@ -257,3 +251,14 @@ internal fun mountedCalls(
   raw: RemoteCatalog = gated,
 ): BridgeCalls =
   ProvaWrites.guard(calls, gated, variant, raw)
+
+/**
+ * Come i tool remoti chiedono conferma, parlano e rispettano l'interruttore delle azioni: con il contesto di Aria. Quello che
+ * fanno finisce in un'altra app e da qui non si annulla, quindi il si' vale solo col tocco (2.0.1, G1).
+ */
+internal object AriaRemoteToolHost : RemoteToolHost<PampaiToolContext> {
+  override suspend fun confirm(ctx: PampaiToolContext, toolName: String, text: ConfirmationText): ToolOutput? = ctx.confirmOnScreen(toolName, text.title, text.detail)
+  override fun language(ctx: PampaiToolContext): String = ctx.language
+  override fun actionsEnabled(ctx: PampaiToolContext): Boolean = ctx.actionsEnabled
+  override val actionsOffText: String get() = ACTIONS_OFF
+}

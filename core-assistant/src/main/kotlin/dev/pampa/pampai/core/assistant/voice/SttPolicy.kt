@@ -31,8 +31,9 @@ object SttPolicy {
 object YesNo {
   /** Le parole che da sole vogliono dire si'. */
   private val yes = setOf(
-    "si", "ok", "okay", "okey", "vai", "conferma", "confermo", "confermato", "certo", "certamente", "procedi", "esatto", "vabene", "daccordo", "yes",
+    "si", "ok", "okay", "okey", "vai", "conferma", "confermo", "confermato", "certo", "certamente", "procedi", "esatto", "vabene", "daccordo",
     "affermativo", "fallo", "falla", "assolutamente", "perfetto", "volentieri", "ovviamente",
+    "yes", "yeah", "yep", "sure", "confirm", "confirmed", "goahead", "doit", "ofcourse", "alright", "absolutely",
   )
 
   /** Le parole che accompagnano un si' senza cambiarlo: la cortesia, il nome di Aria, il verbo dell'azione ripetuto. */
@@ -42,18 +43,22 @@ object YesNo {
     "chiama", "chiamalo", "chiamala", "manda", "mandalo", "mandala", "invia", "invialo", "inviala", "crea", "crealo", "creala",
     "aggiungi", "aggiungilo", "aggiungila", "metti", "mettilo", "mettila", "dimentica", "dimenticalo", "dimenticala", "dimenticali", "dimenticale",
     "spegni", "spegnila", "spegnilo", "accendi", "accendilo", "accendila",
+    "please", "thanks", "thank", "you",
   )
-  private val no = setOf("no", "annulla", "ferma", "fermati", "lascia", "niente", "non", "nope", "negativo", "aspetta", "stop", "mai")
+  private val no = setOf("no", "annulla", "ferma", "fermati", "lascia", "niente", "non", "nope", "negativo", "aspetta", "stop", "mai", "dont", "cancel", "wait", "never")
 
   /** Vero per si', falso per no, null se non si capisce. */
   fun parse(text: String): Boolean? {
     val words = java.text.Normalizer.normalize(text.lowercase(), java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
       .replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
       .replace(Regex("\\bva bene\\b"), "vabene").replace(Regex("\\bd accordo\\b"), "daccordo").replace(Regex("\\bcerto che si\\b"), "certo")
-      .replace(Regex("\\bper (favore|piacere)\\b"), "per$1")
+      .replace(Regex("\\bper (favore|piacere)\\b"), "per$1").replace(Regex("\\bgo ahead\\b"), "goahead").replace(Regex("\\bdo it\\b"), "doit")
+      .replace(Regex("\\bof course\\b"), "ofcourse").replace(Regex("\\ball right\\b"), "alright").replace(Regex("\\bdon t\\b"), "dont")
       .split(" ").filter { it.isNotEmpty() }
     if (words.isEmpty()) return null
     if (words.any { it in no }) return false
+    // «Sicuro?», «sure?»: chi chiede non ha ancora detto si'.
+    if (text.trimEnd().endsWith('?')) return null
     return if (words.any { it in yes } && words.all { it in yes || it in around }) true else null
   }
 }

@@ -42,23 +42,29 @@ class SttPolicyTest {
     assertFalse(YesNo.parse("non farlo")!!)
   }
 
-  /** 2.0.1 · G1: un si' dentro una frase che dice altro non conferma niente. */
+  /** 2.0.1 · G1: il si' vale solo se tutta la frase e' un assenso; il no resta largo; il resto e' «non ho capito». */
   @Test
   fun yesNeedsTheWholeSentence() {
-    val notYes = listOf(
-      "ok ma alle sei", "sì però prima fammi vedere quali", "come si chiama?", "certo che è tardi", "ma si può annullare?", "vai a casa",
-      "ok ma solo quella di ieri", "sì ma domani", "quanti sono?", "si vede?", "esatto quale?", "certo, dopo", "sì, chiama Luca invece", "ok aspettiamo",
-      "sicuro?", "giusto?", "così così", "silenzio", "grazie Aria", "sì, anzi alle sette", "certo, però cambia il titolo", "sì forse domani",
-      "cosa si cancella esattamente?", "si sente bene?", "se si può fare domani", "sì ma prima fammi vedere quali", "ok solo quello di oggi",
-    )
-    assertEquals(emptyList<String>(), notYes.filter { YesNo.parse(it) == true })
     val yes = listOf(
-      "sì", "si", "Sì.", "Sì, grazie", "sì sì", "ok", "Ok Aria", "va bene", "va bene, grazie", "d'accordo", "D’accordo!", "certo", "certo che sì",
-      "sì cancella pure", "sì, chiamala", "vai pure", "ok procedi", "confermo", "sì per favore", "fallo", "perfetto, vai",
+      "sì", "si", "Sì.", "Sì, grazie", "si grazie", "sì sì", "ok", "Ok Aria", "va bene", "va bene, grazie", "d'accordo", "D’accordo Aria!", "certo",
+      "certo che sì", "certo, procedi pure", "sì cancella pure", "sì, chiamala", "vai pure", "ok procedi", "confermo", "sì, per favore", "fallo",
+      "yes", "Yes, please", "yeah", "sure", "go ahead", "do it", "of course", "okay, thank you", "confirm",
     )
-    assertEquals(emptyList<String>(), yes.filter { YesNo.parse(it) != true })
-    val no = listOf("no", "no grazie", "non farlo", "annulla", "aspetta", "ok no", "sì anzi no", "lascia perdere", "mai")
-    assertEquals(emptyList<String>(), no.filter { YesNo.parse(it) != false })
+    val unclear = listOf(
+      "ok ma alle sei", "sì però prima fammi vedere quali", "come si chiama?", "come si chiama", "certo che è tardi", "ma si può fare domani",
+      "vai a casa", "ok ma solo quella di ieri", "sì ma domani", "quanti sono?", "si vede?", "esatto quale?", "certo, dopo", "sì, chiama Luca invece",
+      "ok aspettiamo", "sicuro?", "sì?", "così così", "silenzio", "grazie Aria", "sì, anzi alle sette", "certo, però cambia il titolo", "sì forse domani",
+      "cosa si cancella esattamente?", "si sente bene?", "se si può fare domani", "ok solo quello di oggi", "", "che ore sono", "forse",
+      "yes but tomorrow", "okay at six", "sure, which one?", "sure?", "what's his name?", "maybe", "yes, call Luke instead",
+    )
+    val no = listOf(
+      "no", "no grazie", "non farlo", "annulla", "aspetta", "ok no", "sì anzi no", "sì però non farlo", "lascia perdere", "ferma", "mai", "si può annullare? no",
+      "no thanks", "don't do it", "Don’t", "cancel", "wait", "never mind", "stop", "yes, no, wait",
+    )
+    assertTrue("la tavola chiesta: almeno 40 frasi", (yes + unclear + no).toSet().size >= 40)
+    val wrong = yes.filter { YesNo.parse(it) != true }.map { "sì: $it" } + unclear.filter { YesNo.parse(it) != null }.map { "non capito: $it" } +
+      no.filter { YesNo.parse(it) != false }.map { "no: $it" }
+    assertEquals(emptyList<String>(), wrong)
   }
 
   @Test
