@@ -1449,7 +1449,14 @@ class AssistantEngine @Inject constructor(
     val fencedFail = run.fenced
     run.used?.let { dropUncommitted(it, run.turnBase, run.summaryBefore) }
     if (fencedFail) run.savedConversationId?.let { memoryConversations.remove(it) }
-    val partial = if (fencedFail) null else (run.live.value as? AssistantState.Answering)?.partial
+    // 2.0.2: su disco resta solo il testo che c'e' ancora a schermo. Il salvataggio ogni 300 ms si ferma qui sotto, e un testo
+    // ritirato un attimo prima (un preambolo, una risposta tagliata) restava nella chat accanto all'errore. Una risposta vuota,
+    // incompleta o bloccata non ha un testo da tenere (engine R39.5). Vuoto = si toglie, null = non si tocca (turno riservato).
+    val partial = when {
+      fencedFail -> null
+      e.reason == dev.antigravity.fluidengine.ai.orchestrator.SwitchReason.EMPTY_ANSWER || e.kind == FailureKind.BLOCKED -> ""
+      else -> (run.live.value as? AssistantState.Answering)?.partial.orEmpty()
+    }
     withContext(NonCancellable) { run.persister?.cancelAndJoin() }
     // Correzioni dopo il collaudo (riga 3): l'istante in cui le domande tornano (l'ora del fallimento piu' l'attesa detta dal
     // servizio), salvato col run: la frase del limite del giorno lo rilegge uguale da viva e salvata.
@@ -1457,7 +1464,7 @@ class AssistantEngine @Inject constructor(
     val detail = FailureDetail(e.provider, e.reason, e.error?.httpCode, e.error?.providerMessage,
       retryAtMillis = waitSec?.let { System.currentTimeMillis() + it * 1_000L })
     run.turn?.let { started -> closeFailed(run.sessionGeneration, started, e.kind, partial, run.now, e.error?.message ?: e.kind.name, run.traced, run.used.takeUnless { fencedFail || run.locked }, detail, e.switches, run.imageInterpretations.toList(), interruptedMark(run)) }
-    run.live.value = AssistantState.Failed(run.question, e.kind, e.error, e.retryAfterSec, partial, provider = e.provider, reason = e.reason)
+    run.live.value = AssistantState.Failed(run.question, e.kind, e.error, e.retryAfterSec, partial?.ifBlank { null }, provider = e.provider, reason = e.reason)
     // C3: il caso si sceglie qui, dove c'e' ancora l'errore del servizio; nel risultato va solo il caso, mai il testo.
     val classified = dev.pampa.pampai.core.assistant.chat.AriaFailures.classify(e.kind, e.retryAfterSec, e.provider, e.error)
     return ExecutionResult(run.savedConversationId ?: -1L, run.question, null, e.kind, cancelled = false,

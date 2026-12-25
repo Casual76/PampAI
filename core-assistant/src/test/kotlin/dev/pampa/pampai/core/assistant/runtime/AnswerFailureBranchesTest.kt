@@ -257,6 +257,36 @@ class AnswerFailureBranchesTest {
   }
 
   /**
+   * 2.0.2 · Il modello scrive due parole, chiama uno strumento e poi non risponde. Le due parole a schermo non ci sono gia'
+   * piu': non devono restare nella chat salvata accanto all'errore, ne' tornare al modello come una risposta.
+   */
+  @Test fun `testo ritirato - non resta accanto all'errore`() = runBlocking {
+    val calls = java.util.concurrent.atomic.AtomicInteger()
+    World(Service(200) {
+      flow {
+        if (calls.incrementAndGet() == 1) {
+          emit(chunk("Controllo subito quello che mi hai chiesto."))
+          // Piu' di un giro del salvataggio parziale (300 ms): le parole sono gia' su disco.
+          delay(1_000)
+          emit(TOOL_CALL)
+          emit(TOOL_STOP)
+        } else emit(STOP)
+      }
+    }.also { service = it }).use { w ->
+      val cid = w.conversation()
+      val result = withTimeout(60_000) { w.engine().execute(w.request(cid), 1) }
+      assertTrue("le parole si erano viste", w.states.any { it is AssistantState.Answering && "Controllo" in it.partial })
+      assertNull(result.answer)
+      assertEquals(FailureKind.PROVIDER, result.failure)
+      val saved = w.savedAnswer(cid)
+      assertEquals(MessageStatus.FAILED, saved.status)
+      assertEquals(dev.antigravity.fluidengine.ai.orchestrator.SwitchReason.EMPTY_ANSWER, w.savedRun(cid, saved.id).failure?.reason)
+      assertEquals("", saved.text)
+      assertNull((w.states.last() as AssistantState.Failed).partial)
+    }
+  }
+
+  /**
    * F12.pampai.6b2 (§ 3.2, § 9.2.5) · Dal motore vero: il servizio finto scrive nello stesso testo il blocco Python con
    * `np.array([[1, 2]])` e il marcatore `[[apri:Meteo]]` in fondo. In Room il codice e' intero, il chip c'e', il marcatore no,
    * e il `Done` ha lo stesso testo di Room. Senza la riparazione `ChipParser` salvava `np.array()`.
@@ -317,6 +347,8 @@ class AnswerFailureBranchesTest {
   companion object {
     private const val COMPLETION = """{"id":"prova","model":"prova","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"""
     private const val PARTIAL = """{"id":"prova","model":"prova","choices":[{"index":0,"delta":{"role":"assistant","content":"un pezzo di risposta lungo piu di ventiquattro lettere"}}]}"""
+    private const val TOOL_CALL = """{"id":"prova","model":"prova","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"strumento_di_prova","arguments":"{}"}}]}}]}"""
+    private const val TOOL_STOP = """{"id":"prova","model":"prova","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"""
     private const val STOP = """{"id":"prova","model":"prova","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"""
 
     /** Un pezzo dello stream con [content] (le virgolette e gli a capo scritti come JSON). */
