@@ -236,7 +236,18 @@ internal fun <C> mount(
   variant: PampaiVariant,
   raw: RemoteCatalog = gated,
 ): RemoteToolSet<C> =
-  RemoteToolSet.of(mountedCalls(calls, gated, variant, raw), ProvaWrites.offered(variant, gated, raw), host)
+  RemoteToolSet.of(mountedCalls(calls, gated, variant, raw), ProvaWrites.offered(variant, gated, raw).withoutNotReady(), host)
+
+/**
+ * Uscita 2.0.0 · Le azioni di un'app che da qui non possono ancora riuscire. Per creare, rinominare o riempire una playlist Aria
+ * deve prima leggere l'account e la playlist, ma in una domanda d'azione quelle letture sono vietate (`TurnPrivacy.read`): si
+ * fallirebbe **dopo** il si' della persona. Finche' non funzionano non si offrono, e Aria dice subito che non puo'.
+ * Per rimetterle basta togliere questo filtro.
+ */
+private val NOT_READY = mapOf("fluidify" to setOf("playlist_create", "playlist_rename", "playlist_append"))
+
+private fun RemoteCatalog.withoutNotReady(): RemoteCatalog =
+  NOT_READY[domain]?.let { names -> copy(tools = tools.filterNot { it.name in names }) } ?: this
 
 /** Le chiamate verso l'ospite di [gated] che il set montato usa: con la guardia delle scritture nella PampAI di prova. */
 internal fun mountedCalls(
