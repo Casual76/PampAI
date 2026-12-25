@@ -12,6 +12,8 @@ import dev.pampa.pampai.core.assistant.assist.FakeBridge
 import dev.pampa.pampai.core.assistant.assist.appSet
 import dev.pampa.pampai.core.assistant.bridge.AriaRemoteToolHost
 import dev.pampa.pampai.core.assistant.settings.SettingWorld
+import dev.pampa.pampai.core.assistant.settings.args
+import dev.pampa.pampai.core.assistant.tools.aria.ImpostaTool
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -65,6 +67,17 @@ class OnScreenConfirmationTest {
     val (_, touchOnly, _) = asked(false) { tool.run(JsonObject(emptyMap()), it, ToolExecution("op-prova")) }
     assertTrue(touchOnly)
     assertTrue("ha detto no: non parte niente", bridge.runs.isEmpty())
+  }
+
+  /** Le cancellazioni totali di `imposta` non si annullano: solo col tocco. E il foglio non inventa una fonte letta. */
+  @Test
+  fun totalDeletionsWaitForTheScreen() {
+    for (key in listOf("cancella_cronologia", "cancella_ricordi", "cancella_dalle_app")) {
+      val (pending, touchOnly, out) = asked(false) { ImpostaTool().run(args(key, "tutto"), it) }
+      assertTrue("$key: solo col tocco", touchOnly)
+      assertFalse("$key: ${pending.detail}", pending.detail.orEmpty().contains("letto"))
+      assertNotNull(out)
+    }
   }
 
   /** Quello che resta sul telefono e si puo' rifare si conferma ancora a voce. */
