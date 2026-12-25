@@ -251,6 +251,33 @@ class PersonalityStoreTest {
     }
   }
 
+  /** 2.0.1 · U1: un file che c'e' ma per un attimo non si apre non vale «non c'e' mai stato»: niente si riscrive sopra. */
+  @Test fun fileThatDoesNotOpenIsNotAMissingFile() = runBlocking {
+    val dir = Files.createTempDirectory("personalita-occupata").toFile()
+    try {
+      val keystore = MemoryVaultKeystore()
+      val applied = vaultStore(dir, keystore).aria(PersonalitySection.IMPARATO, "", "Ti piace il jazz.") as PersonalityApplyResult.Applied
+      val history = dir.walkTopDown().first { it.isFile && it.name.startsWith("soul-history.json") }
+      val bytes = history.readBytes()
+      // Al suo posto qualcosa che esiste e non si apre: `FileInputStream` lancia FileNotFoundException, come con EMFILE o EACCES.
+      assertTrue(history.delete() && history.mkdir())
+
+      val busy = vaultStore(dir, keystore)
+      busy.currentSoulForPrompt()
+      assertNotNull("Un errore di apertura non e' un file assente", busy.state.value.readOnlyProblem)
+      assertEquals("read_only", (busy.restoreDefault(day1) as PersonalityWriteResult.Refused).code)
+
+      assertTrue(history.delete())
+      history.writeBytes(bytes)
+      busy.retry()
+      assertNull(busy.state.value.readOnlyProblem)
+      assertEquals(applied.newSoul, busy.currentSoulForPrompt())
+      assertEquals(applied.versionId, busy.state.value.history.first().id)
+    } finally {
+      dir.deleteRecursively()
+    }
+  }
+
   @Test fun corruptVaultIsReadOnlyWithoutWipe() = runBlocking {
     val dir = Files.createTempDirectory("personalita-rotta").toFile()
     try {
