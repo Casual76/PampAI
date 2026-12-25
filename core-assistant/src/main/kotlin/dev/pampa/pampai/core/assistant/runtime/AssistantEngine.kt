@@ -935,13 +935,15 @@ class AssistantEngine @Inject constructor(
     val saved = earlier.tools.mapTo(HashSet()) { it.name }
     val tools = toolNames.filter { it !in saved }.map { PampaiToolTrace(it, "", 0L, ok = true, chars = 0, preview = "") } + earlier.tools
     val exchanges = history.conversation.exchanges
+    val userQuestions = exchanges.map { it.question }
     return EarlierMessages(
       readSource = firstOfOthers(listOfNotNull(sourceOf(tools) { ProfileFieldLabels.appLabel(context, it) }) + earlier.interruptedSources),
       shared = earlier.shared,
       attached = history.parts.isEmpty() && exchanges.any { it.attachments.isNotEmpty() },
-      texts = exchanges.map { it.question } +
+      texts = userQuestions +
         exchanges.flatMap { it.messages }.filterIsInstance<Message.ToolResult>().filter { it.name in ADDRESS_TOOLS }.map { it.content },
       addresses = earlier.addresses,
+      userTexts = userQuestions,
     )
   }
 

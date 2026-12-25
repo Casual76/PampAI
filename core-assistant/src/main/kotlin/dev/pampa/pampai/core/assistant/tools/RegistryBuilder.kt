@@ -216,7 +216,7 @@ class RegistryHolder @Inject constructor(
     val guarded = local.map { guardLegacySourceRead(it) }
     val tools = guarded.map {
       TracedTool(it, provaReceipt = if (variant.testBuild && !it.isAction) provaReceipts[it.name] else null)
-    } + sets.flatMap { set -> set.tools.map { TracedTool(it, app = set.catalog.appLabel, appPackage = set.catalog.packageName) } }
+    } + sets.flatMap { set -> set.tools.map { TracedTool(guardPlaylistAppend(it), app = set.catalog.appLabel, appPackage = set.catalog.packageName) } }
     // Solo i gruppi che hanno davvero dei tool (e i loro padri): una sottocategoria vuota nel
     // menu' del modello e' una porta su una stanza vuota.
     val declared = declaredGroups(tools, sets)

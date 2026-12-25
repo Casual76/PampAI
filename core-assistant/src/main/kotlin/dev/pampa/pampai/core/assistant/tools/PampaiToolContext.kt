@@ -54,6 +54,8 @@ class EarlierMessages(
   val texts: List<String> = emptyList(),
   /** Le pagine web fonti delle risposte. */
   val addresses: List<String> = emptyList(),
+  /** Solo i messaggi scritti (o condivisi) dalla persona ancora in vista, senza risposte di Aria ne' risultati degli strumenti. */
+  val userTexts: List<String> = emptyList(),
 )
 
 /**
@@ -295,7 +297,18 @@ class PampaiToolContext private constructor(
       seen.addText(quotedText)
       earlier.addresses.forEach(seen::add)
       earlier.texts.forEach(seen::addText)
+      earlier.userTexts.forEach(seen::addText)
     }
+  }
+
+  /**
+   * Solo i testi scritti o condivisi dalla persona (domanda corrente, testo condiviso e messaggi precedenti ancora in vista):
+   * mai pagine web, risultati di strumenti o risposte di Aria.
+   */
+  internal fun userWrittenTexts(): List<String> = buildList {
+    if (userQuestion.isNotEmpty()) add(userQuestion)
+    if (quotedText.isNotEmpty()) add(quotedText)
+    addAll(earlier.userTexts)
   }
 
   /** Gli avvisi della memoria prodotti dagli strumenti in questo turno (`ricorda`). */

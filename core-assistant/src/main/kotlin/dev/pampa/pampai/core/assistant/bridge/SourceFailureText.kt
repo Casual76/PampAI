@@ -36,6 +36,8 @@ internal object SourceFailureText {
       "Non riesco a verificare l'account dell'app collegata: non ho letto niente. Controlla l'accesso nell'app e riprova.",
     "account_mismatch" to
       "L'account indicato non è quello collegato all'app: non ho letto niente.",
+    "invalid_tracks" to
+      "Non ho aggiunto il brano alla playlist: l'indirizzo Spotify non esiste o non è valido. Controlla il link e riprova.",
   )
 
   /** Quando la fonte non dice di piu': mai il codice. */
