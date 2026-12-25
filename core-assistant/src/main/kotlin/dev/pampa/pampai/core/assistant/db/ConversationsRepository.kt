@@ -579,6 +579,9 @@ class ConversationsRepository internal constructor(
   /** [observeUtilityChatIds] adesso: per chi deve dimenticarle dalla memoria. */
   suspend fun utilityChatIds(): List<Long> = observeUtilityChatIds().first()
 
+  /** Tutte le chat che ci sono adesso, anche temporanee e «Dalle app»: per cancellare solo quelle di un certo momento. */
+  suspend fun allIds(): Set<Long> = conversationDao.allIds().toSet()
+
   suspend fun createConversation(title: String, nowMillis: Long, source: String = "app", temporary: Boolean = false): Long =
     conversationDao.insert(ConversationEntity(title = title.take(80), createdAtMillis = nowMillis, updatedAtMillis = nowMillis, source = source, temporary = temporary))
 
@@ -1618,9 +1621,13 @@ class ConversationsRepository internal constructor(
         if (setAside.isSuccess && setAside.getOrNull() == null) listOf(File(context.filesDir, "attachments")) else mine.map(::File)
       shareProvenance.clearAll()
       runCatching { shareFiles.deleteAll() }
-      // 2.0.2 (engine E-333): anche le mappe guardate e la cache, e se qualcosa resta la chat lo dice.
-      if (!leftovers.clearAll(attachments)) cleanupNoticeFlow.value = dev.pampa.pampai.core.assistant.chat.ChatLeftovers.SOMETHING_LEFT
+      clearLeftovers(attachments)
     }
+  }
+
+  /** 2.0.2 (engine E-333) · Con «tutto» se ne vanno anche le mappe guardate e la cache; se qualcosa resta la chat lo dice. */
+  suspend fun clearLeftovers(attachments: List<File> = emptyList()) = withContext(Dispatchers.IO) {
+    if (!leftovers.clearAll(attachments)) cleanupNoticeFlow.value = dev.pampa.pampai.core.assistant.chat.ChatLeftovers.SOMETHING_LEFT
   }
 
   private fun userMessage(conversationId: Long, text: String, mode: AskMode, now: Long, parentId: Long?) = MessageEntity(

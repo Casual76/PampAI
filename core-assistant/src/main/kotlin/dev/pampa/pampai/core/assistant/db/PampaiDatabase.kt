@@ -242,6 +242,10 @@ interface ConversationDao {
   @Query("SELECT id FROM conversations WHERE `temporary` = 1")
   suspend fun temporaryIds(): List<Long>
 
+  /** Tutte le chat che ci sono adesso, di ogni tipo. */
+  @Query("SELECT id FROM conversations")
+  suspend fun allIds(): List<Long>
+
   @Insert
   suspend fun insert(entity: ConversationEntity): Long
 

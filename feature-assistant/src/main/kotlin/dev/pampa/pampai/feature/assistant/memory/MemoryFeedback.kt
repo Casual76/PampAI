@@ -14,7 +14,11 @@ internal object MemoryFeedback {
   const val READ_ONLY = "La cassaforte è in sola lettura: nessuna modifica salvata."
   const val UNDO_EXPIRED = "Non è più possibile annullare questa modifica."
 
+  /** R39.5 (E-317): fra la domanda e il sì quel ricordo è cambiato; la domanda resta, col testo di adesso. */
+  const val CHANGED_MEANWHILE = "Intanto quel ricordo è cambiato: guarda che cosa sostituirebbe e scegli di nuovo."
+
   fun forAnswerOutcome(result: String): String? = when (result) {
+    AiMemoryProposalResult.OutcomePending -> CHANGED_MEANWHILE
     AiMemoryProposalResult.OutcomeNotFound -> EXPIRED
     AiMemoryProposalResult.OutcomeRefused -> SECRET_REFUSED
     AiMemoryProposalResult.OutcomeExcluded -> EXCLUDED

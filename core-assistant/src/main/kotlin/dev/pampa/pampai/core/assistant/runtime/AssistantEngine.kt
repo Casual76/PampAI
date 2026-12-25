@@ -534,7 +534,7 @@ class AssistantEngine @Inject constructor(
     ) return null
     if (request.attachments.isNotEmpty() || run.quotes || !SettingUndoPhrases.matches(run.words)) return null
     if (conversations.conversation(turn.conversationId)?.temporary == true) return null
-    return settingChanges.voiceUndo(turn.conversationId, turn.historyLeafId)?.reply
+    return settingChanges.voiceUndo(turn.conversationId, turn.historyLeafId, turn.questionId)?.reply
   }
 
   /** F12.pampai.20b · Le cancellazioni di `imposta`, come la pagina «Conversazioni»: la chat aperta, la memoria del processo, Room. */

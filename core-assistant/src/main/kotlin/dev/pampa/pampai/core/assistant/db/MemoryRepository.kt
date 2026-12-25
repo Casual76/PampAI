@@ -593,6 +593,9 @@ class MemoryRepository private constructor(
         sync.settleAsk(ask.text, MemoryRoomSync.FORGOTTEN)
       }
       val outcome = book.answer(noticeId, accept, exclude)
+      // R39.5 (E-317): il ricordo da sostituire e' cambiato dopo la domanda. Niente e' stato scritto: la domanda resta aperta e
+      // dice quello di adesso, quindi anche Room e la ricerca la tengono in attesa.
+      if (outcome.result == AiMemoryProposalResult.OutcomePending) return@withLock outcome
       pendingEvidenceApps.remove(noticeId)
       if (ask != null && accept) {
         val saved = outcome.memory

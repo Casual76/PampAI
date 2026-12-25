@@ -190,6 +190,10 @@ class ImpostaTool : AiTool<PampaiToolContext> {
     explicit: Boolean,
   ): ToolOutput {
     val sourceLabel = request.sourceLabel
+    val question = executor.questionOf(ctx.messageId)
+    question?.let { executor.undoneForSameQuestion(it, ctx.messageId) }?.let { done ->
+      return ToolText.output { line("già fatto", "per questa domanda avevo già annullato: ${done.summary}") }
+    }
     val candidate = executor.peekLatestUndo(ctx.conversationId, key)
       ?: return executor.changes.problem()?.let { refused(it) } ?: refused("in questa chat non c'è un cambio da annullare.")
     if (candidate.key == "come_risponde" && reading.kind == PersonalityProvenance.Kind.OTHERS_MESSAGES && !explicit) {
@@ -197,7 +201,7 @@ class ImpostaTool : AiTool<PampaiToolContext> {
     }
     // B-1: ripristinare una voce di Classe B (freeOnly=false, tetto_spesa, modello a pagamento, consenso_app) chiede sempre un tocco.
     executor.undoConfirmation(candidate, request.afterReading)?.let { confirm -> ask(ctx, confirm, request)?.let { return it } }
-    return when (val result = executor.undo(candidate.id)) {
+    return when (val result = executor.undo(candidate.id, question, ctx.messageId)) {
       is SettingUndoResult.Undone -> {
         ctx.markSettingChange()
         if (sourceLabel != null) {

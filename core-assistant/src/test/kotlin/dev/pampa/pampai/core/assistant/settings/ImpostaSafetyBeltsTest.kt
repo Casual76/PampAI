@@ -1,6 +1,7 @@
 package dev.pampa.pampai.core.assistant.settings
 
 import dev.antigravity.fluidengine.ai.orchestrator.AskMode
+import dev.antigravity.fluidengine.ai.orchestrator.ConfirmationOutcome
 import dev.antigravity.fluidengine.ai.tools.ToolArgumentValidator
 import dev.pampa.pampai.core.assistant.durable.DurableFoundation
 import dev.pampa.pampai.core.assistant.durable.ProfileItem
@@ -16,6 +17,7 @@ import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -251,6 +253,62 @@ class ImpostaSafetyBeltsTest {
     assertFalse(w.impose(w.ctx(conversationId = chat, messageId = msgId), "suggerimenti", flip("followUps")).refused())
     w.now += SettingChangeExecutor.VOICE_WINDOW_MILLIS + 1_000L
     assertNull("oltre 5 minuti non annulla in silenzio", w.executor.voiceUndo(chat, msgId))
+    undoAll()
+  }
+
+  /**
+   * 2.0.2 · G2: la cancellazione aspetta la fine della risposta; una chat cominciata intanto non c'era quando ha detto si'. Le
+   * mappe guardate e la cache (engine E-333) se ne vanno lo stesso: non si sa di chi sono, e si rifanno.
+   */
+  @Test fun deleteHistorySparesChatsBornAfterTheYes() = runBlocking {
+    SettingWorld(ConfirmationOutcome.CONFIRMED).use { w ->
+      val old = w.chat("Vecchia")
+      val current = w.chat("Da qui")
+      val ctx = w.ctx(conversationId = current, messageId = w.answer(current))
+      assertFalse(w.impose(ctx, "cancella_cronologia").refused())
+      val born = w.chat("Nata dopo il si'")
+      w.answer(born)
+      val postcard = java.io.File(w.app.cacheDir, "fluid-map/abc.img").apply { parentFile!!.mkdirs(); writeText("prova") }
+      ctx.drainAfterTurn().forEach { it() }
+      assertNull(w.conversations.conversation(old))
+      assertNull(w.conversations.conversation(current))
+      assertNotNull("cominciata dopo il si'", w.conversations.conversation(born))
+      assertEquals(2, w.conversations.observeMessages(born).first().size)
+      assertFalse(postcard.exists())
+    }
+  }
+
+  /** 2.0.2 · G5: cambio, poi una risposta che ha fatto altro (un timer), poi «annulla»: non si tocca il cambio di prima. */
+  @Test fun voiceUndoLeavesAnOlderChangeAlone() = runBlocking {
+    val chat = w.chat()
+    assertFalse(w.impose(w.ctx(conversationId = chat, messageId = w.answer(chat)), "suggerimenti", flip("followUps")).refused())
+    val changed = components.read("followUps")
+    val timer = w.answer(chat, "Metti un timer di 10 minuti")
+    assertNull("«annulla» parla del timer: lo capisce il modello", w.executor.voiceUndo(chat, timer))
+    assertEquals(changed, components.read("followUps"))
+    undoAll()
+  }
+
+  /** 2.0.2 · G6: «Riprova» sulla domanda «annulla l'ultimo cambio» non annulla anche quello di prima. */
+  @Test fun retryDoesNotUndoTwice() = runBlocking {
+    val chat = w.chat()
+    val prep = w.ctx(conversationId = chat, messageId = w.answer(chat))
+    assertFalse(w.impose(prep, "suggerimenti", flip("followUps")).refused())
+    w.now += 1_000L
+    assertFalse(w.impose(prep, "comandi_rapidi", flip("quickCommands")).refused())
+    val first = components.read("followUps")
+    val asked = w.answer(chat, "Rimetti a posto l'ultima cosa che hai cambiato")
+    assertFalse(w.impose(w.ctx(conversationId = chat, messageId = asked), PampaiSettingCatalog.LAST, action = "annulla").refused())
+    val retry = w.conversations.startTurn(
+      chat, dev.pampa.pampai.core.assistant.db.Anchor.Regenerate(asked), "", AskMode.TEXT, emptyList(), w.now,
+    ).assistantId
+    val out = w.impose(w.ctx(conversationId = chat, messageId = retry), PampaiSettingCatalog.LAST, action = "annulla")
+    assertTrue(out.text, out.text.contains("già annullato"))
+    assertEquals("il cambio prima resta", first, components.read("followUps"))
+    // Una domanda nuova, invece, annulla quello dopo.
+    val again = w.answer(chat, "Annulla anche l'altro")
+    assertFalse(w.impose(w.ctx(conversationId = chat, messageId = again), PampaiSettingCatalog.LAST, action = "annulla").refused())
+    assertTrue(first != components.read("followUps"))
     undoAll()
   }
 

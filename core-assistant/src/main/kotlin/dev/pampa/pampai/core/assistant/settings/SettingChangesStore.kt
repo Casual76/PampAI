@@ -49,6 +49,9 @@ data class SettingChangeRecord(
   val undoneAtMillis: Long? = null,
   val stale: Boolean = false,
   val statusNote: String? = null,
+  /** 2.0.2 · G6: la domanda che l'ha fatto annullare e la risposta che l'ha fatto (null dalla card, o a voce senza modello). */
+  val undoneFor: Long? = null,
+  val undoneBy: Long? = null,
 ) {
   /** Si puo' ancora annullare: reversibile, non annullato e non superato da un cambio piu' recente. */
   val canUndo: Boolean get() = reversible && !undone && !stale

@@ -928,7 +928,8 @@ class ChatViewModel @Inject constructor(
       val message = last?.takeIf { it.status == MessageStatus.FAILED } ?: return
       val questionId = message.parentId ?: message.id
       val registry = registryHolder.catalog.value.registry
-      val acted = asked || message.receipts.isNotEmpty() || tools.any { registry.find(it)?.isAction == true }
+      // `imposta` e `aggiorna_personalita` non sono «azioni» (funzionano anche con le azioni spente), ma cambiano qualcosa: G6.
+      val acted = asked || message.receipts.isNotEmpty() || tools.any { it in CHANGES_WITHOUT_ACTIONS || registry.find(it)?.isAction == true }
       val visible = chatVisible && runtime.appInForeground && runtime.activeConversationId.value == conversationId
       val seconds = AutoRetryPolicy.delaySec(failure, waits, acted, visible, retried = questionId in retriedQuestions) ?: return
       // Nel frattempo e' ripartito qualcosa (una domanda nuova, «Riprova»): niente conto.
@@ -1939,6 +1940,14 @@ class ChatViewModel @Inject constructor(
         }
       }
 
+      // R39.5 (E-317): la domanda e' ancora aperta, ma ora sostituirebbe un testo diverso da quello mostrato: si rimostra.
+      AiMemoryProposalResult.OutcomePending -> {
+        runCatching {
+          conversations.updateMemoryNotice(messageId, noticeId) { old -> outcome.notice?.let { old.copy(previousText = it.previousText) } ?: old }
+        }
+        notices.tryEmit(MemoryFeedback.CHANGED_MEANWHILE)
+      }
+
       AiMemoryProposalResult.OutcomeDeclined -> {
         runCatching {
           conversations.updateMemoryNotice(messageId, noticeId) { it.copy(declined = true, stale = false, statusNote = null) }
@@ -2465,6 +2474,11 @@ class ChatViewModel @Inject constructor(
   }
 
   companion object {
+    /** Gli strumenti che cambiano qualcosa senza essere «azioni»: dopo di loro la domanda non riparte da sola (G6). */
+    private val CHANGES_WITHOUT_ACTIONS = setOf(
+      dev.pampa.pampai.core.assistant.tools.aria.ImpostaTool.NAME,
+      dev.pampa.pampai.core.assistant.tools.aria.AggiornaPersonalitaTool.NAME,
+    )
     private const val TAG = "ChatViewModel"
     private const val SOURCE_APP = "app"
     private const val SOURCE_SHARE = "share"

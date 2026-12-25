@@ -150,6 +150,17 @@ class AutoRetryTest {
     assertNull(f.vm.autoRetry.value)
   }
 
+  /** 2.0.1 · G6: `imposta` non e' un'«azione», ma rifare «annulla l'ultimo cambio» ne annullerebbe un altro. */
+  @Test
+  fun noRetryAfterASettingChange() {
+    for (tool in listOf("imposta", "aggiorna_personalita")) {
+      val f = fixture()
+      f.runtimeState.value = AssistantState.Working("Domanda di prova", 1, 6, "tool", 0, ProviderId.GROQ, ModelTier.CHAT, tool)
+      f.runtimeState.value = limit(75)
+      assertNull(tool, f.vm.autoRetry.value)
+    }
+  }
+
   @Test
   fun noRetryWithTheChatInBackground() {
     val f = fixture()

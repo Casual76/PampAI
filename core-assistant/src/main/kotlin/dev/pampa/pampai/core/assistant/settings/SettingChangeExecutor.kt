@@ -170,6 +170,13 @@ class SettingChangeExecutor(
     return applied(record, plan)
   }
 
+  /** Tutta la cronologia, come la pagina «Conversazioni»; se dopo il si' e' nata una chat nuova, solo le chat [chosen]. */
+  private suspend fun deleteChats(chosen: Set<Long>) {
+    if ((conversations.allIds() - chosen).isEmpty()) return cleanup.deleteAll()
+    chosen.forEach { cleanup.deleteConversation(it) }
+    conversations.clearLeftovers()
+  }
+
   private suspend fun runOp(op: SettingOp, request: SettingRequest, defer: (suspend () -> Unit) -> Unit): Boolean = try {
     when (op) {
       is SettingOp.OpenPage -> ports.openSettingsPage(op.page, request.surface).let { true }
@@ -180,7 +187,12 @@ class SettingChangeExecutor(
       } else {
         cleanup.deleteConversation(op.conversationId).let { true }
       }
-      SettingOp.DeleteAllChats -> defer { cleanup.deleteAll() }.let { true }
+      SettingOp.DeleteAllChats -> {
+        // 2.0.2 · G2: si cancella a risposta chiusa, ma il si' valeva per le chat di adesso.
+        val chosen = conversations.allIds()
+        defer { deleteChats(chosen) }
+        true
+      }
       SettingOp.ForgetMemories -> ports.forgetAllMemories()
       is SettingOp.ClearAssist -> ports.clearAssistHistory(op.packageName)
       is SettingOp.ForgetApp -> ports.forgetApp(op.packageName)
@@ -209,7 +221,26 @@ class SettingChangeExecutor(
 
   // ── Annulla ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
-  suspend fun undo(changeId: String): SettingUndoResult = mutex.withLock { undoLocked(changeId) }
+  /**
+   * Annulla il cambio [changeId]. [question] e [byMessage]: la domanda e la risposta che l'hanno chiesto, quando non e' un
+   * tocco sulla card ([undoneForSameQuestion]).
+   */
+  suspend fun undo(changeId: String, question: Long? = null, byMessage: Long? = null): SettingUndoResult = mutex.withLock {
+    val result = undoLocked(changeId)
+    if (result !is SettingUndoResult.Undone || question == null) return@withLock result
+    SettingUndoResult.Undone(changes.update(changeId) { it.copy(undoneFor = question, undoneBy = byMessage) } ?: result.record)
+  }
+
+  /** La domanda a cui risponde il messaggio [messageId]: la stessa per una risposta e per i suoi «Riprova». */
+  suspend fun questionOf(messageId: Long?): Long? = messageId?.let { id -> runCatching { conversations.message(id)?.parentId }.getOrNull() }
+
+  /**
+   * 2.0.2 · G6: il cambio che un'altra risposta alla stessa domanda ha gia' annullato («Riprova», il riprovo da solo,
+   * «Rigenera»): rifare la domanda non deve annullare anche quello di prima. Nella stessa risposta se ne possono annullare
+   * piu' d'uno.
+   */
+  suspend fun undoneForSameQuestion(question: Long, byMessage: Long?): SettingChangeRecord? =
+    changes.all().firstOrNull { it.undone && it.undoneFor == question && it.undoneBy != byMessage }
 
   private suspend fun undoLocked(changeId: String): SettingUndoResult {
     val record = changes.get(changeId)
@@ -374,28 +405,27 @@ class SettingChangeExecutor(
 
   /**
    * L'«annulla» detto subito dopo (a voce o scritto): i cambi annullabili dell'ultima risposta di Aria ([lastAssistantMessageId])
-   * o, se non ce ne sono, l'ultimo gruppo di cambi di questa chat negli ultimi 5 minuti (C-1: finestra sempre rispettata, e
-   * nessuna voce il cui ripristino rientra nella Classe B viene annullata senza tocco). Null se non c'e' niente di sicuro da
-   * annullare: la domanda prosegue come sempre.
+   * negli ultimi 5 minuti (C-1: finestra sempre rispettata, e nessuna voce il cui ripristino rientra nella Classe B viene
+   * annullata senza tocco). Null se non c'e' niente di sicuro da annullare: la domanda prosegue come sempre.
+   *
+   * 2.0.2 · G5: se l'ultima risposta non ha cambiato impostazioni, «annulla» parla d'altro (il timer appena messo): lo capisce
+   * il modello. Prima si annullava comunque l'ultimo cambio della chat. [question] e' il messaggio con cui l'ha chiesto (G6).
    */
-  suspend fun voiceUndo(conversationId: Long, lastAssistantMessageId: Long?): VoiceUndoOutcome? {
+  suspend fun voiceUndo(conversationId: Long, lastAssistantMessageId: Long?, question: Long? = null): VoiceUndoOutcome? {
     if (changes.problem() != null) return null
     val now = clock()
     val recent = changes.all().filter {
       it.conversationId == conversationId && it.canUndo && (now - it.atMillis) in 0..VOICE_WINDOW_MILLIS
     }
     if (recent.isEmpty()) return null
-    val onLast = lastAssistantMessageId?.let { id -> recent.filter { it.messageId == id } }.orEmpty()
-    val rawBatch = onLast.ifEmpty {
-      val newest = recent.first()
-      recent.filter { it.messageId == newest.messageId }
-    }
+    val last = lastAssistantMessageId ?: recent.first().messageId
+    val rawBatch = recent.filter { it.messageId == last }
     val batch = rawBatch.filter { undoConfirmation(it) == null }
     if (batch.isEmpty()) return null
     var done = 0
     var problem: String? = null
     for (record in batch) {
-      when (val result = undo(record.id)) {
+      when (val result = undo(record.id, question)) {
         is SettingUndoResult.Undone -> done++
         is SettingUndoResult.Stale -> problem = problem ?: result.message
         is SettingUndoResult.Failed -> problem = problem ?: result.message
