@@ -687,21 +687,31 @@ class MemoryRepository private constructor(
     correct("legacy-$id", text)
   }
 
-  /** Cancella i fatti che contengono queste parole: torna quanti. */
-  suspend fun removeMatching(query: String): Int {
-    val book = readyBookOrNull()
-    if (vault != null) {
-      if (book == null) return 0
-      val matches = book.memories.value.filter { Text.matches(query, it.text) }
-      var removed = 0
-      for (m in matches) {
-        if (forget(m.id)) removed++
-      }
-      return removed
+  /** Un ricordo trovato per parole, come lo si mostra a chi deve dire si' prima di perderlo. */
+  data class Match(val id: String, val text: String)
+
+  /** 2.0.1 · U3: i ricordi che contengono tutte le parole di [query], intere. Si mostrano prima di [forgetShown]. */
+  suspend fun matching(query: String): List<Match> {
+    val all = if (vault != null) {
+      readyBookOrNull()?.memories?.value.orEmpty().map { Match(it.id, it.text) }
+    } else {
+      dao.listAll().map { Match("legacy-${it.id}", it.text) }
     }
-    val matches = dao.listAll().filter { Text.matches(query, it.text) }
-    matches.forEach { dao.markForgotten(it.id) }
-    return matches.size
+    return all.filter { Text.matchesWholeWords(query, it.text) }
+  }
+
+  /**
+   * 2.0.1 · U3: dimentica proprio i ricordi [shown], quelli della conferma. Uno cambiato nel frattempo resta: il si' valeva
+   * per il testo di prima. Torna quanti.
+   */
+  suspend fun forgetShown(shown: List<Match>): Int {
+    var removed = 0
+    for (m in shown) {
+      val book = readyBookOrNull()
+      if (vault != null && book?.memories?.value?.none { it.id == m.id && it.text == m.text } != false) continue
+      if (forget(m.id)) removed++
+    }
+    return removed
   }
 
   suspend fun clear() {

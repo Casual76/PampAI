@@ -24,6 +24,9 @@ import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -207,6 +210,22 @@ class MemoryVault private constructor(
     onAlreadyApplied: () -> T,
     prepareRoom: suspend () -> Unit = {},
     removeIntentOnPrepareFail: Boolean = false,
+    applyOnReady: suspend (AiMemoryBook) -> T,
+  ): T {
+    // 2.0.1 · U6: chi e' qui ha gia' detto si'. Se «Stop» fermasse la revoca a meta', l'intento resterebbe nel registro con
+    // la cassaforte ancora aperta, e alla riapertura cancellerebbe anche i ricordi scritti dopo quel si'.
+    currentCoroutineContext().ensureActive()
+    return withContext(NonCancellable) {
+      applyDurableIntent(intent, onUnreadable, onAlreadyApplied, prepareRoom, removeIntentOnPrepareFail, applyOnReady)
+    }
+  }
+
+  private suspend fun <T> applyDurableIntent(
+    intent: MemoryIntent,
+    onUnreadable: suspend () -> T,
+    onAlreadyApplied: () -> T,
+    prepareRoom: suspend () -> Unit,
+    removeIntentOnPrepareFail: Boolean,
     applyOnReady: suspend (AiMemoryBook) -> T,
   ): T {
     if (stateFlow.value is MemoryVaultState.NotOpened) openLocked(retryIfUnreadable = false)

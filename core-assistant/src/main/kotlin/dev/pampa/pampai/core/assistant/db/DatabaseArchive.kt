@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.db
 
+import android.content.Context
 import androidx.room.RoomDatabase
 import dev.pampa.pampai.core.assistant.di.DatabaseLock
 import dev.pampa.pampai.core.assistant.di.SQLITE_SUFFIXES
@@ -138,6 +139,13 @@ internal fun startFreshArchive(dir: File, reason: String, now: Long): ArchiveSta
   }
   ArchiveState("pampai-$n.db", previous).also { writeAtomically(archiveStateFile(dir), encode(it)) }
 }
+
+/**
+ * 2.0.1 · U7: quando la persona ha scelto l'ultima volta «Ricomincia con un archivio nuovo», o null se mai. I file di
+ * prima di quell'ora possono essere dell'archivio messo da parte: il database in uso non li conosce.
+ */
+internal fun lastSetAsideMillis(context: Context): Long? =
+  readArchiveState(context.getDatabasePath(PAMPAI_DB_NAME).parentFile!!).setAside.maxOfOrNull { it.atMillis }
 
 /**
  * Gli archivi che ci sono nella cartella (anche solo con un loro file accanto), dal meno al piu' recente

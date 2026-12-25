@@ -229,6 +229,19 @@ object Text {
     return words.all { w -> targetWords.any { it.startsWith(w) } || target.contains(w) }
   }
 
+  /**
+   * 2.0.1 · U3: vero se tutte le parole di [query] sono parole **intere** di [candidate]. Per le cancellazioni: con
+   * [matches] «Roma» prende anche «romanzo» e «cromature». Accenti, maiuscole e punteggiatura non contano.
+   */
+  fun matchesWholeWords(query: String, candidate: String): Boolean {
+    val wanted = wholeWords(query).filter { it.length > 1 || it[0].isDigit() }
+    return wanted.isNotEmpty() && wholeWords(candidate).toSet().containsAll(wanted)
+  }
+
+  private fun wholeWords(text: String): List<String> =
+    Normalizer.normalize(text.lowercase(Locale.ITALIAN), Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
+      .split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
+
   /** Quante parole di [query] compaiono in [candidate]: zero se nessuna. Per la ricerca larga. */
   fun score(query: String, candidate: String): Int {
     val words = normalize(query).split(" ").filter { it.length > 2 }

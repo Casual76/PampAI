@@ -1591,7 +1591,11 @@ class ConversationsRepository internal constructor(
     }
     index { clearConversations() }
     withContext(Dispatchers.IO) {
-      File(context.filesDir, "attachments").deleteRecursively()
+      // 2.0.1 · U7: gli allegati di un archivio messo da parte restano con lui (PA-25), come il suo database.
+      val setAside = runCatching { lastSetAsideMillis(context) }.getOrNull()
+      val attachments = File(context.filesDir, "attachments")
+      if (setAside == null) attachments.deleteRecursively()
+      else attachments.listFiles()?.forEach { if (it.lastModified() > setAside) it.deleteRecursively() }
       shareProvenance.clearAll()
       runCatching { shareFiles.deleteAll() }
     }

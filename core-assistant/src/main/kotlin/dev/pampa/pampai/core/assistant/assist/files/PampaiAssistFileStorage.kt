@@ -3,6 +3,7 @@ package dev.pampa.pampai.core.assistant.assist.files
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileStorage
+import dev.pampa.pampai.core.assistant.db.lastSetAsideMillis
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -38,9 +39,12 @@ class PampaiAssistFileStorage internal constructor(
   private val clock: () -> Long = System::currentTimeMillis,
   private val remover: (File) -> Unit = { Files.deleteIfExists(it.toPath()) },
   private val orphanGraceMillis: Long = ORPHAN_GRACE_MILLIS,
+  /** Quando la persona ha messo da parte l'archivio di prima, o null se mai (U7). */
+  private val setAsideAt: () -> Long? = { null },
 ) : AiAssistFileStorage {
 
-  @Inject constructor(@ApplicationContext context: Context, store: AssistChatStore) : this(File(context.filesDir, ROOT), store)
+  @Inject constructor(@ApplicationContext context: Context, store: AssistChatStore) :
+    this(File(context.filesDir, ROOT), store, setAsideAt = { lastSetAsideMillis(context) })
 
   private val random = SecureRandom()
 
@@ -127,15 +131,20 @@ class PampaiAssistFileStorage internal constructor(
   /**
    * Toglie le copie di `kept/` che nessuna chat tiene ([referencedPaths]), tranne quelle appena create. Una che non se ne
    * va resta in `assist_pending_deletes`. Restituisce quante ne ha tolte.
+   *
+   * 2.0.1 · U7: le copie nate prima di «Ricomincia con un archivio nuovo» sono dell'archivio messo da parte, che resta
+   * intero: si tengono per la loro durata normale ([SET_ASIDE_KEEP_MILLIS]). Se lo stato dell'archivio non si legge, lancia.
    */
   fun sweepOrphans(referencedPaths: Set<String>): Int {
     val referenced = referencedPaths.mapNotNullTo(HashSet()) { runCatching { File(it).canonicalPath }.getOrNull() }
     val now = clock()
+    val setAside = setAsideAt()?.takeIf { now - it < SET_ASIDE_KEEP_MILLIS }
     var removed = 0
     keptDir.listFiles()?.forEach { f ->
       if (!f.isFile) return@forEach
       if (f.canonicalPath in referenced) return@forEach
       if (now - f.lastModified() < orphanGraceMillis) return@forEach
+      if (setAside != null && f.lastModified() <= setAside) return@forEach
       if (runCatching { delete(f.path) }.isSuccess) removed++
     }
     return removed
@@ -160,6 +169,9 @@ class PampaiAssistFileStorage internal constructor(
 
     /** Una copia piu' giovane di cosi' puo' ancora aspettare la sua chat (§ 8.1: la copia e poi la voce). */
     const val ORPHAN_GRACE_MILLIS: Long = 10L * 60_000L
+
+    /** U7 · Quanto si tengono le copie di un archivio messo da parte: 30 giorni, come una copia che nessuno usa piu'. */
+    private const val SET_ASIDE_KEEP_MILLIS = 30L * 24 * 60 * 60 * 1000
   }
 }
 

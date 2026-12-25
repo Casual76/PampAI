@@ -6,7 +6,7 @@ import dev.antigravity.fluidengine.ai.memory.AiMemoryPolicy
 import dev.antigravity.fluidengine.vault.FluidVault
 import dev.antigravity.fluidengine.vault.VaultAccess
 import dev.antigravity.fluidengine.vault.VaultSection
-import java.io.FileNotFoundException
+import dev.pampa.pampai.core.assistant.memory.readTextOrNull
 import java.time.Instant
 import java.time.ZoneId
 import java.util.UUID
@@ -36,11 +36,7 @@ interface PersonalityFiles {
 
 /** I file cifrati della sezione `aria-personality` di [FluidVault] (`VaultAccess.Device()`), separata dalla memoria. */
 class VaultPersonalityFiles(private val section: () -> VaultSection) : PersonalityFiles {
-  override suspend fun read(name: String): String? = try {
-    section().file(name).read().toString(Charsets.UTF_8)
-  } catch (_: FileNotFoundException) {
-    null
-  }
+  override suspend fun read(name: String): String? = section().readTextOrNull(name)
 
   override suspend fun write(name: String, text: String) {
     section().file(name).write(text.toByteArray(Charsets.UTF_8))

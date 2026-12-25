@@ -15,12 +15,14 @@ import dev.antigravity.fluidengine.ai.tools.Schema
 import dev.antigravity.fluidengine.ai.tools.ToolExecution
 import dev.antigravity.fluidengine.ai.tools.ToolOutput
 import dev.antigravity.fluidengine.ai.tools.ToolText
+import dev.pampa.pampai.core.assistant.db.MemoryRepository
 import dev.pampa.pampai.core.assistant.memory.MemoryProvenance
 import dev.pampa.pampai.core.assistant.memory.ProfileFieldLabels
 import dev.pampa.pampai.core.assistant.research.TurnPrivacy
 import dev.pampa.pampai.core.assistant.tools.Dates
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
+import dev.pampa.pampai.core.assistant.tools.Text
 import dev.pampa.pampai.core.assistant.tools.web.othersTextInView
 import java.time.Instant
 import kotlinx.coroutines.currentCoroutineContext
@@ -154,24 +156,49 @@ class DimenticaTool : AiTool<PampaiToolContext> {
   override val isAction = true
 
   override suspend fun describe(args: JsonObject, ctx: PampaiToolContext): ConfirmationText? {
-    val all = (args["tutto"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
-    return ConfirmationText(if (all) "Dimenticare tutta la memoria?" else "Dimenticare \"${args.str("testo")}\"?", null)
+    if (forgetsAll(args)) return ConfirmationText(ALL_TITLE, null)
+    return args.str("testo")?.let { confirmationFor(ctx.memory.matching(it)) }
+  }
+
+  private fun forgetsAll(args: JsonObject) = (args["tutto"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
+
+  /** 2.0.1 · U3: la domanda mostra i ricordi che si perdono, non la parola cercata; null se non ce n'e' nessuno. */
+  private fun confirmationFor(found: List<MemoryRepository.Match>): ConfirmationText? {
+    if (found.isEmpty()) return null
+    val shown = found.take(MAX_SHOWN).map {
+      "• " + if (AiMemoryPolicy.looksSecret(it.text)) "un ricordo che sembra riservato (lo vedi in Memoria)" else Text.oneLine(it.text)
+    }
+    val rest = found.size - shown.size
+    val more = if (rest > 0) listOf(if (rest == 1) "e un altro" else "e altri $rest") else emptyList()
+    return ConfirmationText(
+      if (found.size == 1) "Dimenticare questo ricordo?" else "Dimenticare questi ${found.size} ricordi?",
+      (shown + more).joinToString("\n"),
+    )
   }
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     if (ctx.locked) return ToolOutput(RicordaTool.LOCKED_NO_MEMORY)
     // C11 (PA-21): da un'altra app non si dimentica niente, nemmeno chiedendo conferma.
     if (ctx.fromExternalApp) return ToolText.output { line("rifiutato", RicordaTool.EXTERNAL_APP_NO_MEMORY) }
-    val all = (args["tutto"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
+    val all = forgetsAll(args)
     val text = args.str("testo")
     if (!all && text == null) return ToolOutput.error("di' cosa dimenticare, o tutto=true")
     if (ctx.memory.currentVaultProblem() != null) {
       return ToolText.output { line("rifiutato", "la cassaforte della memoria è in sola lettura: non posso modificare i ricordi adesso.") }
     }
-    val confirmation = describe(args, ctx)!!
+    ctx.requireActions()?.let { return it }
+    // Si cancella proprio quello che la domanda ha mostrato: lo stesso elenco, preso una volta sola.
+    val found = if (all) emptyList() else ctx.memory.matching(text!!)
+    val confirmation = if (all) ConfirmationText(ALL_TITLE, null) else confirmationFor(found)
+      ?: return ToolText.output { line("fatto", "nessun ricordo contiene tutte queste parole: guarda memoria_elenco e riprova con quelle esatte") }
     ctx.confirm(name, confirmation.title, confirmation.detail)?.let { return it }
-    val removed = if (all) ctx.memory.forgetAll() else ctx.memory.removeMatching(text!!)
+    val removed = if (all) ctx.memory.forgetAll() else ctx.memory.forgetShown(found)
     return ToolText.output { line("fatto", if (removed == 0) "nessun fatto corrispondeva" else "dimenticati $removed fatti") }
+  }
+
+  private companion object {
+    const val ALL_TITLE = "Dimenticare tutta la memoria?"
+    const val MAX_SHOWN = 5
   }
 }
 

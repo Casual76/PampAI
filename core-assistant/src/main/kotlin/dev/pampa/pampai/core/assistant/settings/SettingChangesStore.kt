@@ -5,7 +5,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.antigravity.fluidengine.vault.FluidVault
 import dev.antigravity.fluidengine.vault.VaultAccess
 import dev.antigravity.fluidengine.vault.VaultSection
-import java.io.FileNotFoundException
+import dev.pampa.pampai.core.assistant.memory.readTextOrNull
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -75,11 +75,7 @@ interface SettingChangesFiles {
 
 /** I file cifrati della sezione `aria-setting-changes` di [FluidVault] (`VaultAccess.Device()`). */
 class VaultSettingChangesFiles(private val section: () -> VaultSection) : SettingChangesFiles {
-  override suspend fun read(name: String): String? = try {
-    section().file(name).read().toString(Charsets.UTF_8)
-  } catch (_: FileNotFoundException) {
-    null
-  }
+  override suspend fun read(name: String): String? = section().readTextOrNull(name)
 
   override suspend fun write(name: String, text: String) {
     section().file(name).write(text.toByteArray(Charsets.UTF_8))
