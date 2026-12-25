@@ -165,16 +165,14 @@ class DimenticaTool : AiTool<PampaiToolContext> {
   /** 2.0.1 · U3: la domanda mostra i ricordi che si perdono, non la parola cercata; null se non ce n'e' nessuno. */
   private fun confirmationFor(found: List<MemoryRepository.Match>): ConfirmationText? {
     if (found.isEmpty()) return null
-    val shown = found.take(MAX_SHOWN).map {
-      "• " + if (AiMemoryPolicy.looksSecret(it.text)) "un ricordo che sembra riservato (lo vedi in Memoria)" else Text.oneLine(it.text)
+    val shown = found.map {
+      "• " + if (AiMemoryPolicy.looksSecret(it.text)) "un ricordo che sembra riservato (lo vedi in Memoria)" else Text.oneLine(it.text, 90)
     }
-    val rest = found.size - shown.size
-    val more = if (rest > 0) listOf(if (rest == 1) "e un altro" else "e altri $rest") else emptyList()
-    // Uno solo sta nel titolo, che e' quello che si legge a voce.
+    // Uno solo sta nel titolo, che e' quello che Aria legge a voce.
     if (found.size == 1 && !AiMemoryPolicy.looksSecret(found[0].text)) return ConfirmationText("Dimenticare «${Text.oneLine(found[0].text)}»?", null)
     return ConfirmationText(
       if (found.size == 1) "Dimenticare questo ricordo?" else "Dimenticare questi ${found.size} ricordi?",
-      (shown + more).joinToString("\n"),
+      shown.joinToString("\n"),
     )
   }
 
@@ -191,18 +189,21 @@ class DimenticaTool : AiTool<PampaiToolContext> {
     ctx.requireActions()?.let { return it }
     // Si cancella proprio quello che la domanda ha mostrato: lo stesso elenco, preso una volta sola.
     val found = if (all) emptyList() else ctx.memory.matching(text!!)
+    // Quello che non si riesce a mostrare non si cancella.
+    if (found.size > MAX_SHOWN) {
+      return ToolOutput.error("${found.size} ricordi contengono queste parole: troppi per mostrarli in una domanda. Chiedi all'utente parole piu' precise, o digli di toglierli dalla pagina Memoria")
+    }
     val confirmation = if (all) ConfirmationText(ALL_TITLE, null) else confirmationFor(found)
       ?: return ToolText.output { line("fatto", "nessun ricordo contiene tutte queste parole: guarda memoria_elenco e riprova con quelle esatte") }
-    // A voce si sente solo il titolo: se non dice tutto quello che si perde, il si' vale solo col tocco (G1).
-    val titleSaysAll = !all && confirmation.detail == null
-    (if (titleSaysAll) ctx.confirm(name, confirmation.title, null) else ctx.confirmTouch(name, confirmation.title, confirmation.detail))?.let { return it }
+    // Un ricordo dimenticato non torna: il si' vale solo col tocco, coi ricordi davanti agli occhi (G1).
+    ctx.confirmTouch(name, confirmation.title, confirmation.detail)?.let { return it }
     val removed = if (all) ctx.memory.forgetAll() else ctx.memory.forgetShown(found)
     return ToolText.output { line("fatto", if (removed == 0) "nessun fatto corrispondeva" else "dimenticati $removed fatti") }
   }
 
   private companion object {
     const val ALL_TITLE = "Dimenticare tutta la memoria?"
-    const val MAX_SHOWN = 5
+    const val MAX_SHOWN = 8
   }
 }
 

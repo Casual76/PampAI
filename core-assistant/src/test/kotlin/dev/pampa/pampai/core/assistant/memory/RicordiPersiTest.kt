@@ -96,6 +96,22 @@ class RicordiPersiTest {
     assertEquals("Ha detto no: restano", 2, h.testi().size)
   }
 
+  /** Quello che la domanda non puo' mostrare non si cancella; e quello cambiato dopo la domanda nemmeno. */
+  @Test
+  fun u3SiCancellaSoloCioCheSiEVisto() = runBlocking {
+    val h = EngineHarness(context, db, bg)
+    repeat(9) { h.scrivi("Roma inventata numero $it") }
+    assertTrue("troppi: niente domanda", h.dimentica("Roma").isEmpty())
+    assertEquals(9, h.testi().size)
+
+    val primo = h.memory.listAiMemories().first { it.text.endsWith("0") }
+    val visti = h.memory.matching("numero 0")
+    assertEquals(listOf(primo.id), visti.map { it.id })
+    h.memory.correct(primo.id, "Roma corretta a mano numero 0")
+    assertEquals("il si' valeva per il testo di prima", 0, h.memory.forgetShown(visti))
+    assertEquals(9, h.testi().size)
+  }
+
   @Test
   fun u6DimenticaTuttoFermatoAMetaNonTogliePiuTardiIRicordiNuovi() = runBlocking {
     val dentro = CompletableDeferred<Unit>()
