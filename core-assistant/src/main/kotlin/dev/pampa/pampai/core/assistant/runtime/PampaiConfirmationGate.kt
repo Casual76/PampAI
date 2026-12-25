@@ -48,8 +48,8 @@ class PampaiConfirmationGate @Inject constructor(
   }
 
   /**
-   * 2.0.1 · G1: come [ask] (un'azione fidata non chiede), ma il si' vale solo col tocco: per cio' che esce dal telefono o
-   * finisce in un'altra app e non si riprende (una chiamata, un invio), una parola capita male non basta.
+   * 2.0.1 · G1: come [ask] (un'azione fidata non chiede), ma il si' vale solo col tocco: per cio' che finisce in un'altra app
+   * e non si sa se si puo' riprendere, una parola capita male non basta.
    */
   suspend fun askOnScreen(tool: String, title: String, detail: String?): ConfirmationOutcome {
     if (canTrust(tool) && settings.current().trustedActions.contains(tool)) return ConfirmationOutcome.CONFIRMED

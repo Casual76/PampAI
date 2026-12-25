@@ -253,8 +253,8 @@ internal fun mountedCalls(
   ProvaWrites.guard(calls, gated, variant, raw)
 
 /**
- * Come i tool remoti chiedono conferma, parlano e rispettano l'interruttore delle azioni: con il contesto di Aria. Quello che
- * fanno finisce in un'altra app e da qui non si annulla, quindi il si' vale solo col tocco (2.0.1, G1).
+ * Come i tool remoti chiedono conferma, parlano e rispettano l'interruttore delle azioni: con il contesto di Aria. Il catalogo
+ * di un'app non dice (ancora) se un'azione si puo' annullare: finche' non si sa, il si' vale solo col tocco (2.0.1, G1).
  */
 internal object AriaRemoteToolHost : RemoteToolHost<PampaiToolContext> {
   override suspend fun confirm(ctx: PampaiToolContext, toolName: String, text: ConfirmationText): ToolOutput? = ctx.confirmOnScreen(toolName, text.title, text.detail)

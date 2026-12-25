@@ -177,7 +177,7 @@ class ChiamaTool : AiTool<PampaiToolContext> {
     val (number, whoOrError) = Contacts.resolveNumber(ctx, args.str("contatto"), args.str("numero"))
     number ?: return ToolOutput.error(whoOrError ?: "numero non trovato")
     Device.permission(ctx, "telefonare", Manifest.permission.CALL_PHONE)?.let { return it }
-    ctx.confirmOnScreen(name, "Chiamare ${whoOrError ?: number}?", if (whoOrError != null) number else null)?.let { return it }
+    ctx.confirm(name, "Chiamare ${whoOrError ?: number}?", if (whoOrError != null) number else null)?.let { return it }
     val intent = Intent(Intent.ACTION_CALL, Uri.parse("tel:${Uri.encode(number)}"))
     if (!Device.launch(ctx, intent)) return ToolOutput.error("nessuna app telefono")
     return ToolText.output { line("fatto", "chiamata a ${whoOrError ?: number} in corso") }

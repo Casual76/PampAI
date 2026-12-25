@@ -382,7 +382,7 @@ class PampaiToolContext private constructor(
     return confirmSafety(tool, title, detail)
   }
 
-  /** Come [confirm], ma il si' a voce non vale ([PampaiConfirmationGate.askOnScreen]): chiamate e azioni nelle altre app (G1). */
+  /** Come [confirm], ma il si' a voce non vale ([PampaiConfirmationGate.askOnScreen]): le azioni nelle altre app (G1). */
   suspend fun confirmOnScreen(tool: String, title: String, detail: String?): ToolOutput? {
     requireActions()?.let { return it }
     return ask(tool, title, detail, touch = true, trustable = true)

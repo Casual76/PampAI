@@ -1,5 +1,8 @@
 package dev.pampa.pampai.core.assistant.runtime
 
+import android.Manifest
+import android.app.Application
+import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.orchestrator.AiConfirmationGate
 import dev.antigravity.fluidengine.ai.orchestrator.ConfirmationOutcome
 import dev.antigravity.fluidengine.ai.orchestrator.PendingConfirmation
@@ -14,6 +17,7 @@ import dev.pampa.pampai.core.assistant.bridge.AriaRemoteToolHost
 import dev.pampa.pampai.core.assistant.settings.SettingWorld
 import dev.pampa.pampai.core.assistant.settings.args
 import dev.pampa.pampai.core.assistant.tools.aria.ImpostaTool
+import dev.pampa.pampai.core.assistant.tools.device.ChiamaTool
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -21,6 +25,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -29,9 +35,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
-/** 2.0.1 · G1: una chiamata e le azioni nelle altre app non si annullano da qui, quindi un si' a voce non basta. */
+/** 2.0.1 · G1: chi puo' dire si' a voce e chi solo col tocco. Le azioni nelle altre app non dicono se si annullano: tocco. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class OnScreenConfirmationTest {
@@ -52,12 +59,20 @@ class OnScreenConfirmationTest {
     }
   }
 
+  /** In macchina si chiama a voce: la domanda, che Aria legge, dice chi, e il si' e' quello stretto di `YesNo`. */
   @Test
-  fun callsWaitForTheScreen() {
-    val (_, touchOnly, yes) = asked(true) { it.confirmOnScreen("chiama", "Chiamare Mario Prova?", "333") }
-    assertTrue(touchOnly)
-    assertNull("col tocco si procede", yes)
-    assertNotNull(asked(false) { it.confirmOnScreen("chiama", "Chiamare Mario Prova?", "333") }.third)
+  fun callsTakeTheVoiceAndSayWho() {
+    shadowOf(ApplicationProvider.getApplicationContext<Application>()).grantPermissions(Manifest.permission.CALL_PHONE)
+    val (pending, touchOnly, out) = asked(false) { ChiamaTool().run(buildJsonObject { put("numero", "333 000 0000") }, it) }
+    assertFalse(touchOnly)
+    assertTrue(pending.title, pending.title.contains("333 000 0000"))
+    assertNotNull("ha detto no: non parte niente", out)
+  }
+
+  @Test
+  fun touchLetsItThrough() {
+    assertNull(asked(true) { it.confirmOnScreen("prova_invia", "Inviare?", null) }.third)
+    assertNotNull(asked(false) { it.confirmOnScreen("prova_invia", "Inviare?", null) }.third)
   }
 
   @Test
