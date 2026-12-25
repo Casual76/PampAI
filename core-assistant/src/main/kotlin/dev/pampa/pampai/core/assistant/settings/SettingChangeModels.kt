@@ -34,19 +34,28 @@ data class SettingRequest(
 
 /**
  * F12.pampai.20b · Il foglio di conferma di un cambio di classe B. [touchOnly]: vale solo il tocco sullo schermo, non un sì a
- * voce (DC-20). [forever]: cancella tutto e non si annulla, quindi un si' capito male a voce non basta (2.0.1, G1).
+ * voce (DC-20).
  */
-data class SettingConfirm(val title: String, val detail: String, val touchOnly: Boolean = false, val forever: Boolean = false)
+data class SettingConfirm(val title: String, val detail: String, val touchOnly: Boolean = false)
 
 /** F12.pampai.20b · I cambi che non sono una preferenza da riscrivere: la personalita', le pagine, le cancellazioni. */
 sealed interface SettingOp {
+  /** 2.0.1 · G1: toglie tutto e non si annulla. Un si' capito male a voce non basta: vale solo il tocco. */
+  val forever: Boolean get() = false
+
   data class Personality(val before: String, val after: String, val reason: String) : SettingOp
   data class OpenPage(val page: String) : SettingOp
   data class OpenSystem(val permission: String) : SettingOp
   data class DeleteChat(val conversationId: Long, val current: Boolean) : SettingOp
-  data object DeleteAllChats : SettingOp
-  data object ForgetMemories : SettingOp
-  data class ClearAssist(val packageName: String?) : SettingOp
+  data object DeleteAllChats : SettingOp {
+    override val forever get() = true
+  }
+  data object ForgetMemories : SettingOp {
+    override val forever get() = true
+  }
+  data class ClearAssist(val packageName: String?) : SettingOp {
+    override val forever get() = true
+  }
   data class ForgetApp(val packageName: String) : SettingOp
 }
 

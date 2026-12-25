@@ -1,12 +1,18 @@
 package dev.pampa.pampai.core.assistant.settings
 
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
+import dev.antigravity.fluidengine.ai.orchestrator.AiConfirmationGate
 import dev.antigravity.fluidengine.ai.orchestrator.ConfirmationOutcome
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.pampa.pampai.core.assistant.runtime.PampaiConfirmationGate
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import dev.pampa.pampai.core.assistant.tools.Surface
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -170,6 +176,22 @@ class ImpostaConfirmationClassTest {
       val chat = w.chat()
       assertTrue(w.impose(w.ctx(conversationId = chat, messageId = w.answer(chat)), "cancella_cronologia").notConfirmed())
       assertEquals("${words}Non si potrà annullare.", w.asked.single().second)
+    }
+  }
+
+  /** 2.0.1 · G1: le cancellazioni totali non si annullano, quindi un si' detto a voce non basta. E nessuna fonte inventata. */
+  @Test fun totalDeletionsNeedTheScreen() = runBlocking {
+    for (key in listOf("cancella_cronologia", "cancella_ricordi", "cancella_dalle_app")) SettingWorld(ConfirmationOutcome.REJECTED).use { w ->
+      val gate = PampaiConfirmationGate(AiConfirmationGate(), w.pampai)
+      val turn = gate.forTurn()
+      val chat = w.chat()
+      val ctx = w.ctx(conversationId = chat, messageId = w.answer(chat), gate = gate)
+      val out = async { withContext(turn) { w.impose(ctx, key, "tutto") } }
+      val pending = withTimeout(5_000) { turn.gate.current.filterNotNull().first() }
+      assertTrue("$key: solo col tocco", turn.touchOnly(pending))
+      assertFalse("$key: ${pending.detail}", pending.detail.orEmpty().contains("letto"))
+      turn.gate.resolve(pending.id, false)
+      assertTrue(out.await().notConfirmed())
     }
   }
 

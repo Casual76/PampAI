@@ -161,9 +161,12 @@ class ReminderRepository @Inject constructor(
    */
   suspend fun rescheduleAll(graceMillis: Long = 0L) {
     val now = System.currentTimeMillis()
+    // All'avvio, a notifiche spente, quelli gia' scaduti restano in attesa: suonare senza farsi vedere non serve (G3).
+    val silent = graceMillis > 0L && !canShow
     fun due(atMillis: Long) = if (atMillis > now) atMillis else maxOf(atMillis + graceMillis, now + 5_000L)
     // Scaduto mentre il telefono era spento: suona adesso, poi la logica delle ripetizioni fa il resto.
-    dao.listEnabled().forEach { entity -> scheduler.schedule(entity.copy(atMillis = due(entity.atMillis))) }
+    dao.listEnabled().filterNot { silent && it.atMillis <= now && it.repeat == ReminderRepeat.NONE.name }
+      .forEach { entity -> scheduler.schedule(entity.copy(atMillis = due(entity.atMillis))) }
     // I rinvii in sospeso, anche di un promemoria che non si ripete piu': quello scaduto suona adesso,
     // quello di un promemoria cancellato si toglie, e quelli di un archivio di prima pure.
     pending.forgetOtherArchives()
@@ -300,6 +303,15 @@ internal const val RECEIVER_WAIT_MILLIS = 8_000L
 /** «Fra 10 min». */
 internal const val SNOOZE_MINUTES = 10
 
+/** Suonato da poco, e adesso niente da suonare: spento, o gia' passato alla volta dopo. */
+private fun ReminderEntity.justRang(nowMillis: Long): Boolean {
+  val rang = lastFiredAtMillis ?: return false
+  return nowMillis - rang in 0..RANG_JUST_NOW_MILLIS && (!enabled || atMillis > nowMillis)
+}
+
+/** Entro quanto una seconda sveglia dello stesso promemoria e' un doppione. */
+internal const val RANG_JUST_NOW_MILLIS = 5 * 60_000L
+
 /** All'avvio dell'app una sveglia appena scaduta si rimette a questo margine dalla sua ora (il ricevitore ha 8 secondi). */
 internal const val APP_START_GRACE_MILLIS = 2 * 60_000L
 
@@ -392,6 +404,11 @@ internal object ReminderDoors {
       when (action) {
         ReminderReceiver.ACTION_FIRE -> {
           val entity = reminders().get(id) ?: return
+          if (entity.justRang(now())) {
+            // Una sveglia doppia (rimessa all'avvio mentre questa suonava): non si suona due volte e non si salta un giorno.
+            if (entity.enabled) ReminderScheduler(context) { afterArchive }.schedule(entity)
+            return
+          }
           showReminder(context, entity, afterArchive)
           // 2.0.1 · G3: con le notifiche spente nessuno l'ha visto. Resta fra quelli da suonare, e suona quando si puo'; uno
           // che si ripete va avanti, se no si fermerebbe.

@@ -48,6 +48,8 @@ class SttPolicyTest {
     val notYes = listOf(
       "ok ma alle sei", "sì però prima fammi vedere quali", "come si chiama?", "certo che è tardi", "ma si può annullare?", "vai a casa",
       "ok ma solo quella di ieri", "sì ma domani", "quanti sono?", "si vede?", "esatto quale?", "certo, dopo", "sì, chiama Luca invece", "ok aspettiamo",
+      "sicuro?", "giusto?", "così così", "silenzio", "grazie Aria", "sì, anzi alle sette", "certo, però cambia il titolo", "sì forse domani",
+      "cosa si cancella esattamente?", "si sente bene?", "se si può fare domani", "sì ma prima fammi vedere quali", "ok solo quello di oggi",
     )
     assertEquals(emptyList<String>(), notYes.filter { YesNo.parse(it) == true })
     val yes = listOf(

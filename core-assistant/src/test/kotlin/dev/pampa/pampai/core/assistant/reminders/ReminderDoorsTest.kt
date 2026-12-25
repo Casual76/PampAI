@@ -224,6 +224,36 @@ class ReminderDoorsTest {
     assertEquals(1, notifications().size)
   }
 
+  /** Una sveglia doppia, comunque nata, non suona due volte e non fa saltare un giorno a chi si ripete. */
+  @Test
+  fun `la stessa sveglia due volte di fila suona una volta sola`() = runBlocking {
+    notificationsOn(true)
+    val now = System.currentTimeMillis()
+    for (repeat in listOf(ReminderRepeat.NONE, ReminderRepeat.DAILY)) {
+      val entity = repository.add("Doppia inventata $repeat", now - 60_000L, repeat)
+      ReminderDoors.onAlarm(context, ReminderReceiver.ACTION_FIRE, entity.id, ready, { repository })
+      cancelReminderNotification(context, entity.id)
+      val after = repository.get(entity.id)!!
+      ReminderDoors.onAlarm(context, ReminderReceiver.ACTION_FIRE, entity.id, ready, { repository })
+      assertTrue("$repeat: niente seconda notifica", notifications().isEmpty())
+      assertEquals("$repeat: niente salto", after.atMillis, repository.get(entity.id)!!.atMillis)
+    }
+  }
+
+  @Test
+  fun `all'avvio a notifiche spente un promemoria scaduto aspetta`() = runBlocking {
+    notificationsOn(false)
+    val now = System.currentTimeMillis()
+    val entity = repository.add("Posta inventata", now + 60_000L, ReminderRepeat.NONE)
+    database.reminders().update(entity.copy(atMillis = now - 3_600_000L))
+    ReminderScheduler(context) { PAMPAI_DB_NAME }.cancel(entity.id)
+    repository.rescheduleOnAppStart()
+    assertTrue(alarms().isEmpty())
+    notificationsOn(true)
+    repository.rescheduleOnAppStart()
+    assertEquals(1, alarms().size)
+  }
+
   @Test
   fun `all'avvio dell'app un rinvio che sta suonando non suona due volte`() = runBlocking {
     notificationsOn(true)

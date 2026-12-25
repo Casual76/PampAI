@@ -32,7 +32,7 @@ object YesNo {
   /** Le parole che da sole vogliono dire si'. */
   private val yes = setOf(
     "si", "ok", "okay", "okey", "vai", "conferma", "confermo", "confermato", "certo", "certamente", "procedi", "esatto", "vabene", "daccordo", "yes",
-    "affermativo", "fallo", "falla", "fai", "assolutamente", "giusto", "perfetto", "volentieri", "sicuro", "ovvio", "ovviamente",
+    "affermativo", "fallo", "falla", "assolutamente", "perfetto", "volentieri", "ovviamente",
   )
 
   /** Le parole che accompagnano un si' senza cambiarlo: la cortesia, il nome di Aria, il verbo dell'azione ripetuto. */
