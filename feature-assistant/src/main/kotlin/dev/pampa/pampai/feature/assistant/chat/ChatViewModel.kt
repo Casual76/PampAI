@@ -351,7 +351,8 @@ class ChatViewModel @Inject constructor(
 
   /** Vero se nel campo, o a voce, c'è qualcosa che una chat nuova farebbe perdere. */
   private fun unsentHere(): Boolean = field?.let { it.text.isNotBlank() || it.editing != null } == true ||
-    pendingAttachments.value.isNotEmpty() || sharedText.value != null || handoffDraft.value != null || landing.any { it.isActive } || dictating()
+    pendingAttachments.value.isNotEmpty() || camera.pending || sharedText.value != null || handoffDraft.value != null ||
+      landing.any { it.isActive } || dictating()
 
   /** Vero se la persona sta dettando in questa chat, o la sua voce sta ancora diventando testo. */
   private fun dictating(): Boolean {
@@ -576,6 +577,7 @@ class ChatViewModel @Inject constructor(
   val preparingVoice = voicePreparation.preparing
 
   private val pendingAttachments = MutableStateFlow<List<PendingAttachment>>(emptyList())
+  internal val camera = CameraShot(viewModelScope, savedStateHandle, ::attachNow)
   // Le richieste consegnate al campo con la X. Servono anche a togliere dal vassoio le foto di una chat
   // appena cancellata, quando il runtime ha già dimenticato la domanda. Android salva solo i gettoni.
   private var taken = emptyList<QueuedRequest>()
@@ -1997,6 +1999,7 @@ class ChatViewModel @Inject constructor(
   internal val composerEpoch = MutableStateFlow(savedStateHandle.get<Long>(KEY_COMPOSER_EPOCH) ?: 0L)
   private fun clearComposer() {
     leaveField()
+    camera.discard()
     textPreparationGeneration++
     voicePreparation.cancel()
     composerEpoch.value++
@@ -2224,6 +2227,7 @@ class ChatViewModel @Inject constructor(
   }
 
   override fun onCleared() {
+    camera.discard()
     runtime.chatShown(this, false)
     leaveField()
     // Riaperta PampAI prima che questa Activity finisse, la chat aperta e la temporanea sono già della nuova, anche se un dialogo la copre.

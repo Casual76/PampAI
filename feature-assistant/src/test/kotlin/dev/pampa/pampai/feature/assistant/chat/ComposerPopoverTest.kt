@@ -24,6 +24,8 @@ import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.antigravity.fluidengine.foundation.ThemeMode
 import dev.antigravity.fluidengine.media.FluidAttachmentPanelTags
 import dev.antigravity.fluidengine.ui.fluid.*
+import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
+import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.core.assistant.runtime.ContextEstimate
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import java.io.File
@@ -51,6 +53,7 @@ class ComposerPopoverTest {
   @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
   private val draft = ComposerState("E per il ritorno?")
   private var sent = 0
+  private val notices = mutableListOf<String>()
   private var plugin: String? = null
   private val chat = androidx.compose.runtime.mutableStateOf<ChatUiState?>(null)
   private val raised = androidx.compose.runtime.mutableIntStateOf(0)
@@ -70,7 +73,7 @@ class ComposerPopoverTest {
     chat.value = chatState(1L, dark)
     raised.intValue = lift
     val model = ComposerModel(plugins = listOf(PluginOption("viaggio", "Viaggio", "Spostamenti e percorsi")))
-    val actions = ComposerActions(onSend = { send(it) }, onPlugin = { plugin = it })
+    val actions = ComposerActions(onSend = { send(it) }, onPlugin = { plugin = it }, onNotice = { notices += it })
     rule.setContent {
       val state = requireNotNull(chat.value)
       val density = LocalDensity.current
@@ -138,6 +141,18 @@ class ComposerPopoverTest {
     rule.onNode(hasContentDescription(PLUS_LABEL) or hasContentDescription(PLUS_CLOSE_LABEL)).assertIsDisplayed()
     assertEquals("E per il ritorno?", draft.text)
     assertEquals(0, sent)
+  }
+
+  @Test fun fullTrayStopsCameraBeforePermissionOrCapture() {
+    show()
+    val files = List(5) { PendingAttachment(AttachmentKind.DOCUMENT, "text/plain", "nota-$it.txt", byteArrayOf(1)) }
+    rule.runOnIdle { chat.value = chatState(1L).copy(attachments = files) }
+    rule.onNodeWithContentDescription(PLUS_LABEL).performClick()
+    rule.onNodeWithText("Fotocamera").performClick()
+    rule.runOnIdle {
+      assertEquals(listOf("Al massimo 5 allegati per messaggio."), notices)
+      assertTrue(File(rule.activity.cacheDir, "camera").listFiles().isNullOrEmpty())
+    }
   }
 
   @Test fun sendDiscIsSmallerThanItsTouchTargetAndGoesAwayWithTheDraft() {

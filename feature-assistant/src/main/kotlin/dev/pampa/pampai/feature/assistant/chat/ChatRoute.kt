@@ -532,6 +532,7 @@ fun ChatRoute(
       onAttach = { viewModel.attach(it) },
       // F12.pampai.6c (P-07): l'allegato con il suo esito, per la consegna animata.
       attach = { viewModel.attachNow(it) },
+      camera = viewModel.camera,
       onRemoveAttachment = viewModel::removeAttachment,
       // F12.pampai.6c (P-06): il ritaglio prende il posto della foto allegata.
       onReplaceAttachment = viewModel::replaceAttachment,

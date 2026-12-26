@@ -10,8 +10,11 @@ object ChatPhotoFiles {
     dir.mkdirs()
     val before = System.currentTimeMillis() - 60 * 60 * 1000L
     dir.listFiles()?.filter { it.lastModified() < before }?.forEach { deleteIfIdle(it, File::delete) }
-    return File.createTempFile(prefix, ".jpg", dir).also { active += it }
+    return File.createTempFile(prefix, ".jpg", dir).also(::keep)
   }
+
+  /** Anche quando Android riapre l'app con la fotocamera ancora davanti. */
+  @Synchronized fun keep(file: File) { active += file }
 
   @Synchronized fun finish(file: File) {
     active -= file
