@@ -446,6 +446,12 @@ class PampaiToolContext private constructor(
       error = dev.antigravity.fluidengine.ai.tools.ToolError("actions_disabled", "Operazione non eseguita: azioni disattivate"))) else null
 
   companion object {
+    /** Funzionano anche con «Azioni» spente, ma una domanda che li usa non deve ripartire da sola. */
+    val CHANGES_WITHOUT_ACTIONS = setOf(
+      dev.pampa.pampai.core.assistant.tools.aria.ImpostaTool.NAME,
+      dev.pampa.pampai.core.assistant.tools.aria.AggiornaPersonalitaTool.NAME,
+    )
+
     /**
      * F12.pampai.7b · Contesto di sola lettura per «Oggi» (`TodayBriefing`): azioni spente, conferme sempre rifiutate,
      * nessuna dipendenza da Room, provider o memoria.

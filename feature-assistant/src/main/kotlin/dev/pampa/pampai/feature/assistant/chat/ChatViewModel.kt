@@ -68,6 +68,7 @@ import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
 import dev.pampa.pampai.core.assistant.settings.SettingUndoResult
 import dev.pampa.pampai.core.assistant.today.TodayBriefing
 import dev.pampa.pampai.core.assistant.today.TodaySnapshot
+import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.core.assistant.tools.appPackage
 import dev.pampa.pampai.core.assistant.tools.toolApp
@@ -886,7 +887,7 @@ class ChatViewModel @Inject constructor(
    * servizi gia' al limite per la domanda ([limitedFor]: la stessa frase della bolla), poi il riprovo da solo
    * ([considerAutoRetry]). Una coroutine sola, cosi' l'ordine resta quello di prima: la frase dell'errore, poi il conto.
    */
-  private fun onLiveFailed(failed: AssistantState.Failed, facts: LiveQuestionFacts) {
+  private fun onLiveFailed(failed: AssistantState.Failed, facts: LiveQuestionFacts, blocksAutoRetry: Boolean) {
     val conversationId = runtime.activeConversationId.value
     val waits = facts.engineWaits
     val asked = facts.confirmationAsked
@@ -897,7 +898,7 @@ class ChatViewModel @Inject constructor(
       val last = conversationId?.let { id -> runCatching { conversations.observeMessages(id).first() }.getOrNull() }
         ?.lastOrNull { it.role == MessageRole.ASSISTANT }
       announce.tryEmit(AssistantTexts.failure(failure, limitedFor(conversationId, last), inChat = true))
-      if (conversationId != null) considerAutoRetry(conversationId, failure, last, waits, asked, tools)
+      if (conversationId != null && !blocksAutoRetry) considerAutoRetry(conversationId, failure, last, waits, asked, tools)
     }
   }
 
@@ -929,7 +930,8 @@ class ChatViewModel @Inject constructor(
       val questionId = message.parentId ?: message.id
       val registry = registryHolder.catalog.value.registry
       // `imposta` e `aggiorna_personalita` non sono «azioni» (funzionano anche con le azioni spente), ma cambiano qualcosa: G6.
-      val acted = asked || message.receipts.isNotEmpty() || tools.any { it in CHANGES_WITHOUT_ACTIONS || registry.find(it)?.isAction == true }
+      val acted = asked || message.receipts.isNotEmpty() || message.memoryNotices.any { it.isSettingChange || it.isPersonality } ||
+        tools.any { it in PampaiToolContext.CHANGES_WITHOUT_ACTIONS || registry.find(it)?.isAction == true }
       val visible = chatVisible && runtime.appInForeground && runtime.activeConversationId.value == conversationId
       val seconds = AutoRetryPolicy.delaySec(failure, waits, acted, visible, retried = questionId in retriedQuestions) ?: return
       // Nel frattempo e' ripartito qualcosa (una domanda nuova, «Riprova»): niente conto.
@@ -1299,7 +1301,7 @@ class ChatViewModel @Inject constructor(
           if (turnFacts.size > 12) turnFacts.remove(turnFacts.keys.first())
           if (owns(track, current)) facts.onState(current)
           if (current.isBusy) retryClock.cancel()
-          if (current is AssistantState.Failed && before?.isBusy == true) onLiveFailed(current, facts)
+          if (current is AssistantState.Failed && before?.isBusy == true) onLiveFailed(current, facts, track.blocksAutoRetry)
           previous = current
         }
     }
@@ -2474,11 +2476,6 @@ class ChatViewModel @Inject constructor(
   }
 
   companion object {
-    /** Gli strumenti che cambiano qualcosa senza essere «azioni»: dopo di loro la domanda non riparte da sola (G6). */
-    private val CHANGES_WITHOUT_ACTIONS = setOf(
-      dev.pampa.pampai.core.assistant.tools.aria.ImpostaTool.NAME,
-      dev.pampa.pampai.core.assistant.tools.aria.AggiornaPersonalitaTool.NAME,
-    )
     private const val TAG = "ChatViewModel"
     private const val SOURCE_APP = "app"
     private const val SOURCE_SHARE = "share"

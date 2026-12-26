@@ -20,7 +20,11 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.keys.AiSettings
+import dev.antigravity.fluidengine.ai.net.AiError
+import dev.antigravity.fluidengine.ai.net.RateLimitInfo
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
+import dev.antigravity.fluidengine.ai.provider.ChatDelta
+import dev.antigravity.fluidengine.ai.provider.FinishReason
 import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
 import dev.antigravity.fluidengine.ai.orchestrator.MicLevel
 import dev.pampa.pampai.core.assistant.tools.Surface
@@ -635,6 +639,32 @@ class ParallelRuntimeTest {
     assertNull(takeBack(id))
     assertEquals(AssistantState.Idle, runtime.state.value)
     assertEquals(listOf("Prima", "Fatto"), h.texts(id))
+  }
+
+  @Test fun secondToolInTheGroupBlocksOnlyThisTurnsRetry() = withEngine { h ->
+    val id = h.savedChat()
+    runtime.selectConversation(id)
+    h.pampai = h.pampai.copy(followUps = true)
+    h.streamHandler = {
+      if (h.streamRequests.size > 1) throw AiError.RateLimited(75.0, RateLimitInfo.EMPTY, message = "Rate limit on requests per minute")
+      listOf(
+        ChatDelta.ToolCallPart(0, "leggi", "impostazioni_pampai", """{"sezione":"chat"}"""),
+        ChatDelta.ToolCallPart(1, "cambia", "imposta", """{"chiave":"suggerimenti","valore":"off"}"""),
+        ChatDelta.Finish(FinishReason.TOOL_CALLS, null, RateLimitInfo.EMPTY),
+      )
+    }
+    runtime.submit(AssistantRequest(id, "Leggi le impostazioni e spegni i suggerimenti", AskMode.TEXT))
+    val result = h.serve()
+    assertEquals(FailureKind.RATE_LIMITED, result.failure)
+    assertEquals(dev.pampa.pampai.core.assistant.chat.AriaFailureCase.LIMIT_SHORT, result.failureCase)
+    assertEquals(75, result.retryAfterSec)
+    assertFalse(h.pampai.followUps)
+    assertTrue(h.conversations.observeMessages(id).first().last().memoryNotices.any { it.isSettingChange })
+    assertTrue(runtime.liveTrack.value.live is AssistantState.Failed)
+    assertTrue(runtime.liveTrack.value.blocksAutoRetry)
+    runtime.submit(AssistantRequest(id, "Altra domanda", AskMode.TEXT))
+    assertFalse(runtime.liveTrack.value.blocksAutoRetry)
+    runtime.cancel()
   }
 
   @Test fun failedWriteKeepsQuestion() = diskFailure("messages")

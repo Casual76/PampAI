@@ -284,7 +284,8 @@ class AssistantRuntime @Inject constructor(
     modelSelection.activeAttempt.value = turn?.request?.modelPolicy.takeIf { current.isBusy }
     lastModeFlow.value = if (speakingHere) AskMode.VOICE else turn?.request?.mode ?: AskMode.TEXT
     liveTrackFlow.value = LiveTrack(app, session, owner, current, turns.pending(appKey),
-      turn?.takeIf { it.waited }?.token, turn?.token, appKey, turns.newChats(), turns.unsent(appKey), turn?.originalKey, turns.outsideRoom)
+      turn?.takeIf { it.waited }?.token, turn?.token, appKey, turns.newChats(), turns.unsent(appKey), turn?.originalKey, turns.outsideRoom,
+      blocksAutoRetry = turn?.blocksAutoRetry == true)
     // Dopo la traccia: chi vede l'id nuovo deve poter già sapere di quale pagina è.
     activeConversation.value = app
     sessionConversation.value = session
@@ -487,6 +488,11 @@ class AssistantRuntime @Inject constructor(
   }
 
   internal fun takePendingRequest(): QueuedRequest? = synchronized(lock) { turns.take() }
+
+  /** Resta con il turno fino alla pubblicazione dell'errore, anche se la persona cambia pagina. */
+  internal fun blockAutoRetry(token: Long) = synchronized(lock) {
+    turns.active(token)?.blocksAutoRetry = true
+  }
 
   internal fun publish(token: Long, state: AssistantState): Boolean = synchronized(lock) {
     if (token == voiceToken && token >= 0) {
@@ -1092,6 +1098,8 @@ data class LiveTrack(
   val bornAs: Long? = null,
   /** Le domande di qualunque chat che non sono ancora in Room: «Elimina tutto» porta via anche queste. */
   val outsideRoom: Int = 0,
+  /** In questo turno e' partito uno strumento che puo' modificare dati. */
+  val blocksAutoRetry: Boolean = false,
 ) {
   val page get() = PageId(pageKey, bornAs)
 }
