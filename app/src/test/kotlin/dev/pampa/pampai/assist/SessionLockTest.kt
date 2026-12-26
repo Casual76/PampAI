@@ -137,14 +137,20 @@ class SessionLockTest {
     assertFalse(screenEvent(Intent.ACTION_SCREEN_OFF))
   }
 
-  /** Chiusa, non reagisce piu' a niente e non tiene la pagina che arriva in ritardo. */
-  @Test fun hiddenDoesNothingAndKeepsNothing() {
+  /** Chiusa, non reagisce piu' a niente. */
+  @Test fun hiddenDoesNothing() {
     val session = PampaiSession(app)
     show(session, locked = false)
     session.onHide()
     assertFalse(lockCloses(session))
     assertFalse(screenEvent(Intent.ACTION_SCREEN_OFF))
-    keyguard(false)
+  }
+
+  /** La pagina che arriva quando il pop-up e' gia' chiuso non si tiene. Senza blocchi in mezzo: li' la scarterebbe gia' lo store. */
+  @Test fun whatArrivesAfterClosingIsNotKept() {
+    val session = PampaiSession(app)
+    show(session, locked = false)
+    session.onHide()
     session.onHandleScreenshot(page())
     assertNull(app.screen().current.screenshot)
   }
