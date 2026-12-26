@@ -98,6 +98,9 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
   /** Lo stamp dell'apparizione a schermo, zero da nascosta: chi aspetta qualcosa controlla che sia ancora quella. */
   private var showing = 0L
 
+  /** L'ultima apparizione e' nata sopra il blocco schermo: e' l'unica che ci puo' restare. */
+  private var openedLocked = false
+
   override fun onCreate() {
     super.onCreate()
     setTheme(R.style.Theme_PampAI_Session)
@@ -224,6 +227,7 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
     }
     val source = args?.getString(PampaiInteractionService.EXTRA_SOURCE) ?: PampaiInteractionService.SOURCE_ASSIST
     val keyguard = context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+    openedLocked = keyguard
     screen.beginShow(
       hasAssist = showFlags and SHOW_WITH_ASSIST != 0,
       hasScreenshot = showFlags and SHOW_WITH_SCREENSHOT != 0,
@@ -273,8 +277,15 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
     screen.setScreenshot(screenshot)
   }
 
+  /**
+   * Il telefono si e' bloccato. Aperta a telefono sbloccato, Aria si chiude (come fa Android di suo): lo store e il controller
+   * svuotano subito foto, conversazione, bozza e allegati, ma a schermo spento una finestra non si ridisegna, e alla riaccensione
+   * si rivedrebbe per un attimo l'ultimo fotogramma. Chiusa la finestra, quel fotogramma non c'e' piu'.
+   * Aperta da bloccato resta: non ha mai avuto niente della persona, e questo avviso puo' arrivare anche subito dopo l'apertura.
+   */
   override fun onLockscreenShown() {
     screen.setLockscreen(true)
+    if (showing != 0L && !openedLocked) hide()
   }
 
   override fun onHide() {
