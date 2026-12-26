@@ -362,7 +362,7 @@ class AnswerFailureBranchesTest {
   /**
    * 2.0.2 (R39.5) · Un'azione arrivata in una risposta incompleta non parte, e non resta il testo che l'annunciava (una risposta
    * di solo testo tagliata resta invece la risposta, come prima): [attempts] chiamate al servizio, l'errore atteso, niente testo.
-   * [text] si ferma un secondo, cosi' le parole sono gia' su disco; [end] arriva tutto insieme e il flusso si chiude subito.
+   * [text] ha almeno 24 lettere (sotto, l'engine non lo mostra) e si ferma un secondo, cosi' le parole sono gia' su disco; [end] arriva tutto insieme e il flusso si chiude subito.
    * E' il caso stretto: fra `Working` e l'errore non passa niente, e chi raccoglie lo stato ha ancora in mano `Answering`.
    * Passa solo se il motore legge `live.value` al momento dell'errore.
    */
@@ -386,13 +386,13 @@ class AnswerFailureBranchesTest {
   }
 
   @Test fun `chiamata tagliata due volte - via anche il testo prima della chiamata`() =
-    incomplete("Metto la sveglia alle", { listOf(TOOL_CALL, finish("length")) }, 2, FailureKind.PROVIDER, SwitchReason.EMPTY_ANSWER)
+    incomplete("Metto subito la sveglia per domani mattina alle", { listOf(TOOL_CALL, finish("length")) }, 2, FailureKind.PROVIDER, SwitchReason.EMPTY_ANSWER)
 
   @Test fun `chiamata tagliata due volte - lo strumento non parte`() =
     incomplete(null, { listOf(TOOL_CALL, finish("length")) }, 2, FailureKind.PROVIDER, SwitchReason.EMPTY_ANSWER)
 
   @Test fun `chiamata bloccata - nessuna riprova e niente testo`() =
-    incomplete("Ecco come si fa:", { listOf(TOOL_CALL, finish("content_filter")) }, 1, FailureKind.BLOCKED, null)
+    incomplete("Ecco come si fa, un passaggio alla volta:", { listOf(TOOL_CALL, finish("content_filter")) }, 1, FailureKind.BLOCKED, null)
 
   /** Lo strumento offerto ha dei parametri e il suo `arguments` non arriva mai: niente azione, niente riprova. */
   @Test fun `flusso chiuso dopo il nome dello strumento - nessuna riprova`() =
