@@ -416,14 +416,17 @@ private fun SessionPieces(controller: SessionController, actions: SessionActions
   )
 
   // --- Dove comincia la nebbia: il bordo alto del campo, letto nel disegno (segue la tastiera senza ricomporre niente) ---
+  var menu by remember { mutableStateOf(false) }
   var fieldHeight by remember { mutableIntStateOf(0) }
   var wordsHeight by remember { mutableIntStateOf(0) }
   var bubblesHeight by remember { mutableIntStateOf(0) }
   var bubblesShown by remember { mutableStateOf(false) }
-  // La nebbia sale dietro le parole dal vivo, a metà delle bolle (sotto di loro la pagina non deve disturbare), e quando Aria
+  // La nebbia sale dietro tutto il menu (il suo vetro scuro sopra una pagina bianca diventa grigio, e le parole piccole si perdono),
+  // dietro le parole dal vivo, a metà delle bolle (sotto di loro la pagina non deve disturbare), e quando Aria
   // ascolta o pensa a tastiera chiusa: i tasti se ne sono andati, la luce resta.
   val lift = animateFloatAsState(
     when {
+      menu -> with(density) { MenuLift.toPx() }
       wordsAbove -> wordsHeight.toFloat()
       !imeVisible && (thinking || listening) -> with(density) { ThinkingLift.toPx() }
       bubblesShown -> bubblesHeight * 0.5f
@@ -456,7 +459,6 @@ private fun SessionPieces(controller: SessionController, actions: SessionActions
   val shot = attachments.lastOrNull { it.name.startsWith("schermo") }
   val flight = rememberPageFlight(shot, from = cropped.takeIf { shot?.name == CropName }, enabled = !reducedMotion && screen.screenshot != null)
 
-  var menu by remember { mutableStateOf(false) }
   var pearlAt by remember { mutableStateOf<Rect?>(null) }
 
   Box(
@@ -1049,6 +1051,9 @@ private val PhotoHeight = 74.dp
 private val PhotoRadius = 12.dp
 private val PhotoRemoveRoom = 18.dp
 private val TrayHeight = PhotoRemoveRoom + PhotoHeight + 4.dp
+
+/** Quanto sale la nebbia dietro il menu della Perla: le sue tre righe. */
+private val MenuLift = 184.dp
 
 /** Quanto sale la nebbia, a tastiera chiusa, mentre Aria ascolta o pensa. */
 private val ThinkingLift = 72.dp
