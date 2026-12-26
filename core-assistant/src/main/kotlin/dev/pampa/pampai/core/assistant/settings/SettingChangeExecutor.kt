@@ -412,14 +412,12 @@ class SettingChangeExecutor(
    * il modello. Prima si annullava comunque l'ultimo cambio della chat. [question] e' il messaggio con cui l'ha chiesto (G6).
    */
   suspend fun voiceUndo(conversationId: Long, lastAssistantMessageId: Long?, question: Long? = null): VoiceUndoOutcome? {
-    if (changes.problem() != null) return null
+    if (lastAssistantMessageId == null || changes.problem() != null) return null
     val now = clock()
-    val recent = changes.all().filter {
-      it.conversationId == conversationId && it.canUndo && (now - it.atMillis) in 0..VOICE_WINDOW_MILLIS
+    val rawBatch = changes.all().filter {
+      it.conversationId == conversationId && it.messageId == lastAssistantMessageId &&
+        it.canUndo && (now - it.atMillis) in 0..VOICE_WINDOW_MILLIS
     }
-    if (recent.isEmpty()) return null
-    val last = lastAssistantMessageId ?: recent.first().messageId
-    val rawBatch = recent.filter { it.messageId == last }
     val batch = rawBatch.filter { undoConfirmation(it) == null }
     if (batch.isEmpty()) return null
     var done = 0
