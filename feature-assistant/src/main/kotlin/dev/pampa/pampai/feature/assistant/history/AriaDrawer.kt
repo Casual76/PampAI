@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -426,7 +427,9 @@ internal fun DrawerWorkspace(
         value = query,
         onValueChange = onQuery,
         placeholder = HistorySearchPrompt,
-        modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag(DrawerTags.Search),
+        // E-392: il campo dell'engine 4.0.1 chiude l'app se gli resta meno della sua altezza minima (telefono girato, tastiera e testo
+        // al 200 %). Qui si misura sempre per intero; quello che non ci sta esce sotto. Si toglie con l'engine 4.1.0.
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag(DrawerTags.Search).wrapContentHeight(Alignment.Top, unbounded = true),
       )
     },
     footer = {
