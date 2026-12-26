@@ -86,22 +86,26 @@ class AriaKeyboardLookTest {
   }
 
   /**
-   * 2.0.2 · La nebbia sotto la barra della tastiera: la pagina (nera o bianca), la tinta, e sopra le luci di `under` una
-   * sull'altra alla loro forza piena. In nessun ordine le parole suggerite scendono sotto il minimo.
+   * 2.0.2 · La nebbia sotto la barra della tastiera: una pagina di qualunque colore, la tinta, e sopra le luci di `under` una
+   * sull'altra alla loro forza piena. In nessun ordine le parole suggerite si leggono peggio che sul colore peggiore di
+   * `under`: la Fluid Keyboard tara su quei quattro colori anche le parole secondarie e i segni dei tasti, e così la sua
+   * misura vale anche qui.
    */
   @Test fun hazeKeepsTheBarReadable() {
     for (dark in listOf(false, true)) {
       val under = if (dark) AriaKeyboardLook.UnderDark else AriaKeyboardLook.UnderLight
       val ink = if (dark) AriaKeyboardLook.InkDark else AriaKeyboardLook.InkLight
       val strength = if (dark) BlobDark else BlobLight
-      for (page in listOf(0xFF000000, 0xFFFFFFFF)) {
+      val promised = under.minOf { AriaKeyboardLook.contrast(ink, it) }
+      val pages = (0..7).map { 0xFF000000 or (if (it and 4 != 0) 0xFF0000 else 0) or (if (it and 2 != 0) 0xFF00 else 0) or (if (it and 1 != 0) 0xFF else 0) }
+      for (page in pages) {
         val base = AriaKeyboardLook.composite(under[0], HazeTint, page)
         val lights = under.drop(1)
         val piles = lights.map { listOf(it) } + lights.flatMap { a -> lights.map { b -> listOf(a, b) } } + lights.flatMap { a -> lights.flatMap { b -> lights.map { c -> listOf(a, b, c) } } }
         for (pile in piles) {
           val seen = pile.fold(base) { below, light -> AriaKeyboardLook.composite(light, strength, below) }
           val ratio = AriaKeyboardLook.contrast(ink, seen)
-          assertTrue("${if (dark) "scuro" else "chiaro"} sopra ${hex(page)} con ${pile.map(::hex)}: $ratio", ratio >= AriaKeyboardLook.MinContrast)
+          assertTrue("${if (dark) "scuro" else "chiaro"} sopra ${hex(page)} con ${pile.map(::hex)}: $ratio, promesso $promised", ratio >= promised)
         }
       }
     }
