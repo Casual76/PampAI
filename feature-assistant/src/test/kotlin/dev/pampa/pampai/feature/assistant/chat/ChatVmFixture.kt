@@ -109,6 +109,7 @@ internal class ChatVmFixture(
     every { repo.observeRuns(any()) } returns runs
     coEvery { repo.message(any()) } answers { messages.value.firstOrNull { it.id == firstArg<Long>() } }
     coEvery { repo.conversation(any()) } answers { conversation(firstArg(), temporary) }
+    every { repo.cleanupNotice } returns MutableStateFlow(null)
     repoSetup(repo)
   }
 
