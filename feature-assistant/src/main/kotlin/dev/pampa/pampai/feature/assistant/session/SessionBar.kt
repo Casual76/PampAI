@@ -132,6 +132,8 @@ internal fun SessionBar(
   trayShown: Boolean = false,
   inline: (@Composable RowScope.() -> Unit)? = null,
   placeholder: String = SessionPlaceholder,
+  /** Quello da mostrare appena la domanda è partita: la scheda arriva un attimo dopo, e il primo tornerebbe a farsi vedere. */
+  nextPlaceholder: String = placeholder,
   preparingVoice: Boolean = false,
   imeLink: FluidImeLink? = null,
   onDictate: (() -> Unit)? = null,
@@ -223,7 +225,7 @@ internal fun SessionBar(
       AnimatedVisibility(
         visible = trayShown,
         enter = if (reducedMotion) EnterTransition.None else expandVertically(step, expandFrom = Alignment.Bottom) + fadeIn(FluidMotion.fadeIn()),
-        exit = if (reducedMotion) ExitTransition.None else shrinkVertically(step, shrinkTowards = Alignment.Bottom) + fadeOut(FluidMotion.fadeOut()),
+        exit = if (reducedMotion) ExitTransition.None else shrinkVertically(step, shrinkTowards = Alignment.Bottom) + fadeOut(FluidMotion.fadeOut(90)),
       ) { tray() }
       Row(
         Modifier.fillMaxWidth().then(if (reducedMotion) Modifier else Modifier.animateContentSize(FluidMotion.snappy(), Alignment.BottomStart))
@@ -236,6 +238,7 @@ internal fun SessionBar(
           val hint = when {
             listening -> "Ti ascolto…"
             transcribing -> "Scrivo…"
+            waiting -> nextPlaceholder
             else -> placeholder
           }
           val input = Modifier.fillMaxWidth().focusRequester(focus)

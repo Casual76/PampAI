@@ -563,6 +563,8 @@ private fun SessionPieces(controller: SessionController, actions: SessionActions
         (live.isBusy || live is AssistantState.Failed || live is AssistantState.Cancelled)
       // D4 · Prima il campo con un rigo e i suoi tasti, poi il resto. Con poco posto (telefono girato, tastiera, testo grande) la
       // foto allegata non sta sopra il testo ma in riga con lui.
+      val narrow = availableWidth / density.fontScale < 230.dp
+      val more = if (narrow) SessionFollowUpPlaceholderShort else SessionFollowUpPlaceholder
       val rowHeight = maxOf(48.dp, lineHeight(MaterialTheme.typography.bodyLarge) + FIELD_VERTICAL_PADDING)
       val barHeight = SessionFieldInset * 2 + rowHeight
       val tight = barHeight + TrayHeight > availableHeight * 0.62f
@@ -617,7 +619,8 @@ private fun SessionPieces(controller: SessionController, actions: SessionActions
           }
         }
         // Le bolle: finché non si scrive, non si allega e non c'è una risposta. Quante ne stanno, e in fila se ne sta una sola.
-        val invited = exchange == null && !state.isBusy && live !is AssistantState.Failed && draft.isBlank() && attachments.isEmpty() && plan.words == WordsPlace.None
+        // Col menu aperto si tirano indietro: starebbero proprio dietro le sue righe.
+        val invited = !menu && exchange == null && !state.isBusy && live !is AssistantState.Failed && draft.isBlank() && attachments.isEmpty() && plan.words == WordsPlace.None
         // Se ne vanno in un attimo: il campo intanto cresce, e a restare salirebbero con lui.
         val invitation = animateFloatAsState(if (invited) 1f else 0f, if (reducedMotion) snap() else if (invited) FluidMotion.snappy() else tween(BubblesLeaveMillis), label = "Bolle")
         val lingering by remember { derivedStateOf { invitation.value > 0.02f } }
@@ -662,11 +665,8 @@ private fun SessionPieces(controller: SessionController, actions: SessionActions
             },
             tray = { SessionAttachments(attachments.ifEmpty { trayHolds[0] }, controller::removeAttachment, shot, flight) }, trayShown = tray,
             inline = if (attachments.isEmpty() || tray) null else ({ SessionMiniatures(attachments, controller::removeAttachment, shot, flight) }),
-            placeholder = if (availableWidth / density.fontScale < 230.dp) {
-              if (exchange != null) SessionFollowUpPlaceholderShort else SessionPlaceholderShort
-            } else {
-              if (exchange != null) SessionFollowUpPlaceholder else SessionPlaceholder
-            },
+            placeholder = if (exchange != null) more else if (narrow) SessionPlaceholderShort else SessionPlaceholder,
+            nextPlaceholder = more,
             rowHeight = rowHeight, preparingVoice = preparingVoice, imeLink = imeLink, onDictate = { bridge.dictateFromField() }, keyboardOpen = imeVisible,
             maxLines = popupFieldLines(availableHeight * 0.85f, tray),
           )
