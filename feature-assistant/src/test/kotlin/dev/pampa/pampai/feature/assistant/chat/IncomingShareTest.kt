@@ -5,8 +5,11 @@ import android.net.Uri
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
@@ -31,6 +34,10 @@ import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.core.assistant.memory.SharedMessageProvenance
 import dev.pampa.pampai.core.assistant.runtime.AssistantRequest
 import dev.pampa.pampai.core.assistant.runtime.QueuedRequest
+import dev.pampa.pampai.feature.assistant.EntryRequest
+import dev.pampa.pampai.feature.assistant.EntryRequestEffect
+import dev.pampa.pampai.feature.assistant.session.DraftHandoff
+import dev.pampa.pampai.feature.assistant.session.DraftHandoffs
 import dev.pampa.pampai.feature.assistant.session.SessionModalRoot
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import io.mockk.coEvery
@@ -74,6 +81,8 @@ class IncomingShareTest {
   private val scope = CoroutineScope(Dispatchers.Main.immediate)
   private val said = mutableListOf<String>()
   private val text = "Una frase inventata di un'altra app"
+  private var entry by mutableStateOf<EntryRequest?>(null)
+  private val sections = mutableListOf<String?>()
 
   @After fun tearDown() {
     scope.cancel()
@@ -93,6 +102,8 @@ class IncomingShareTest {
       PampaiTheme(EngineSettings(dynamicColorEnabled = false)) {
         SessionModalRoot(1L) {
           CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
+            EntryRequestEffect(entry, onConsumed = { entry = null }, openConversation = f.vm::open,
+              acceptHandoff = f.vm::acceptHandoff, openSettingsSection = { sections += it }, confirmSwitch = f.vm::confirmSwitch)
             ChatRoute(bottomInset = 0.dp, backdrops = rememberChatBackdrops(), onChip = {}, onOpenMenu = {}, onOpenSettings = {}, viewModel = f.vm)
           }
         }
@@ -129,6 +140,74 @@ class IncomingShareTest {
     rule.waitUntil(5_000) { tick(1); f.submitted.size > before }
     tick(10)
     return f.submitted.last()
+  }
+
+  @Test fun replyNotificationWaitsBeforeReplacingTheDraft() {
+    val f = fixture()
+    mount(f)
+    type("Resta qui")
+    val image = photo()
+    tray(f).value = listOf(image)
+    entry = EntryRequest(conversationId = 2L)
+    tick(60)
+    rule.onNodeWithText(IncomingShare.UNSENT_TITLE).assertIsDisplayed()
+    rule.onNodeWithText(IncomingShare.ADD).assertDoesNotExist()
+    choose(IncomingShare.CANCEL)
+    assertNull(entry)
+    assertEquals(1L, f.active.value)
+    assertEquals("Resta qui", written())
+    assertTrue(image === tray(f).value.single())
+    entry = EntryRequest(conversationId = 2L)
+    tick(60)
+    choose("Apri la chat")
+    assertEquals(2L, f.active.value)
+    assertEquals("", written())
+    assertTrue(tray(f).value.isEmpty())
+    assertTrue(f.submitted.isEmpty())
+  }
+
+  @Test fun popupWaitsForConsentBeforeImportingOrOpeningSettings() {
+    val f = fixture()
+    mount(f)
+    type("Resta qui")
+    val image = photo()
+    tray(f).value = listOf(image)
+    fun arrive(): String {
+      val token = DraftHandoffs.put(DraftHandoff(2L, "Dal pop-up", listOf(photo()), null))
+      entry = EntryRequest(conversationId = 2L, handoffToken = token, settingsSection = "chiavi")
+      tick(60)
+      assertTrue(DraftHandoffs.canClaim(token, 2L))
+      assertTrue(sections.isEmpty())
+      return token
+    }
+    val first = arrive()
+    choose(IncomingShare.CANCEL)
+    assertFalse(DraftHandoffs.canClaim(first, 2L))
+    assertEquals("Resta qui", written())
+    assertTrue(image === tray(f).value.single())
+    assertEquals(1L, f.active.value)
+    val second = arrive()
+    choose("Apri la chat")
+    assertFalse(DraftHandoffs.canClaim(second, 2L))
+    assertEquals(listOf("chiavi"), sections)
+    assertEquals(2L, f.active.value)
+    assertEquals("Dal pop-up", written())
+    assertTrue(image !== tray(f).value.single())
+    assertTrue(f.submitted.isEmpty())
+  }
+
+  @Test fun sameChatAndEmptyDraftNeedNoConfirmation() {
+    val f = fixture()
+    mount(f)
+    entry = EntryRequest(conversationId = 2L)
+    tick(30)
+    assertEquals(2L, f.active.value)
+    type("Qui")
+    val token = DraftHandoffs.put(DraftHandoff(2L, "Ancora qui", emptyList(), null))
+    entry = EntryRequest(conversationId = 2L, handoffToken = token)
+    tick(30)
+    assertEquals(0, sheets())
+    assertEquals("Qui\n\nAncora qui", written())
   }
 
   @Test fun withNothingToLoseItOpensAtOnce() {

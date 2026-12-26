@@ -66,6 +66,8 @@ import dev.pampa.pampai.feature.assistant.assist.FromAppsRoute
 import dev.pampa.pampai.feature.assistant.chat.ChatBackdrops
 import dev.pampa.pampai.feature.assistant.chat.ChatRoute
 import dev.pampa.pampai.feature.assistant.chat.ChatViewModel
+import dev.pampa.pampai.feature.assistant.chat.IncomingShare
+import dev.pampa.pampai.feature.assistant.chat.IncomingShareSheet
 import dev.pampa.pampai.feature.assistant.chat.findActivity
 import dev.pampa.pampai.feature.assistant.chat.Microphone
 import dev.pampa.pampai.feature.assistant.chat.SearchDestination
@@ -78,6 +80,7 @@ import dev.pampa.pampai.feature.assistant.memory.MemoryRoute
 import dev.pampa.pampai.feature.assistant.memory.RemindersRoute
 import dev.pampa.pampai.feature.assistant.profile.ProfileRoute
 import dev.pampa.pampai.feature.assistant.personality.PersonalityRoute
+import dev.pampa.pampai.feature.assistant.session.DraftHandoffs
 import dev.pampa.pampai.feature.assistant.settings.SettingChangesRoute
 import dev.pampa.pampai.feature.assistant.profile.ProfilePage
 import dev.pampa.pampai.feature.assistant.onboarding.OnboardingRoute
@@ -522,6 +525,7 @@ private fun Home(
     entry = entry,
     onConsumed = onConsumed,
     onCloseDrawer = { drawerState.close() },
+    confirmSwitch = chat::confirmSwitch,
     acceptHandoff = chat::acceptHandoff,
     openSettingsSection = navController::openSettingsSection,
     openConversation = chat::open,
@@ -750,16 +754,13 @@ internal fun EntryRequestEffect(
   startVoice: () -> Unit = {},
   stopVoice: () -> Unit = {},
   onMicDenied: () -> Unit = {},
+  confirmSwitch: (Long?) -> IncomingShare? = { null },
 ) {
   val context = LocalContext.current
   val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
     if (granted) startVoice() else onMicDenied()
   }
-  LaunchedEffect(entry?.stamp) {
-    val request = entry ?: return@LaunchedEffect
-    // L1: una richiesta dell'assistenza non e' della home: la consuma EntryNavigationEffect, a chat trovata.
-    if (request.assistChatId != null || request.assistApp != null) return@LaunchedEffect
-    onCloseDrawer()
+  fun accept(request: EntryRequest) {
     if (request.handoffToken != null) {
       importEntryHandoff(request, acceptHandoff, openSettingsSection)
     } else when {
@@ -777,6 +778,29 @@ internal fun EntryRequestEffect(
     }
     onConsumed(request)
   }
+  // La richiesta resta alla Home anche se nel frattempo si gira il telefono.
+  var choice by remember(entry?.stamp) { mutableStateOf<IncomingShare?>(null) }
+  LaunchedEffect(entry?.stamp) {
+    val request = homeEntry(entry) ?: return@LaunchedEffect
+    onCloseDrawer()
+    if (request.conversationId != null || request.handoffToken != null) {
+      choice = confirmSwitch(request.conversationId)
+      if (choice != null) return@LaunchedEffect
+    }
+    accept(request)
+  }
+  IncomingShareSheet(choice, onAdd = null, onOpen = {
+    if (entry != null && choice != null) {
+      choice = null
+      accept(entry)
+    }
+  }, onDismiss = {
+    if (entry != null && choice != null) {
+      choice = null
+      entry.handoffToken?.let(DraftHandoffs::discard)
+      onConsumed(entry)
+    }
+  })
 }
 
 /**

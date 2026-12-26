@@ -331,6 +331,15 @@ class ChatViewModel @Inject constructor(
   private val incomingShare = MutableStateFlow<IncomingShare?>(null)
   internal val incoming: StateFlow<IncomingShare?> = incomingShare
 
+  /** Una notifica o il pop-up lasciano la bozza dov'è finché la persona non sceglie di cambiare chat. */
+  internal fun confirmSwitch(target: Long?): IncomingShare? {
+    val id = if (target != null && target < 0) runtime.resolveChat(target) ?: return null else target
+    if (id != null && id == runtime.liveTrack.value.pageKey) return null
+    val unsent = unsentHere()
+    val temporary = state.value.temporary && !state.value.isBlank
+    return if (unsent || temporary) IncomingShare(null, emptyList(), unsent, temporary) else null
+  }
+
   /**
    * Un testo o dei file da un'altra app («Condividi con Aria», «Chiedi ad Aria»). Vanno in una chat nuova; se nel campo c'è
    * qualcosa di non inviato, o la chat aperta è temporanea e sparirebbe, prima si chiede ([addIncoming], [openIncoming]). Se si
