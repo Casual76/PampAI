@@ -200,8 +200,8 @@ fun ChatRoute(
     val host = notifications ?: return@LaunchedEffect
     PhoneTransferStep.showIfPending(context) {
       host.show(FluidNotification(
-        id = "telefono-nuovo", title = "Aria",
-        message = "Sul nuovo telefono reinserisci chiave, ricordi nuovi e personalità.",
+        id = "telefono-nuovo", title = "Telefono nuovo",
+        message = "Le chat ci sono. Vanno rimessi la chiave, la personalità e i ricordi più recenti.",
         durationMillis = 8_000L,
       )) == FluidNotificationDelivery.Presented
     }
