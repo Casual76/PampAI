@@ -106,6 +106,7 @@ import dev.pampa.pampai.core.assistant.remote.RemoteSwitches
 import dev.pampa.pampai.core.assistant.runtime.ProviderOverride
 import dev.pampa.pampai.core.assistant.settings.AlertsAnswer
 import dev.pampa.pampai.core.assistant.startup.PhoneTransferStep
+import dev.pampa.pampai.feature.assistant.consent.deviceWord
 import dev.pampa.pampai.feature.assistant.theme.PampaiReadingWidth
 import java.io.File
 
@@ -196,11 +197,12 @@ fun ChatRoute(
     else android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_LONG).show()
     viewModel.cleanupNoticeShown()
   }
+  val device = deviceWord()
   LaunchedEffect(notifications) {
     val host = notifications ?: return@LaunchedEffect
     PhoneTransferStep.showIfPending(context) {
       host.show(FluidNotification(
-        id = "telefono-nuovo", title = "Telefono nuovo",
+        id = "telefono-nuovo", title = device.replaceFirstChar { it.uppercase() } + " nuovo",
         message = "Le chat ci sono. Vanno rimessi la chiave, la personalità e i ricordi più recenti.",
         durationMillis = 8_000L,
       )) == FluidNotificationDelivery.Presented
