@@ -410,6 +410,7 @@ private fun SessionPieces(controller: SessionController, actions: SessionActions
         // Se la finestra non si è chiusa (non dovrebbe), il pop-up non resta invisibile e sordo.
         delay(LeaveGraceMillis)
         leave.snapTo(0f)
+        pull = 0f
         leaving = false
       }
     }
@@ -445,6 +446,7 @@ private fun SessionPieces(controller: SessionController, actions: SessionActions
 
       override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
         if (pull <= 0f || available.y >= 0f || source != NestedScrollSource.UserInput) return Offset.Zero
+        settling?.cancel()
         val back = available.y.coerceAtLeast(-pull)
         pull += back
         return Offset(0f, back)
@@ -1048,10 +1050,8 @@ private fun SessionMiniatures(attachments: List<PendingAttachment>, onRemove: (P
 }
 
 /**
- * Lo screenshot a tutto schermo. Disegnato a mano per un controllo solo: lo store lo ricicla alla
- * chiusura (`ScreenContextStore.clear`), e la composizione — ferma mentre la sessione e' nascosta —
- * lo tiene ancora in mano alla riapertura, finche' il suo raccoglitore non riparte. Se in quel giro
- * lo scrim che riparte da zero fa ridisegnare lo sfondo, una bitmap riciclata non va toccata.
+ * Lo screenshot a tutto schermo. Disegnato a mano per un controllo solo: la composizione — ferma mentre la sessione e'
+ * nascosta — puo' averlo ancora in mano alla riapertura, e una bitmap riciclata non va toccata.
  */
 @Composable
 private fun ScreenImage(bitmap: Bitmap) {

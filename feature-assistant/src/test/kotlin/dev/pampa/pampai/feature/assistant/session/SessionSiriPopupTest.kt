@@ -6,8 +6,12 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -15,8 +19,10 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import dev.antigravity.fluidengine.ai.orchestrator.AskMode
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.foundation.EngineSettings
@@ -214,12 +220,12 @@ class SessionSiriPopupTest {
   /** Il telefono si blocca col pop-up aperto: la foto dell'app di prima non resta sopra il blocco, e non si ritaglia più. */
   @Test fun lockingTakesThePageAway() {
     mount(screenshot = true)
-    val page = rig.screen.current.screenshot!!
+    assertNotNull(rig.screen.current.screenshot)
     rule.onNodeWithTag(SessionOverlayTags.Menu).performClick()
     settle()
     rig.screen.setLockscreen(true)
     settle()
-    assertTrue("la foto se n'è andata davvero", page.isRecycled && rig.screen.current.screenshot == null)
+    assertTrue("la foto se n'è andata davvero", rig.screen.current.screenshot == null)
     rule.onNode(hasText("Apri in PampAI") and hasClickAction()).assertDoesNotExist()
     rule.onRoot().performTouchInput { down(Offset(200f, 200f)); moveBy(Offset(300f, 300f)); moveBy(Offset(50f, 50f)) }
     settle(1)
@@ -251,12 +257,20 @@ class SessionSiriPopupTest {
   /** Chi torna su a rileggere una risposta lunga arriva in cima e si ferma lì: il gesto non chiude. */
   @Test fun readingBackUpDoesNotClose() {
     mount()
-    answer((1..80).joinToString("\n\n") { "Paragrafo numero $it di una risposta lunga." })
+    // Finita: mentre si forma il testo si segue da solo fino in fondo, e la cima non si raggiungerebbe mai.
+    rig.state.value = AssistantState.Done("domanda", (1..80).joinToString("\n\n") { "Paragrafo numero $it di una risposta lunga." },
+      emptyList(), ProviderId.GROQ, AskMode.TEXT, null, emptyList(), 10L)
+    settle()
     val card = rule.onNodeWithTag(SessionOverlayTags.Card).fetchSemanticsNode().boundsInRoot
-    drag(card.center, -400f)
-    settle(2)
+    val body = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and hasAnyAncestor(hasTestTag(SessionOverlayTags.Card)))
+    fun at() = body.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+    body.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 250f - at()) }
+    settle()
+    assertEquals("si comincia poco sotto la cima", 250f, at(), 2f)
+    // Quasi metà del gesto avanza oltre la cima: molto più dei 90 dp che chiudono.
     drag(Offset(card.center.x, card.top + 200f), 900f, steps = 30)
     settle()
+    assertEquals("la cima è raggiunta", 0f, at(), 0f)
     assertEquals(0, hidden)
     assertEquals("la scheda è al suo posto", card.top, rule.onNodeWithTag(SessionOverlayTags.Card).fetchSemanticsNode().boundsInRoot.top, 1f)
   }

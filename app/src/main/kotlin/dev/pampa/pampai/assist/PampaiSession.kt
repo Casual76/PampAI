@@ -1,8 +1,10 @@
 package dev.pampa.pampai.assist
 
 import android.app.KeyguardManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
@@ -14,6 +16,7 @@ import android.view.View
 import android.view.WindowManager
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import dagger.hilt.android.EntryPointAccessors
 import dev.antigravity.fluidengine.ai.orchestrator.AnswerChip
@@ -98,8 +101,35 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
   /** Lo stamp dell'apparizione a schermo, zero da nascosta: chi aspetta qualcosa controlla che sia ancora quella. */
   private var showing = 0L
 
-  /** L'ultima apparizione e' nata sopra il blocco schermo: e' l'unica che ci puo' restare. */
+  /** L'ultima apparizione e' nata sopra il blocco schermo, e da allora il telefono non e' mai stato sbloccato. */
   private var openedLocked = false
+
+  /**
+   * Quello che fa lo schermo mentre Aria e' aperta. L'avviso del blocco ([onLockscreenShown]) da solo non basta: non dice se dopo
+   * un'apertura dal blocco il telefono e' stato sbloccato, e non e' detto che ogni telefono lo mandi.
+   */
+  private val screenEvents = object : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+      if (showing == 0L) return
+      when (intent.action) {
+        // Sbloccato: da qui e' una sessione come le altre, e il prossimo blocco la chiude.
+        Intent.ACTION_USER_PRESENT -> openedLocked = false
+        // Bloccato con Aria ancora li': l'avviso non e' arrivato.
+        Intent.ACTION_SCREEN_OFF, Intent.ACTION_SCREEN_ON -> if (!openedLocked && keyguardShown()) closeForLock()
+      }
+    }
+  }
+  private var watchingScreen = false
+
+  private fun keyguardShown() = context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+
+  private fun watchScreen(on: Boolean) {
+    if (on == watchingScreen) return
+    watchingScreen = on
+    if (!on) return context.unregisterReceiver(screenEvents)
+    val events = IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_USER_PRESENT) }
+    ContextCompat.registerReceiver(context, screenEvents, events, ContextCompat.RECEIVER_NOT_EXPORTED)
+  }
 
   override fun onCreate() {
     super.onCreate()
@@ -228,6 +258,7 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
     val source = args?.getString(PampaiInteractionService.EXTRA_SOURCE) ?: PampaiInteractionService.SOURCE_ASSIST
     val keyguard = context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
     openedLocked = keyguard
+    watchScreen(true)
     screen.beginShow(
       hasAssist = showFlags and SHOW_WITH_ASSIST != 0,
       hasScreenshot = showFlags and SHOW_WITH_SCREENSHOT != 0,
@@ -267,13 +298,17 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
     }
   }
 
+  // Struttura e foto arrivano sempre dopo `onShow`. Se intanto la sessione si e' chiusa non si tengono: sono di una pagina che
+  // non c'e' piu', e il telefono puo' essere bloccato.
   override fun onHandleAssist(state: AssistState) {
+    if (showing == 0L) return
     val packageName = state.assistData?.getString(Intent.EXTRA_ASSIST_PACKAGE)
     screen.addWindow(state.assistStructure, packageName)
     if (state.index >= state.count - 1) screen.markAssistDone()
   }
 
   override fun onHandleScreenshot(screenshot: Bitmap?) {
+    if (showing == 0L) return
     screen.setScreenshot(screenshot)
   }
 
@@ -281,11 +316,22 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
    * Il telefono si e' bloccato. Aperta a telefono sbloccato, Aria si chiude (come fa Android di suo): lo store e il controller
    * svuotano subito foto, conversazione, bozza e allegati, ma a schermo spento una finestra non si ridisegna, e alla riaccensione
    * si rivedrebbe per un attimo l'ultimo fotogramma. Chiusa la finestra, quel fotogramma non c'e' piu'.
-   * Aperta da bloccato resta: non ha mai avuto niente della persona, e questo avviso puo' arrivare anche subito dopo l'apertura.
+   * Aperta da bloccato resta: questo avviso puo' arrivare anche subito dopo l'apertura. Se poi si sblocca, il
+   * blocco dopo la chiude ([screenEvents]).
+   *
+   * Non si ricontrolla se il telefono e' davvero bloccato: nel dubbio si chiude, mai il contrario.
    */
   override fun onLockscreenShown() {
+    if (showing != 0L && !openedLocked) closeForLock() else screen.setLockscreen(true)
+  }
+
+  private fun closeForLock() {
     screen.setLockscreen(true)
-    if (showing != 0L && !openedLocked) hide()
+    // Un'apparizione che aspettava i dati non riparte da sbloccata mentre la finestra si sta chiudendo.
+    pendingShow = null
+    // Una risposta gia' finita puo' essere ancora letta ad alta voce, e chiusa Aria non c'e' piu' il tasto per zittirla.
+    if (controller != null) runtimeOrNull()?.stopSpeaking()
+    hide()
   }
 
   override fun onHide() {
@@ -295,6 +341,7 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
     if (!redirecting) controller?.onHide()
     redirecting = false
     showing = 0L
+    watchScreen(false)
     pendingShow = null
     screen.clear()
     if (::host.isInitialized) host.pause()
@@ -312,6 +359,7 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
   }
 
   override fun onDestroy() {
+    watchScreen(false)
     // R10: chiude sempre lo snapshot D4 della conversazione di sessione alla distruzione dell'overlay.
     val currentController = controller
     if (currentController != null) {

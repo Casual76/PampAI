@@ -27,7 +27,7 @@ class ScreenLockTest {
     assertNotNull(store.screenshotJpeg())
     store.setLockscreen(true)
     assertTrue(store.current.lockscreen)
-    assertTrue("la foto non resta in memoria", page.isRecycled)
+    assertFalse("un altro filo la puo' ancora comprimere: si lascia, non si ricicla", page.isRecycled)
     assertNull(store.current.screenshot)
     assertNull(store.current.foregroundPackage)
     assertNull(store.screenshotJpeg())

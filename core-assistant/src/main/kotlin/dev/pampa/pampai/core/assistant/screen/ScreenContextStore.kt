@@ -72,15 +72,16 @@ class ScreenContextStore @Inject constructor() {
   /**
    * Lo schermo bloccato è davanti. Quello che c'era prima (la foto dello schermo e il testo delle finestre) era dell'app aperta a
    * telefono sbloccato: se ne va subito, o resterebbe disegnato sopra il blocco e si potrebbe ancora ritagliare.
+   *
+   * La foto si lascia e basta, qui e in [clear]: riciclarla mentre un altro filo la sta comprimendo (`schermo_guarda` gira fuori
+   * dal filo principale) puo' chiudere l'app. La memoria la libera Android quando nessuno la usa piu'.
    */
   fun setLockscreen(shown: Boolean) {
     val before = stateFlow.value
     stateFlow.value = if (shown) before.copy(lockscreen = true, screenshot = null, windows = emptyList()) else before.copy(lockscreen = false)
-    if (shown) before.screenshot?.let { runCatching { it.recycle() } }
   }
 
   fun clear() {
-    stateFlow.value.screenshot?.let { runCatching { it.recycle() } }
     stateFlow.value = Snapshot()
   }
 

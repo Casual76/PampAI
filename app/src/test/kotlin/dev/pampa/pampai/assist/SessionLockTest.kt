@@ -2,7 +2,9 @@ package dev.pampa.pampai.assist
 
 import android.app.Application
 import android.app.KeyguardManager
+import android.content.Intent
 import android.graphics.Bitmap
+import android.os.Looper
 import android.service.voice.VoiceInteractionSession
 import androidx.test.core.app.ApplicationProvider
 import dagger.Lazy
@@ -21,6 +23,7 @@ import dev.pampa.pampai.core.assistant.startup.DataStartup
 import io.mockk.every
 import io.mockk.mockk
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -63,22 +66,29 @@ class SessionLockTest {
     session.onShow(null, VoiceInteractionSession.SHOW_WITH_ASSIST or VoiceInteractionSession.SHOW_WITH_SCREENSHOT)
   }
 
-  /** Blocca, e dice se la sessione ha chiesto di chiudersi: qui il sistema non l'ha creata, e `hide()` si ferma dicendolo. */
-  private fun lockCloses(session: PampaiSession): Boolean {
-    keyguard(true)
-    val stop = runCatching { session.onLockscreenShown() }.exceptionOrNull() ?: return false
-    assertTrue("$stop", stop is IllegalStateException && stop.message.orEmpty().contains("onCreate"))
+  /** Vero se [event] fa chiedere alla sessione di chiudersi: qui il sistema non l'ha creata, e `hide()` si ferma dicendolo. */
+  private fun closes(event: () -> Unit): Boolean {
+    val stop = runCatching { event(); shadowOf(Looper.getMainLooper()).idle() }.exceptionOrNull() ?: return false
+    assertTrue("$stop", generateSequence(stop) { it.cause }.any { it is IllegalStateException && it.message.orEmpty().contains("onCreate") })
     return true
   }
+
+  private fun lockCloses(session: PampaiSession): Boolean {
+    keyguard(true)
+    return closes { session.onLockscreenShown() }
+  }
+
+  private fun screenEvent(action: String) = closes { app.sendBroadcast(Intent(action)) }
+
+  private fun page() = Bitmap.createBitmap(40, 80, Bitmap.Config.ARGB_8888)
 
   @Test fun openedUnlockedClosesAndForgetsThePage() {
     val session = PampaiSession(app)
     show(session, locked = false)
-    val page = Bitmap.createBitmap(40, 80, Bitmap.Config.ARGB_8888)
-    session.onHandleScreenshot(page)
+    session.onHandleScreenshot(page())
+    assertNotNull(app.screen().current.screenshot)
     assertTrue(lockCloses(session))
     assertNull(app.screen().current.screenshot)
-    assertTrue(page.isRecycled)
   }
 
   /** Dal blocco Aria si usa: l'avviso del sistema, che puo' arrivare subito dopo l'apertura, non la chiude. */
@@ -97,7 +107,49 @@ class SessionLockTest {
     assertTrue(lockCloses(session))
   }
 
-  @Test fun hiddenDoesNothing() {
+  /** Aperta da bloccato, sbloccata senza chiuderla: chi scrive crede di essere sbloccato, e il blocco dopo la chiude. */
+  @Test fun unlockedWhileOpenClosesOnTheNextLock() {
+    val session = PampaiSession(app)
+    show(session, locked = true)
+    keyguard(false)
+    assertFalse(screenEvent(Intent.ACTION_USER_PRESENT))
+    assertTrue(lockCloses(session))
+  }
+
+  /** Un telefono che non manda l'avviso del blocco: la chiude lo schermo, quando si spegne o si riaccende bloccato. */
+  @Test fun withoutTheSystemNoticeTheScreenCloses() {
+    for (event in listOf(Intent.ACTION_SCREEN_OFF, Intent.ACTION_SCREEN_ON)) {
+      val session = PampaiSession(app)
+      show(session, locked = false)
+      assertFalse("da sbloccato lo schermo non la chiude: $event", screenEvent(event))
+      session.onHandleScreenshot(page())
+      keyguard(true)
+      assertTrue(event, screenEvent(event))
+      assertNull(app.screen().current.screenshot)
+      session.onHide()
+    }
+  }
+
+  @Test fun openedFromTheLockscreenSurvivesTheScreen() {
+    val session = PampaiSession(app)
+    show(session, locked = true)
+    assertFalse(screenEvent(Intent.ACTION_SCREEN_ON))
+    assertFalse(screenEvent(Intent.ACTION_SCREEN_OFF))
+  }
+
+  /** Chiusa, non reagisce piu' a niente e non tiene la pagina che arriva in ritardo. */
+  @Test fun hiddenDoesNothingAndKeepsNothing() {
+    val session = PampaiSession(app)
+    show(session, locked = false)
+    session.onHide()
+    assertFalse(lockCloses(session))
+    assertFalse(screenEvent(Intent.ACTION_SCREEN_OFF))
+    keyguard(false)
+    session.onHandleScreenshot(page())
+    assertNull(app.screen().current.screenshot)
+  }
+
+  @Test fun neverShownDoesNothing() {
     assertFalse(lockCloses(PampaiSession(app)))
   }
 }
