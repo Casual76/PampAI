@@ -212,7 +212,8 @@ class SessionNarrowPopupTest {
   private fun assertBarIsWhole(keyboardDp: Int, scale: Float) {
     val metrics = rule.activity.resources.displayMetrics
     val keys = metrics.heightPixels - keyboardDp * metrics.density
-    val line = with(Density(metrics.density, scale)) { 17.sp.toDp() + 24.dp }
+    // Il nodo del campo è il testo, senza i margini della capsula.
+    val line = with(Density(metrics.density, scale)) { 17.sp.toDp() }
     val field = rule.onNode(hasSetTextAction()).apply { assertWholeOnScreen() }.fetchSemanticsNode().boundsInRoot
     assertTrue("un rigo nel campo: ${dp(field.height)} dp", dp(field.height) >= line.value)
     val action = rule.onNodeWithTag("aria-final-action").apply { assertWholeOnScreen() }.fetchSemanticsNode().boundsInRoot

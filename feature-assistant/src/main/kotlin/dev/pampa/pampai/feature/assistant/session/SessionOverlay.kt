@@ -661,7 +661,9 @@ private fun SessionAttachments(attachments: List<PendingAttachment>, onRemove: (
 /** Gli stessi allegati quando non c'è posto per i riquadri: le pillole della chat, che si tolgono toccandole (48 dp). */
 @Composable
 private fun SessionAttachmentPills(attachments: List<PendingAttachment>, onRemove: (Int) -> Unit, modifier: Modifier) {
-  Row(modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+  // La pillola è disegnata alta 40 dp e il suo bersaglio esce sopra e sotto: la riga che scorre deve lasciargli i suoi 48.
+  Row(modifier.heightIn(min = 48.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
+    verticalAlignment = Alignment.CenterVertically) {
     attachments.forEachIndexed { index, attachment ->
       FluidComposerPill(
         if (attachment.kind == AttachmentKind.IMAGE) Icons.Rounded.Screenshot else Icons.Rounded.Description,
