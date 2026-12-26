@@ -10,7 +10,7 @@ import java.io.IOException
  * - `cacheDir/fluid-map/`, le cartoline della mappa gia' disegnate dall'engine: fino a 240 immagini **centrate sul punto**.
  *   Il nome e' un'impronta, quindi non si sa di che chat sono;
  * - `filesDir/mbgl-offline.db`, l'archivio di MapLibre: le tessere scaricate e i loro indirizzi (la zona, non il punto);
- * - il resto di `cacheDir`: foto appena scattate, ritagli, audio, file condivisi, copertine.
+ * - il resto di `cacheDir`: foto appena scattate, ritagli, audio, copertine. Le esportazioni le gestisce [ChatShareFiles].
  *
  * La memoria viva (mappe e copertine) sta in librerie che questo modulo non vede: la svuota [live], messa all'avvio da
  * `:feature-assistant` (`installLiveCaches`).
@@ -113,7 +113,7 @@ class ChatLeftovers internal constructor(private val context: Context, private v
      * Quello che in `cacheDir` resta: `image_cache` e' l'archivio aperto di Coil (lo svuota [LiveCaches.clearImages]) e
      * `engine_updates` l'APK di un aggiornamento che forse si sta scaricando, senza niente della persona.
      */
-    internal val KEEP = setOf("image_cache", "engine_updates")
+    internal val KEEP = setOf("image_cache", "engine_updates", ChatShareFiles.FOLDER, ChatShareFiles.INDEX)
 
     private val lock = Any()
 

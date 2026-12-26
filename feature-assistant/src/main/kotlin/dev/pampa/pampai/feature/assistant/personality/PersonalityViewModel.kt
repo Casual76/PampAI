@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.antigravity.fluidengine.ui.fluid.share.FluidShareFiles
 import dev.pampa.pampai.core.assistant.personality.PersonalitySnapshot
 import dev.pampa.pampai.core.assistant.personality.PersonalityStore
 import dev.pampa.pampai.core.assistant.personality.PersonalityWriteResult
@@ -76,14 +77,10 @@ class PersonalityViewModel @Inject constructor(
   /** Riprova a leggere una cassaforte che non si leggeva. */
   fun retry() = viewModelScope.launch { store.retry() }
 
-  /**
-   * «Scarica `soul.md`»: il file in `cacheDir/fluid-share/personalita/`, la cartella che il `FileProvider` di condivisione
-   * dell'engine espone gia' (niente provider nuovo, niente permessi). Null se non si riesce a scriverlo.
-   */
+  /** Ogni esportazione ha la sua cartella: l'engine calcola la scadenza dalla data della cartella. */
   suspend fun exportFile(): File? = withContext(Dispatchers.IO) {
     runCatching {
-      val dir = File(File(context.cacheDir, SHARE_FOLDER), "personalita").apply { mkdirs() }
-      File(dir, "soul.md").apply { writeText(store.exportSoulMarkdown(), Charsets.UTF_8) }
+      FluidShareFiles.newFile(context, "soul.md").apply { writeText(store.exportSoulMarkdown(), Charsets.UTF_8) }
     }.getOrNull()
   }
 
@@ -95,11 +92,6 @@ class PersonalityViewModel @Inject constructor(
         is PersonalityWriteResult.Refused -> result.message
       },
     )
-  }
-
-  private companion object {
-    /** La cartella delle uscite dell'engine (`FluidShareFiles`), come `ChatShareFiles`. */
-    const val SHARE_FOLDER = "fluid-share"
   }
 }
 

@@ -97,6 +97,24 @@ class ChatShareFilesTest {
   }
 
   @Test
+  fun confirmedHistoryKeepsOtherExportsAndTheirIndex() = runBlocking {
+    val old = chat("Da cancellare")
+    val gone = share(old)
+    val chosen = repo.allIds()
+    val born = chat("Nuova")
+    val keep = share(born)
+    val soul = File(files.root(), "personalita/soul.md").apply { parentFile!!.mkdirs(); writeText("Prova") }
+    repo.deleteAll(chosen)
+    assertFalse(gone.exists())
+    assertTrue(keep.exists())
+    assertEquals("Prova", soul.readText())
+    repo.delete(born)
+    assertFalse("l'indice sa ancora di chi era", keep.exists())
+    repo.deleteAll()
+    assertEquals("Prova", soul.readText())
+  }
+
+  @Test
   fun deletedChatTakesItsFiles() = runBlocking {
     val gone = chat("Da cancellare")
     val other = chat("Resta")
