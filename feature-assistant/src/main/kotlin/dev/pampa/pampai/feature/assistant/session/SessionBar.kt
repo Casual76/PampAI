@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -179,45 +180,48 @@ internal fun SessionBar(
     }
   }
   val shape = remember { ContinuousCornerShape(SessionFieldRadius) }
-  Column(
-    modifier
-      .fillMaxWidth()
-      .testTag(SESSION_FIELD_TAG)
-      .fieldAura(light, SessionFieldRadius, dark, glow)
-      .dictationHaloInside(halo, shape)
-      // La capsula cresce con la foto e col testo; la luce la segue perché sta fuori da questa misura.
-      .then(if (reducedMotion) Modifier else Modifier.animateContentSize(FluidMotion.snappy())),
-  ) {
-    tray?.invoke()
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp + SessionFieldInset * 2).padding(SessionFieldInset), verticalAlignment = Alignment.Bottom) {
-      pearl()
-      inline?.invoke(this)
-      Box(Modifier.weight(1f).heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
-        val hint = when {
-          listening -> "Ti ascolto…"
-          transcribing -> "Scrivo…"
-          else -> placeholder
+  Box(modifier.fillMaxWidth().testTag(SESSION_FIELD_TAG)) {
+    // La luce gira a ogni fotogramma: su un livello suo, così testo e icone non si ridisegnano con lei.
+    Spacer(Modifier.matchParentSize().graphicsLayer { }.fieldAura(light, SessionFieldRadius, dark, glow))
+    Column(
+      Modifier
+        .fillMaxWidth()
+        .graphicsLayer { }
+        .dictationHaloInside(halo, shape)
+        // La capsula cresce con la foto e col testo; la luce la segue perché è grande quanto lei.
+        .then(if (reducedMotion) Modifier else Modifier.animateContentSize(FluidMotion.snappy())),
+    ) {
+      tray?.invoke()
+      Row(Modifier.fillMaxWidth().heightIn(min = 48.dp + SessionFieldInset * 2).padding(SessionFieldInset), verticalAlignment = Alignment.Bottom) {
+        pearl()
+        inline?.invoke(this)
+        Box(Modifier.weight(1f).heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+          val hint = when {
+            listening -> "Ti ascolto…"
+            transcribing -> "Scrivo…"
+            else -> placeholder
+          }
+          val input = Modifier.fillMaxWidth().focusRequester(focus)
+          // «Preparo la richiesta» lo dicono lo Stop e la luce che accelera; TalkBack lo sente da qui.
+          if (waiting) Box(Modifier.size(1.dp).semantics { liveRegion = LiveRegionMode.Polite; contentDescription = "Preparo la richiesta…" })
+          if (imeLink != null) FluidImeLinkHost(imeLink) {
+            ComposerField(text, onTextChange, hint, { submit() }, maxLines, input.testTag(LINKED_FIELD_TAG), imeLink.keyboardOptions(LineKeyboard), confirm, 0)
+          } else ComposerField(text, onTextChange, hint, { submit() }, maxLines, input, LineKeyboard, confirm, 0)
         }
-        val input = Modifier.fillMaxWidth().focusRequester(focus)
-        // «Preparo la richiesta» lo dicono lo Stop e la luce che accelera; TalkBack lo sente da qui.
-        if (waiting) Box(Modifier.size(1.dp).semantics { liveRegion = LiveRegionMode.Polite; contentDescription = "Preparo la richiesta…" })
-        if (imeLink != null) FluidImeLinkHost(imeLink) {
-          ComposerField(text, onTextChange, hint, { submit() }, maxLines, input.testTag(LINKED_FIELD_TAG), imeLink.keyboardOptions(LineKeyboard), confirm, 0)
-        } else ComposerField(text, onTextChange, hint, { submit() }, maxLines, input, LineKeyboard, confirm, 0)
-      }
-      if (onAttachScreen != null && !waiting && !listening && !transcribing) {
-        SessionFieldButton("Allega lo schermo", onAttachScreen) {
-          Icon(Icons.Rounded.CenterFocusWeak, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f), modifier = Modifier.size(24.dp))
+        if (onAttachScreen != null && !waiting && !listening && !transcribing) {
+          SessionFieldButton("Allega lo schermo", onAttachScreen) {
+            Icon(Icons.Rounded.CenterFocusWeak, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f), modifier = Modifier.size(24.dp))
+          }
         }
-      }
-      Box(Modifier.finalActionTarget(finalTap), contentAlignment = Alignment.Center) {
-        val solid = action != FluidComposerAction.Voice && action != FluidComposerAction.Mute
-        val disc by animateFloatAsState(if (solid) 1f else 0f, if (reducedMotion) snap() else FluidMotion.fluid(), label = "Disco del tasto")
-        Box(
-          Modifier.size(40.dp).graphicsLayer { scaleX = 0.4f + 0.6f * disc; scaleY = scaleX; alpha = disc.coerceIn(0f, 1f) }
-            .background(ariaAccent(dark), FluidCapsuleShape),
-        )
-        FinalActionSymbol(action, strings, tint = if (solid) Color.White else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f), size = if (solid) 21.dp else 23.dp)
+        Box(Modifier.finalActionTarget(finalTap), contentAlignment = Alignment.Center) {
+          val solid = action != FluidComposerAction.Voice && action != FluidComposerAction.Mute
+          val disc by animateFloatAsState(if (solid) 1f else 0f, if (reducedMotion) snap() else FluidMotion.fluid(), label = "Disco del tasto")
+          Box(
+            Modifier.size(40.dp).graphicsLayer { scaleX = 0.4f + 0.6f * disc; scaleY = scaleX; alpha = disc.coerceIn(0f, 1f) }
+              .background(ariaAccent(dark), FluidCapsuleShape),
+          )
+          FinalActionSymbol(action, strings, tint = if (solid) Color.White else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f), size = if (solid) 21.dp else 23.dp)
+        }
       }
     }
   }
