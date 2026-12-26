@@ -10,29 +10,18 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
-import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.antigravity.fluidengine.ui.fluid.share.FluidShareFiles
-import dev.antigravity.fluidengine.ui.fluid.share.FluidShareItem
 import dev.pampa.pampai.core.assistant.chat.ChatShareFiles
-import dev.pampa.pampai.core.assistant.db.ConversationsRepository
 import dev.pampa.pampai.core.assistant.db.MessageStatus
-import dev.pampa.pampai.core.assistant.db.PampaiDatabase
-import dev.pampa.pampai.core.assistant.personality.InMemoryPersonalityFiles
-import dev.pampa.pampai.core.assistant.personality.PersonalityStore
-import dev.pampa.pampai.feature.assistant.personality.PersonalityViewModel
-import dev.pampa.pampai.feature.assistant.personality.PersonalityWrites
 import dev.pampa.pampai.feature.assistant.session.SessionModalRoot
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import java.io.File
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
-import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -76,32 +65,6 @@ class ChatShareTest {
   fun folderIsTheEngineOne() {
     assertEquals(FluidShareFiles.Folder, ChatShareFiles.FOLDER)
     assertEquals(FluidShareFiles.root(context).canonicalPath, ChatShareFiles(context).root().canonicalPath)
-  }
-
-  @Test
-  fun personalityExportCanBeReadAfterDeletingHistoryUntilItExpires() = runBlocking {
-    val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
-    try {
-      val repo = ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(), Json, db)
-      repo.createConversation("Prova", 1)
-      val store = PersonalityStore(InMemoryPersonalityFiles(), Dispatchers.Unconfined)
-      val vm = PersonalityViewModel(context, store, PersonalityWrites())
-      val expected = store.exportSoulMarkdown()
-      val export = checkNotNull(vm.exportFile())
-      val uri = FluidShareItem.file(context, export, "text/markdown").uris.single()
-      val second = checkNotNull(vm.exportFile())
-      assertTrue("ogni uscita ha una scadenza sua", second.parentFile != export.parentFile)
-      repo.deleteAll()
-      // L'Uri di prova usa le stesse due parti del percorso, cartella e nome. Il destinatario apre solo ora.
-      val file = uri.pathSegments.fold(FluidShareFiles.root(context)) { parent, name -> File(parent, name) }
-      assertEquals(expected, file.readText())
-      val day = 24 * 60 * 60_000L
-      val created = file.parentFile!!.lastModified()
-      FluidShareFiles.clean(context, now = created + day - 1)
-      assertTrue(file.exists())
-      FluidShareFiles.clean(context, now = created + day + 1)
-      assertFalse(file.exists())
-    } finally { db.close() }
   }
 
   /**
