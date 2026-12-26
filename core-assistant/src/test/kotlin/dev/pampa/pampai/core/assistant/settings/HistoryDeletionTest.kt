@@ -3,6 +3,7 @@ package dev.pampa.pampai.core.assistant.settings
 import dev.antigravity.fluidengine.ai.orchestrator.AiConfirmationGate
 import dev.antigravity.fluidengine.ai.orchestrator.AskMode
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
+import dev.pampa.pampai.core.assistant.chat.ChatLeftovers
 import dev.pampa.pampai.core.assistant.db.Anchor
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.core.assistant.runtime.PampaiConfirmationGate
@@ -108,6 +109,30 @@ class HistoryDeletionTest {
     ctx.drainAfterTurn().single().invoke()
     assertNull(w.conversations.conversation(inQueue))
     checkPhoto(after)
+  }
+
+  @Test fun stuckPhotoIsReportedAndRetriedAfterDeletingHistory() = stuckPhoto(history = true)
+
+  @Test fun stuckPhotoIsReportedAndRetriedAfterDeletingOneChat() = stuckPhoto(history = false)
+
+  private fun stuckPhoto(history: Boolean) = runBlocking {
+    val old = withPhoto()
+    val file = File(w.db.attachments().listByConversation(old).single().path)
+    w.conversations.leftovers = ChatLeftovers(w.app) { it != file && it.delete() }
+    val ctx = w.ctx(old, w.answer(old))
+    val out = if (history) w.impose(ctx, "cancella_cronologia") else w.impose(ctx, "cancella_chat", "corrente")
+    assertFalse(out.text, out.refused())
+    val born = withPhoto()
+    ctx.drainAfterTurn().single().invoke()
+    assertNull(w.conversations.conversation(old))
+    assertTrue(file.exists())
+    val notice = w.conversations.cleanupNotice.value
+    if (history) assertEquals(ChatLeftovers.SOMETHING_LEFT, notice) else assertTrue(notice.orEmpty().contains("La chat"))
+    assertTrue(file.path in File(w.app.noBackupFilesDir, "da-togliere.txt").readLines())
+    checkPhoto(born)
+    assertTrue(ChatLeftovers(w.app).retryPending())
+    assertFalse(file.exists())
+    checkPhoto(born)
   }
 
   @Test fun failureOnTheSecondChatRollsBackBoth() = runBlocking {

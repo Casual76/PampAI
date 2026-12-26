@@ -35,9 +35,16 @@ class ChatLeftovers internal constructor(private val context: Context, private v
    * I luoghi guardati: le cartoline e l'archivio delle tessere. Sono condivisi fra le chat, quindi se ne va una e se ne vanno
    * tutti; le altre chat li rifanno da sole. Torna vero se non resta niente.
    */
-  fun clearPlaces(): Boolean = report(clearLive { it.clearMaps() }, placesLeft())
+  fun clearPlaces(): Boolean = clearChat(emptyList(), hadPlace = true)
 
-  /** «Elimina tutto»: i luoghi e tutta `cacheDir`, tranne [KEEP]. [others] sono gia' stati cancellati altrove e forse sono rimasti. */
+  /** Una chat sola: gli allegati suoi e, se aveva luoghi, anche le mappe. */
+  internal fun clearChat(attachments: List<File>, hadPlace: Boolean): Boolean {
+    val live = !hadPlace || clearLive { it.clearMaps() }
+    val places = if (hadPlace) placesLeft() else emptyList()
+    return report(live, places + attachments.flatMap(::remove))
+  }
+
+  /** «Elimina tutto»: i luoghi, la cache tranne [KEEP] e gli allegati [others] delle chat cancellate. */
   fun clearAll(others: List<File> = emptyList()): Boolean {
     val live = clearLive { it.clearMaps() } and clearLive { it.clearImages() }
     val left = placesLeft() + context.cacheDir.listFiles().orEmpty().filter { it.name !in KEEP }.flatMap(::remove) + others.flatMap(::remove)
@@ -62,7 +69,10 @@ class ChatLeftovers internal constructor(private val context: Context, private v
   /** Toglie [target] e torna i file che sono rimasti. */
   private fun remove(target: File): List<File> {
     if (!target.exists()) return emptyList()
-    return target.walkBottomUp().filter { !delete(it) && it.isFile && it.exists() }.toList()
+    return target.walkBottomUp().filter { file ->
+      val removed = try { delete(file) } catch (_: SecurityException) { false }
+      !removed && file.isFile && file.exists()
+    }.toList()
   }
 
   private fun report(live: Boolean, left: List<File>): Boolean {
@@ -110,8 +120,8 @@ class ChatLeftovers internal constructor(private val context: Context, private v
     /** Chi svuota le memorie del processo; null nelle prove e finche' l'app non parte. */
     @Volatile var live: LiveCaches? = null
 
-    /** Quello che «Elimina tutto» dice se qualcosa e' rimasto. */
-    const val SOMETHING_LEFT =
-      "Le chat sono cancellate, ma qualche file è rimasto sul telefono. Chiudi e riapri PampAI: ci riprovo."
+    private const val LEFT = "qualche file è rimasto sul telefono. Chiudi e riapri PampAI: ci riprovo."
+    const val SOMETHING_LEFT = "Le chat sono cancellate, ma $LEFT"
+    internal const val CHAT_FILE_LEFT = "La chat è cancellata, ma $LEFT"
   }
 }

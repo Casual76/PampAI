@@ -21,6 +21,7 @@ import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ai.orchestrator.ProviderSwitch
 import dev.antigravity.fluidengine.ai.orchestrator.SwitchReason
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
+import dev.pampa.pampai.core.assistant.chat.ChatLeftovers
 import dev.pampa.pampai.core.assistant.memory.MemoryNoticeCodec
 import dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice
 import dev.pampa.pampai.core.assistant.memory.SharedMessageProvenance
@@ -491,11 +492,11 @@ class ConversationsRepository internal constructor(
   private val shareFiles = dev.pampa.pampai.core.assistant.chat.ChatShareFiles(context)
 
   /** 2.0.2 (engine E-333) · Le mappe guardate e la cache: le prove lo cambiano. */
-  @Volatile internal var leftovers = dev.pampa.pampai.core.assistant.chat.ChatLeftovers(context)
+  @Volatile internal var leftovers = ChatLeftovers(context)
 
   private val cleanupNoticeFlow = MutableStateFlow<String?>(null)
 
-  /** 2.0.2 · Quello che «Elimina tutto» non e' riuscito a togliere, da dire una volta nella chat ([cleanupNoticeShown]). */
+  /** Quello che la cancellazione non e' riuscita a togliere, da dire una volta nella chat ([cleanupNoticeShown]). */
   val cleanupNotice: StateFlow<String?> = cleanupNoticeFlow
 
   fun cleanupNoticeShown() {
@@ -1572,13 +1573,12 @@ class ConversationsRepository internal constructor(
     }
     if (!deleted) return false
     chosen.forEach { id -> index { removeConversation(id) } }
-    deleteFiles(files)
     withContext(Dispatchers.IO) {
       for (id in chosen) {
         shareProvenance.clearConversation(id)
         runCatching { shareFiles.deleteFor(id) }
       }
-      if (history) clearLeftovers() else if (hadPlace) leftovers.clearPlaces()
+      clearLeftovers(files.map(::File), history, hadPlace)
     }
     return true
   }
@@ -1625,13 +1625,13 @@ class ConversationsRepository internal constructor(
       shareProvenance.clearAll()
       runCatching { shareFiles.deleteAll() }
       // Nella cartella possono esserci anche foto appena scritte o di un archivio messo da parte.
-      clearLeftovers(mine.map(::File))
+      clearLeftovers(mine.map(::File), history = true)
     }
   }
 
-  /** 2.0.2 (engine E-333) · Con «tutto» se ne vanno anche le mappe guardate e la cache; se qualcosa resta la chat lo dice. */
-  suspend fun clearLeftovers(attachments: List<File> = emptyList()) = withContext(Dispatchers.IO) {
-    if (!leftovers.clearAll(attachments)) cleanupNoticeFlow.value = dev.pampa.pampai.core.assistant.chat.ChatLeftovers.SOMETHING_LEFT
+  private fun clearLeftovers(attachments: List<File>, history: Boolean, hadPlace: Boolean = false) {
+    val clean = if (history) leftovers.clearAll(attachments) else leftovers.clearChat(attachments, hadPlace)
+    if (!clean) cleanupNoticeFlow.value = if (history) ChatLeftovers.SOMETHING_LEFT else ChatLeftovers.CHAT_FILE_LEFT
   }
 
   private fun userMessage(conversationId: Long, text: String, mode: AskMode, now: Long, parentId: Long?) = MessageEntity(
