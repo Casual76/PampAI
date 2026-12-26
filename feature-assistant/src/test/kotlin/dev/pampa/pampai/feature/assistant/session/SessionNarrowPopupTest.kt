@@ -15,6 +15,7 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
@@ -22,12 +23,13 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -272,7 +274,9 @@ class SessionNarrowPopupTest {
     assertBarIsWhole(0, 2f)
     rule.onNodeWithContentDescription("Togli schermo.jpg").assertWholeOnScreen()
     // Il suo tasto si raggiunge scorrendo.
-    rule.onNodeWithText("Impostazioni assistente").performScrollTo()
+    // `performScrollTo` con l'orologio fermo riprova per sempre: si scorre una volta, e il tempo lo fa andare [settle].
+    rule.onAllNodes(hasScrollAction() and hasAnyDescendant(hasText("Impostazioni assistente"))).onLast()
+      .performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 1_000f) }
     settle()
     rule.onNodeWithText("Impostazioni assistente").assertIsDisplayed()
   }
