@@ -1625,8 +1625,15 @@ class ChatViewModel @Inject constructor(
     val epoch = composerEpoch.value
     // C11: la voce parla sopra una bozza condivisa (e i suoi allegati): la domanda a voce porta la stessa provenienza.
     val source = if (sharedText.value != null) SOURCE_SHARE else draftSource
-    fun stillOwned() = epoch == composerEpoch.value && id == runtime.activeConversationId.value &&
-      !runtime.isBusy && stillInTray(attached) && !state.value.blockedByConsent
+    fun sameDraft() = epoch == composerEpoch.value && id == runtime.activeConversationId.value &&
+      stillInTray(attached) && !state.value.blockedByConsent
+    fun stillOwned() = !runtime.isBusy && sameDraft()
+    fun takeAttachments(): Boolean {
+      if (!sameDraft()) return false
+      pendingAttachments.value -= attached.toSet()
+      if (!hasComposerText && field?.text.isNullOrBlank()) draftLeft(source)
+      return true
+    }
     var admitted = false
     voicePreparation.start(preflight = {
       val request = AssistantRequest(id, "", AskMode.VOICE, attached, modelPolicy = policy, source = source)
@@ -1634,10 +1641,10 @@ class ChatViewModel @Inject constructor(
       catch (e: kotlinx.coroutines.CancellationException) { throw e }
       catch (e: Exception) { notices.emit(e.message ?: "Bozza conservata") }
     }, stillOwned = { admitted && stillOwned() }, listen = {
-      leaveField(sent = emptyList(), attachments = attached)
       // R11: azzera `draftSource` solo se il composer non trattiene testo condiviso; se resta testo nel campo, resta `share`.
-      if (!hasComposerText) draftLeft(source)
-      runtime.startListening(id, Surface.APP, attached, temporary = temporaryNext.value, modelPolicy = policy, source = source)
+      if (attached.isEmpty() && !hasComposerText) draftLeft(source)
+      runtime.startListening(id, Surface.APP, attached, temporary = temporaryNext.value, modelPolicy = policy, source = source,
+        takeAttachments = if (attached.isEmpty()) null else ::takeAttachments)
     })
   }
 
