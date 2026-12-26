@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
@@ -54,6 +55,10 @@ class WebPillVmTest {
 
   /** Lo stato della chat si legge solo con qualcuno che lo guarda, come la pagina. */
   private fun watched(f: ChatVmFixture) = f.also { scope.launch { it.vm.state.collect {} } }
+
+  /** Il vassoio quando ha [count] allegati: la foto entra da un altro thread, e la pagina lo sa un attimo dopo la consegna. */
+  private fun tray(f: ChatVmFixture, count: Int) =
+    runBlocking { kotlinx.coroutines.withTimeout(5_000) { f.vm.state.first { it.attachments.size == count } } }.attachments
 
   @Test fun webPillGoesWithSendAndClears() {
     val f = ChatVmFixture(context)
@@ -199,7 +204,7 @@ class WebPillVmTest {
       assertTrue(file.exists())
       gate.complete(Unit)
       runBlocking { kotlinx.coroutines.withTimeout(5_000) { job.join() } }
-      val photo = f.vm.state.value.attachments.single()
+      val photo = tray(f, 1).single()
       assertEquals(AttachmentKind.IMAGE, photo.kind)
       assertArrayEquals(bytes, photo.bytes)
       assertFalse(file.exists())
@@ -224,7 +229,7 @@ class WebPillVmTest {
       f.vm.removeAttachment(0)
       camera.retry()
       runBlocking { requireNotNull(camera.delivery?.job).join() }
-      assertArrayEquals(byteArrayOf(3, 5), f.vm.state.value.attachments.last().bytes)
+      assertArrayEquals(byteArrayOf(3, 5), tray(f, 5).last().bytes)
       assertFalse(file.exists())
     } finally {
       camera.discard()
