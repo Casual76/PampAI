@@ -63,6 +63,8 @@ internal fun SessionBar(
   keyboardOpen: Boolean = WindowInsets.isImeVisible,
   /** Quante righe può prendere il campo prima di scorrere dentro: le conta il pop-up, che sa quanto posto ha. */
   maxLines: Int = COMPOSER_MAX_LINES,
+  /** Falso: niente «Preparo la richiesta…» sopra il campo, perché non ci sta. Lo dice già lo Stop. */
+  preparingLine: Boolean = true,
 ) {
   val listening = state is AssistantState.Listening
   val transcribing = state is AssistantState.Transcribing
@@ -104,7 +106,7 @@ internal fun SessionBar(
     action = if (preparing || preparingVoice) FluidComposerAction.Stop else fluidComposerAction(hasInput = text.isNotBlank() || hasAttachments,
       busy = state.isBusy, listening = listening || transcribing, speaking = speaking)
       .let { if (it == FluidComposerAction.StopAndQueue) FluidComposerAction.Stop else it },
-    preparing = preparing || preparingVoice,
+    preparing = preparingLine && (preparing || preparingVoice),
     onSend = { submit() }, onStop = { if (preparing) preparation?.cancel() else onStop() }, onVoice = voice,
     onStopListening = { if (transcribing) onStop() else onStopVoice() }, onMute = onStopSpeaking,
     strings = AriaChatStrings, focusRequester = focus, maxLines = maxLines,

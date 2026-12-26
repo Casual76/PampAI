@@ -27,8 +27,10 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.github.takahirom.roborazzi.captureRoboImage
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
@@ -42,8 +44,11 @@ import dev.pampa.pampai.feature.assistant.chat.ATTACHMENT_TAG
 import dev.pampa.pampai.feature.assistant.chat.ChatVmFixture
 import dev.pampa.pampai.feature.assistant.chat.photoThumbnail
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
+import io.mockk.coEvery
 import io.mockk.every
+import io.mockk.verify
 import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -73,7 +78,7 @@ class SessionNarrowPopupTest {
 
   @After fun tearDown() = scope.cancel()
 
-  private fun mount(state: AssistantState, messages: List<Message> = emptyList(), attachments: List<PendingAttachment> = emptyList(), scale: Float = 2f): SessionRig {
+  private fun mount(state: AssistantState, messages: List<Message> = emptyList(), attachments: List<PendingAttachment> = emptyList(), scale: Float = 2f, keyboardDp: Int? = null): SessionRig {
     val rig = SessionRig(scope)
     every { rig.conversations.observeMessages(any()) } returns flowOf(messages)
     rig.controller.onShow(startVoice = false)
@@ -81,10 +86,14 @@ class SessionNarrowPopupTest {
     (rig.controller.attachments as MutableStateFlow).value = attachments
     rig.state.value = state
     rule.mainClock.autoAdvance = false
+    val metrics = rule.activity.resources.displayMetrics
+    val window = keyboardDp?.let {
+      SessionWindowGeometry(0, 0, metrics.widthPixels, metrics.heightPixels, metrics.widthPixels, metrics.heightPixels, imeBottom = (it * metrics.density).toInt())
+    }
     rule.setContent {
       PampaiTheme(EngineSettings()) {
         CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
-          SessionModalRoot(rig.controller.shownStamp) { PampaiSessionOverlay(rig.controller, SessionActions({}, {}, {}, {})) }
+          SessionModalRoot(rig.controller.shownStamp) { PampaiSessionOverlay(rig.controller, SessionActions({}, {}, {}, {}), testWindow = window) }
         }
       }
     }
@@ -193,6 +202,120 @@ class SessionNarrowPopupTest {
     mount(AssistantState.Failed(null, FailureKind.NO_KEYS, null, null, null))
     rule.onNodeWithText("Apri le chiavi").assertWholeOnScreen()
     rule.onNode(hasSetTextAction()).assertWholeOnScreen()
+  }
+
+  private val screenshot get() = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", "schermo.jpg", testJpeg(1_280, 576))
+
+  private fun dp(px: Float) = px / rule.activity.resources.displayMetrics.density
+
+  /** Il campo ha almeno un rigo e il tasto finale i suoi 48 dp, interi e sopra la tastiera. */
+  private fun assertBarIsWhole(keyboardDp: Int, scale: Float) {
+    val metrics = rule.activity.resources.displayMetrics
+    val keys = metrics.heightPixels - keyboardDp * metrics.density
+    val line = with(Density(metrics.density, scale)) { 17.sp.toDp() + 24.dp }
+    val field = rule.onNode(hasSetTextAction()).apply { assertWholeOnScreen() }.fetchSemanticsNode().boundsInRoot
+    assertTrue("un rigo nel campo: ${dp(field.height)} dp", dp(field.height) >= line.value)
+    val action = rule.onNodeWithTag("aria-final-action").apply { assertWholeOnScreen() }.fetchSemanticsNode().boundsInRoot
+    assertEquals("il tasto è alto 48 dp", 48f, dp(action.height), 0.5f)
+    assertTrue("sopra la tastiera: $field $action, tasti da $keys", maxOf(field.bottom, action.bottom) <= keys + 1f)
+  }
+
+  /** D4 · Telefono girato, tastiera, testo al 200 % e schermo allegato: cede l'intestazione, non il campo. */
+  @Test
+  @Config(qualifiers = "it-rIT-w800dp-h360dp-land-xhdpi")
+  fun attachedScreenNeverPushesTheFieldOut() {
+    val rig = mount(AssistantState.Idle, attachments = listOf(screenshot), keyboardDp = 200)
+    assertBarIsWhole(200, 2f)
+    for (name in listOf("Continua nell'app", "Chiudi Aria")) {
+      val button = rule.onNodeWithContentDescription(name).apply { assertWholeOnScreen() }.fetchSemanticsNode()
+      assertEquals(name, 48f, dp(button.size.height.toFloat()), 0.5f)
+    }
+    rule.runOnUiThread { rig.controller.draft.value = (1..8).joinToString("\n") { "Riga $it" } }
+    settle()
+    assertBarIsWhole(200, 2f)
+    System.getenv("SCREENSHOT_DIR")?.let { rule.onRoot().captureRoboImage("$it/popup-orizzontale-tastiera-allegato-200.png") }
+
+    // Mentre la domanda parte, il tasto resta intero.
+    val gate = CompletableDeferred<Unit>()
+    coEvery { rig.runtime.preflight(any()) } coAnswers { gate.await() }
+    rule.onNodeWithTag("aria-final-action").performClick()
+    settle()
+    assertBarIsWhole(200, 2f)
+    verify(exactly = 0) { rig.runtime.submitIfCurrent(any(), any(), any()) }
+    gate.complete(Unit)
+    settle()
+    verify(exactly = 1) { rig.runtime.submitIfCurrent(match { it.attachments.size == 1 }, any(), any()) }
+  }
+
+  /** D4 · Anche lì l'allegato si toglie, con un bersaglio di 48 dp. */
+  @Test
+  @Config(qualifiers = "it-rIT-w800dp-h360dp-land-xhdpi")
+  fun attachedScreenCanStillBeRemoved() {
+    val rig = mount(AssistantState.Idle, attachments = listOf(screenshot), keyboardDp = 200)
+    val remove = rule.onNodeWithContentDescription("Togli schermo.jpg")
+    val seen = remove.fetchSemanticsNode().boundsInRoot
+    assertTrue("${dp(seen.width)} × ${dp(seen.height)}", dp(seen.width) >= 47.5f && dp(seen.height) >= 47.5f)
+    remove.performClick()
+    settle()
+    assertTrue(rig.controller.attachments.value.isEmpty())
+    assertBarIsWhole(200, 2f)
+  }
+
+  /** D4 · Una nota lunga cede il posto alla fila degli allegati e al campo. */
+  @Test
+  @Config(qualifiers = "it-rIT-w640dp-h360dp-land-xhdpi")
+  fun noteNeverCoversTheAttachmentOrTheField() {
+    val rig = mount(AssistantState.Idle, attachments = listOf(screenshot), keyboardDp = 0)
+    rule.runOnUiThread { rig.controller.notice.value = "Nessuno screenshot: attivalo nelle impostazioni dell'assistente." }
+    settle()
+    assertBarIsWhole(0, 2f)
+    rule.onNodeWithContentDescription("Togli schermo.jpg").assertWholeOnScreen()
+    // Il suo tasto si raggiunge scorrendo.
+    rule.onNodeWithText("Impostazioni assistente").performScrollTo()
+    settle()
+    rule.onNodeWithText("Impostazioni assistente").assertIsDisplayed()
+  }
+
+  /** A testo normale, quando c'è posto, le misure sono quelle di sempre: intestazione, fila degli allegati, barra. */
+  @Test
+  @Config(qualifiers = "it-rIT-w800dp-h360dp-land-xhdpi")
+  fun normalTextKeepsItsMeasures() {
+    val rig = mount(AssistantState.Idle, attachments = listOf(screenshot), scale = 1f, keyboardDp = 0)
+    fun top() = rule.onNodeWithTag(SessionOverlayTags.Sheet).fetchSemanticsNode().boundsInRoot.top
+    fun fromTop(px: Float) = dp(px - top())
+    val tile = rule.onNodeWithTag(ATTACHMENT_TAG).fetchSemanticsNode()
+    assertEquals("la fila sta sotto l'intestazione", 52f + 16f, fromTop(tile.boundsInRoot.top), 1f)
+    assertEquals(64f, dp(tile.size.height.toFloat()), 0.5f)
+    assertEquals(4f, fromTop(rule.onNodeWithContentDescription("Chiudi Aria").fetchSemanticsNode().boundsInRoot.top), 1f)
+    assertEquals(52f + 80f + 64f, dp(rule.onNodeWithTag(SessionOverlayTags.Sheet).fetchSemanticsNode().size.height.toFloat()), 1.5f)
+    rule.onNodeWithText("Aria").assertIsDisplayed()
+
+    rule.runOnUiThread { (rig.controller.attachments as MutableStateFlow).value = emptyList() }
+    settle()
+    assertEquals("intestazione, suggerimenti, barra", 52f + 56f + 64f, dp(rule.onNodeWithTag(SessionOverlayTags.Sheet).fetchSemanticsNode().size.height.toFloat()), 1.5f)
+  }
+
+  /** I suggerimenti non tolgono mai il posto al campo: se non ci stanno interi aspettano. */
+  @Test
+  @Config(qualifiers = "it-rIT-w800dp-h360dp-land-xhdpi")
+  fun suggestionsNeverPushTheFieldOut() {
+    mount(AssistantState.Idle, scale = 1f, keyboardDp = 200)
+    assertBarIsWhole(200, 1f)
+    rule.onNodeWithTag(SessionSuggestionTags.Row).assertDoesNotExist()
+  }
+
+  /** Con la tastiera, una bozza e nessun allegato, a testo normale ci sta già tutto: niente cambia. */
+  @Test
+  @Config(qualifiers = "it-rIT-w800dp-h360dp-land-xhdpi")
+  fun normalTextWithTheKeyboardKeepsItsMeasures() {
+    val rig = mount(AssistantState.Idle, scale = 1f, keyboardDp = 200)
+    rule.runOnUiThread { rig.controller.draft.value = "Ciao" }
+    settle()
+    val sheet = rule.onNodeWithTag(SessionOverlayTags.Sheet).fetchSemanticsNode()
+    assertEquals(52f + 64f, dp(sheet.size.height.toFloat()), 1.5f)
+    assertEquals(4f, dp(rule.onNodeWithContentDescription("Chiudi Aria").fetchSemanticsNode().boundsInRoot.top - sheet.boundsInRoot.top), 1f)
+    rule.onNodeWithText("Aria").assertIsDisplayed()
+    assertBarIsWhole(200, 1f)
   }
 
   /** Una foto che non si legge dice almeno come si chiama. */
