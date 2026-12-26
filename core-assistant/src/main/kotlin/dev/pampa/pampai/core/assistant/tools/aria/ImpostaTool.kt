@@ -191,6 +191,7 @@ class ImpostaTool : AiTool<PampaiToolContext> {
   ): ToolOutput {
     val sourceLabel = request.sourceLabel
     val question = executor.questionOf(ctx.messageId)
+    if (ctx.messageId != null && question == null) return refused("non trovo la domanda per questo annullamento.")
     question?.let { executor.undoneForSameQuestion(it, ctx.messageId) }?.let { done ->
       return ToolText.output { line("già fatto", "per questa domanda avevo già annullato: ${done.summary}") }
     }

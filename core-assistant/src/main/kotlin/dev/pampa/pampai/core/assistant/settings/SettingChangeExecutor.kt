@@ -226,9 +226,7 @@ class SettingChangeExecutor(
    * tocco sulla card ([undoneForSameQuestion]).
    */
   suspend fun undo(changeId: String, question: Long? = null, byMessage: Long? = null): SettingUndoResult = mutex.withLock {
-    val result = undoLocked(changeId)
-    if (result !is SettingUndoResult.Undone || question == null) return@withLock result
-    SettingUndoResult.Undone(changes.update(changeId) { it.copy(undoneFor = question, undoneBy = byMessage) } ?: result.record)
+    undoLocked(changeId, question, byMessage)
   }
 
   /** La domanda a cui risponde il messaggio [messageId]: la stessa per una risposta e per i suoi «Riprova». */
@@ -242,7 +240,7 @@ class SettingChangeExecutor(
   suspend fun undoneForSameQuestion(question: Long, byMessage: Long?): SettingChangeRecord? =
     changes.all().firstOrNull { it.undone && it.undoneFor == question && it.undoneBy != byMessage }
 
-  private suspend fun undoLocked(changeId: String): SettingUndoResult {
+  private suspend fun undoLocked(changeId: String, question: Long?, byMessage: Long?): SettingUndoResult {
     val record = changes.get(changeId)
       ?: return changes.problem()?.let { SettingUndoResult.Failed(it) } ?: SettingUndoResult.NotFound
     when {
@@ -251,27 +249,29 @@ class SettingChangeExecutor(
       record.stale -> return SettingUndoResult.Stale(record.statusNote ?: STALE)
     }
     val after = SettingValues.decode(record.afterPayload)
-    after[PERSONALITY]?.let { return undoPersonality(record, it) }
+    after[PERSONALITY]?.let { return undoPersonality(record, it, question, byMessage) }
     if (after.isEmpty()) return SettingUndoResult.NotReversible
     for ((id, value) in after) if (components.read(id) != value) return markStale(record, STALE)
     for ((id, value) in SettingValues.decode(record.beforePayload)) {
       if (!components.write(id, value)) return SettingUndoResult.Failed("non sono riuscita a rimettere «${record.title}» com'era.")
     }
-    return markUndone(record)
+    return markUndone(record, question, byMessage)
   }
 
-  private suspend fun undoPersonality(record: SettingChangeRecord, versionId: String): SettingUndoResult =
+  private suspend fun undoPersonality(record: SettingChangeRecord, versionId: String, question: Long?, byMessage: Long?): SettingUndoResult =
     when (val result = personality.undoChange(versionId, clock())) {
-      is PersonalityUndoResult.Undone, PersonalityUndoResult.AlreadyUndone -> markUndone(record)
+      is PersonalityUndoResult.Undone, PersonalityUndoResult.AlreadyUndone -> markUndone(record, question, byMessage)
       is PersonalityUndoResult.Stale -> markStale(record, result.message)
       PersonalityUndoResult.NotFound -> markStale(record, STALE)
       is PersonalityUndoResult.Refused -> SettingUndoResult.Failed(result.message)
     }
 
-  private suspend fun markUndone(record: SettingChangeRecord): SettingUndoResult {
+  private suspend fun markUndone(record: SettingChangeRecord, question: Long?, byMessage: Long?): SettingUndoResult {
     val now = clock()
-    val next = changes.update(record.id) { it.copy(undone = true, undoneAtMillis = now, statusNote = null) }
-      ?: record.copy(undone = true, undoneAtMillis = now, statusNote = null)
+    // Anche dopo un riavvio «Riprova» deve ritrovare la domanda insieme all'annullamento.
+    val next = changes.update(record.id) {
+      it.copy(undone = true, undoneAtMillis = now, undoneFor = question, undoneBy = byMessage, statusNote = null)
+    } ?: return SettingUndoResult.Failed("Ho annullato il cambio, ma non sono riuscita a registrarlo.")
     syncCard(next)
     return SettingUndoResult.Undone(next)
   }

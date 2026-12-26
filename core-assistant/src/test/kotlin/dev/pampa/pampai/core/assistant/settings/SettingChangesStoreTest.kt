@@ -1,5 +1,7 @@
 package dev.pampa.pampai.core.assistant.settings
 
+import dev.antigravity.fluidengine.ai.orchestrator.AskMode
+import dev.pampa.pampai.core.assistant.db.Anchor
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -114,6 +116,70 @@ class SettingChangesStoreTest {
     w.files.readFailure = null
     w.changes.retry()
     assertNull(w.changes.state.value.readOnlyProblem)
+  }
+
+  @Test fun retryAfterRestartWithOnlyOneSuccessfulUndoWrite() = runBlocking {
+    val chat = w.chat()
+    val prep = w.ctx(chat, w.answer(chat))
+    assertFalse(w.impose(prep, "suggerimenti", flip("followUps")).refused())
+    assertFalse(w.impose(prep, "comandi_rapidi", flip("quickCommands")).refused())
+    val first = components.read("followUps")
+    val asked = w.answer(chat, "Annulla l'ultimo cambio")
+    var attempts = 0
+    val files = object : SettingChangesFiles by w.files {
+      override suspend fun write(name: String, text: String) {
+        if (++attempts == 2) throw IOException("disco pieno")
+        w.files.write(name, text)
+      }
+    }
+    fun restart(storage: SettingChangesFiles) = SettingChangeExecutor(
+      w.pampai, w.ai, w.engine, w.personality, SettingChangesStore(storage, Dispatchers.Unconfined),
+      w.conversations, w.ports, { w.now }, { error("nessun nuovo cambio") },
+    )
+    val out = w.impose(w.ctx(chat, asked, executor = restart(files)), PampaiSettingCatalog.LAST, action = "annulla")
+    assertFalse(out.text, out.refused())
+    val again = restart(w.files)
+    val retry = w.conversations.startTurn(chat, Anchor.Regenerate(asked), "", AskMode.TEXT, emptyList(), w.now)
+    val repeated = w.impose(w.ctx(chat, retry.assistantId, executor = again), PampaiSettingCatalog.LAST, action = "annulla")
+    assertEquals("il primo cambio resta", first, components.read("followUps"))
+    assertTrue(repeated.text, repeated.text.contains("già annullato"))
+    assertEquals(1, attempts)
+    val done = again.changes.all().single { it.undone }
+    assertEquals(retry.questionId, done.undoneFor)
+    assertEquals(asked, done.undoneBy)
+  }
+
+  @Test fun undoPersonalitySavesTheQuestionWithTheChange() = runBlocking {
+    val chat = w.chat()
+    assertFalse(w.impose(w.ctx(chat, w.answer(chat)), "come_risponde", "Usa frasi molto asciutte.").refused())
+    val asked = w.answer(chat, "Annulla il cambio")
+    val before = w.files.writes
+    val out = w.impose(w.ctx(chat, asked), PampaiSettingCatalog.LAST, action = "annulla")
+    assertFalse(out.text, out.refused())
+    assertEquals(before + 1, w.files.writes)
+    val done = SettingChangesStore(w.files, Dispatchers.Unconfined).all().single()
+    assertTrue(done.undone)
+    assertEquals(w.conversations.message(asked)!!.parentId, done.undoneFor)
+    assertEquals(asked, done.undoneBy)
+  }
+
+  @Test fun missingAnswerDoesNotAuthorizeAnUnlinkedUndo() = runBlocking {
+    val chat = w.chat()
+    assertFalse(w.impose(w.ctx(chat, w.answer(chat)), "suggerimenti", flip("followUps")).refused())
+    val changed = components.read("followUps")
+    assertTrue(w.impose(w.ctx(chat, Long.MAX_VALUE), PampaiSettingCatalog.LAST, action = "annulla").refused())
+    assertEquals(changed, components.read("followUps"))
+    assertFalse(w.changes.all().single().undone)
+  }
+
+  @Test fun failedUndoWriteIsNotReportedAsSuccess() = runBlocking {
+    val chat = w.chat()
+    val answer = w.answer(chat)
+    assertFalse(w.impose(w.ctx(chat, answer), "suggerimenti", flip("followUps")).refused())
+    w.files.writeFailure = IOException("disco pieno")
+    assertTrue(w.executor.undo(w.changes.all().single().id) is SettingUndoResult.Failed)
+    assertFalse(w.changes.all().single().undone)
+    assertFalse(w.conversations.message(answer)!!.memoryNotices.single { it.isSettingChange }.undone)
   }
 
   @Test fun failedWriteRollsBack() = runBlocking {
