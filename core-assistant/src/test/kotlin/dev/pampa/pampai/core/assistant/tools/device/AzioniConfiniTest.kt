@@ -2,7 +2,6 @@ package dev.pampa.pampai.core.assistant.tools.device
 
 import android.app.AlarmManager
 import android.app.Application
-import android.app.Notification
 import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Intent
@@ -10,7 +9,6 @@ import android.content.IntentFilter
 import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.provider.CalendarContract.Events
-import android.service.notification.StatusBarNotification
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.orchestrator.AskMode
@@ -171,89 +169,105 @@ class AzioniConfiniTest {
     assertEquals(15, calendar.reminders.single().getAsInteger(CalendarContract.Reminders.MINUTES).toInt())
   }
 
-  @Test fun noClockTargetMeansNoQuestionAndNoDismissalEvenWithALabel() = runBlocking {
+  private fun nextAlarm(hour: Int, owner: String = "com.android.deskclock") {
+    val manager = checkNotNull(app.getSystemService(AlarmManager::class.java))
+    val show = PendingIntent.getActivity(app, 42, Intent("prova.mostra"), PendingIntent.FLAG_IMMUTABLE)
+    manager.cancel(show)
+    shadowOf(show).setCreatorPackage(owner)
+    val at = monday.plusDays(1).atTime(hour, 0).atZone(rome).toInstant().toEpochMilli()
+    manager.setAlarmClock(AlarmManager.AlarmClockInfo(at, show), show)
+  }
+
+  private fun onlyAlarmCommand(mode: String): Intent {
+    val sent = checkNotNull(shadowOf(app).nextStartedActivity)
+    assertEquals(AlarmClock.ACTION_DISMISS_ALARM, sent.action)
+    assertEquals(mode, sent.getStringExtra(AlarmClock.EXTRA_ALARM_SEARCH_MODE))
+    assertTrue(sent.getBooleanExtra(AlarmClock.EXTRA_SKIP_UI, false))
+    assertNull(shadowOf(app).nextStartedActivity)
+    return sent
+  }
+
+  @Test fun nextAlarmShowsWhenAndWarnsAboutTheRingingAlarm() = runBlocking {
     val (ctx, _) = context()
-    clearStartedActivities()
-    for (tool in listOf(SvegliaDisattivaTool(), TimerEliminaTool())) {
-      for (fields in listOf(args(), args("etichetta" to "Lavoro"))) {
-        val out = tool.run(fields, ctx)
-        assertNull(shadowOf(app).nextStartedActivity)
-        assertTrue(asked.isEmpty())
-        assertEquals("not_possible", out.result?.error?.code)
-        assertTrue(out.text, out.text.contains("Orologio"))
-        assertNull(tool.describe(fields, ctx))
-      }
+    nextAlarm(7)
+    for (fields in listOf(args(), args("quale" to "prossima"))) {
+      asked.clear()
+      SvegliaDisattivaTool().run(fields, ctx)
+      val question = asked.single().second
+      assertTrue(question, question.contains("07:00") && question.contains("domani"))
+      assertTrue(question, question.contains("Se una sta già suonando, si spegne quella."))
+      onlyAlarmCommand(AlarmClock.ALARM_SEARCH_MODE_NEXT)
     }
   }
 
-  @Suppress("DEPRECATION")
-  private fun clockNotice(at: Long, label: String?, timer: Boolean, id: Int = 1): StatusBarNotification {
-    val stop = PendingIntent.getActivity(app, id, Intent("prova.ferma.$id")
-      .setClassName("com.android.deskclock", "com.android.deskclock.FakeClock"), PendingIntent.FLAG_IMMUTABLE)
-    val notification = Notification.Builder(app, "orologio")
-      .setWhen(at).setContentTitle(label).setOngoing(true)
-      .setCategory(Notification.CATEGORY_ALARM)
-      .setUsesChronometer(timer).setChronometerCountDown(timer)
-      .addAction(Notification.Action.Builder(null, if (timer) "Elimina" else "Disattiva", stop).build())
-      .build()
-    return StatusBarNotification(app.packageName, app.packageName, id, null, stop.creatorUid, 1, 0,
-      notification, android.os.Process.myUserHandle(), 1L)
+  @Test fun changedTimeOrOwnerStopsTheDismissal() = runBlocking {
+    for (changeTime in listOf(true, false)) {
+      asked.clear()
+      nextAlarm(7)
+      val (ctx, _) = context(duringConfirm = {
+        if (changeTime) nextAlarm(8) else nextAlarm(7, "app.altra")
+      })
+      val out = SvegliaDisattivaTool().run(args(), ctx)
+      assertTrue(asked.single().second.contains("07:00"))
+      assertTrue(out.text, out.text.contains("La scelta è cambiata. Non ho spento nulla."))
+      assertNull(shadowOf(app).nextStartedActivity)
+    }
   }
 
-  private fun alarmTool(time: String, duringRead: (Int) -> String = { "Lavoro" }): SvegliaDisattivaTool {
-    val at = monday.plusDays(1).atTime(LocalTime.parse(time)).atZone(rome).toInstant().toEpochMilli()
-    val show = PendingIntent.getActivity(app, 42, Intent("prova.mostra"), PendingIntent.FLAG_IMMUTABLE)
-    checkNotNull(app.getSystemService(AlarmManager::class.java)).setAlarmClock(AlarmManager.AlarmClockInfo(at, show), show)
-    var reads = 0
-    return SvegliaDisattivaTool { _, _ -> listOf(clockNotice(at, duringRead(++reads), timer = false)) }
-  }
-
-  @Test fun nextAlarmMustStillBeTheOneShownWithItsLabel() = runBlocking {
+  @Test fun nextAlarmFromAnotherAppNeedsAnExplicitTime() = runBlocking {
     val (ctx, _) = context()
-    clearStartedActivities()
-    val tool = alarmTool("06:30") { if (it == 1) "Lavoro" else "Viaggio" }
-    val result = tool.run(args(), ctx)
-    val question = asked.single().second
-    assertTrue(question, question.contains("06:30") && question.contains("Lavoro"))
-    assertEquals("not_possible", result.result?.error?.code)
-    assertNull(shadowOf(app).nextStartedActivity)
-    asked.clear()
-    val current = alarmTool("06:30")
-    current.run(args("ora" to "06:31"), ctx)
-    current.run(args("quale" to "tutte"), ctx)
-    current.run(args("etichetta" to "Viaggio"), ctx)
+    nextAlarm(7, "app.altra")
+    val tool = SvegliaDisattivaTool()
+    assertNull(tool.describe(args(), ctx))
+    val out = tool.run(args(), ctx)
+    assertTrue(out.text, out.text.contains("che ora"))
     assertTrue(asked.isEmpty())
-    current.run(args(), ctx)
-    assertEquals("prova.ferma.1", shadowOf(app).nextStartedActivity.action)
+    assertNull(shadowOf(app).nextStartedActivity)
   }
 
-  @Test fun stopOnlyTheTimerShownEvenWhenAnotherHasTheSameName() = runBlocking {
+  @Test fun withoutANextAlarmAskAboutTheRingingOne() = runBlocking {
     val (ctx, _) = context()
-    val at = ctx.now() + 300_000L
-    val first = clockNotice(at, "Pasta", timer = true)
-    val other = clockNotice(at, "Pasta", timer = true, id = 2)
-    var active = listOf(first, other)
-    val tool = TimerEliminaTool { _, _ -> active }
-    clearStartedActivities()
-    tool.run(args(), ctx)
-    tool.run(args("etichetta" to "Pasta"), ctx)
-    assertTrue(asked.isEmpty())
-    val shared = clockNotice(at, "Pane", timer = true, id = 4)
-    shared.notification.actions = first.notification.actions
-    active = listOf(first, shared)
-    tool.run(args("etichetta" to "Pasta"), ctx)
-    assertTrue(asked.isEmpty())
+    SvegliaDisattivaTool().run(args(), ctx)
+    assertEquals("Spegnere la sveglia che sta suonando?", asked.single().second)
+    onlyAlarmCommand(AlarmClock.ALARM_SEARCH_MODE_NEXT)
+    val (changed, _) = context(duringConfirm = { nextAlarm(7) })
+    SvegliaDisattivaTool().run(args(), changed)
     assertNull(shadowOf(app).nextStartedActivity)
-    active = listOf(first)
-    val (changed, _) = context(duringConfirm = { active = listOf(other) })
-    val result = tool.run(args(), changed)
-    assertTrue(asked.single().second.contains("Pasta"))
-    assertEquals("not_possible", result.result?.error?.code)
-    assertNull(shadowOf(app).nextStartedActivity)
-    active = listOf(clockNotice(at, null, timer = true, id = 3))
-    tool.run(args(), ctx)
-    assertTrue(asked.last().second.contains("5 minuti"))
-    assertEquals("prova.ferma.3", shadowOf(app).nextStartedActivity.action)
+  }
+
+  @Test fun explicitAlarmChoicesStillWorkIndependentlyOfTheNextAlarm() = runBlocking {
+    val (ctx, _) = context()
+    val tool = SvegliaDisattivaTool()
+    nextAlarm(6, "app.altra")
+    tool.run(args("ora" to "07:15"), ctx)
+    val at = onlyAlarmCommand(AlarmClock.ALARM_SEARCH_MODE_TIME)
+    assertEquals(7, at.getIntExtra(AlarmClock.EXTRA_HOUR, -1))
+    assertEquals(15, at.getIntExtra(AlarmClock.EXTRA_MINUTES, -1))
+    tool.run(args("etichetta" to "Lavoro"), ctx)
+    assertEquals("Lavoro", onlyAlarmCommand(AlarmClock.ALARM_SEARCH_MODE_LABEL).getStringExtra(AlarmClock.EXTRA_MESSAGE))
+    tool.run(args("quale" to "tutte"), ctx)
+    onlyAlarmCommand(AlarmClock.ALARM_SEARCH_MODE_ALL)
+    assertEquals(listOf("Spegnere la sveglia delle 07:15?", "Spegnere la sveglia \"Lavoro\"?", "Spegnere tutte le sveglie?"),
+      asked.map { it.second })
+  }
+
+  @Test fun dismissTimerAsksAboutAllRingingTimersAndSendsNoLabel() = runBlocking {
+    val (ctx, _) = context()
+    val tool = TimerEliminaTool()
+    assertEquals(args(), tool.parameters["properties"])
+    for (fields in listOf(args(), args("etichetta" to "Pasta"))) {
+      asked.clear()
+      val out = tool.run(fields, ctx)
+      assertEquals("Fermare i timer che stanno suonando?", asked.single().second)
+      val sent = checkNotNull(shadowOf(app).nextStartedActivity)
+      assertEquals(AlarmClock.ACTION_DISMISS_TIMER, sent.action)
+      assertTrue(sent.getBooleanExtra(AlarmClock.EXTRA_SKIP_UI, false))
+      assertNull(sent.data)
+      assertFalse(sent.hasExtra(AlarmClock.EXTRA_MESSAGE))
+      assertNull(shadowOf(app).nextStartedActivity)
+      assertTrue(out.text, out.text.contains("richiesta inviata") && out.text.contains("effetto non verificabile"))
+      assertTrue(out.text, out.text.contains("ancora in corso") && out.text.contains("Orologio"))
+    }
   }
 
   @Test fun snoozeNeedsExplicitMinutes() = runBlocking {
@@ -520,7 +534,7 @@ class AzioniConfiniTest {
         assertNull(shadowOf(app).nextStartedActivity)
         val c2 = ToolCall("sd2", "sveglia_disattiva", args("ora" to "20:05"))
         val e2 = attempt.prepare(c2)
-        val o2 = alarmTool("20:05").run(c2.arguments, ctx)
+        val o2 = SvegliaDisattivaTool().run(c2.arguments, ctx)
         attempt.onOutput(c2, e2, o2)
         assertEquals(1, asked.size)
         assertNotNull(shadowOf(app).nextStartedActivity)
@@ -690,7 +704,7 @@ class AzioniConfiniTest {
     assertEquals(6, a1Intent.getIntExtra(AlarmClock.EXTRA_HOUR, -1))
     assertEquals(30, a1Intent.getIntExtra(AlarmClock.EXTRA_MINUTES, -1))
     assertEquals(5, a1Intent.getIntegerArrayListExtra(AlarmClock.EXTRA_DAYS)?.size)
-    val a2 = alarmTool("06:30").run(args("ora" to "06:30"), ctx)
+    val a2 = SvegliaDisattivaTool().run(args("ora" to "06:30"), ctx)
     assertTrue(a2.text, a2.text.contains("fatto:"))
 
     // Calcoli (Calcola, ConvertiUnita, FusoOrario, DataCalcola)

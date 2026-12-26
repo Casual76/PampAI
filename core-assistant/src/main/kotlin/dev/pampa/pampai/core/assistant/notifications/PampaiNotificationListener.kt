@@ -4,14 +4,12 @@ import dev.pampa.pampai.core.assistant.language.PampaiLanguage
 import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
-import dev.pampa.pampai.core.assistant.permissions.SpecialAccess
 import java.lang.ref.WeakReference
 
 /** Una notifica attiva, gia' ridotta a parole. */
@@ -82,17 +80,6 @@ class PampaiNotificationListener : NotificationListenerService() {
     fun component(context: Context) = ComponentName(context, PampaiNotificationListener::class.java)
 
     fun activeNotifications(): List<ActiveNotification>? = instance?.get()?.active()
-
-    /** Solo l'Orologio che gestisce il comando, nel profilo corrente. */
-    internal fun clockNotifications(context: Context, action: String): List<StatusBarNotification> {
-      val listener = instance?.get() ?: return emptyList()
-      if (!SpecialAccess.NOTIFICATIONS.granted(context)) return emptyList()
-      val clock = Intent(action).resolveActivity(context.packageManager)?.packageName ?: return emptyList()
-      return listener.activeNotifications.orEmpty().filter {
-        it.packageName == clock && it.user == android.os.Process.myUserHandle() &&
-          it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0
-      }
-    }
 
     fun dismiss(key: String): Boolean {
       val listener = instance?.get() ?: return false
