@@ -87,6 +87,7 @@ import dev.antigravity.fluidengine.ui.fluid.FluidButtonSize
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
 import dev.antigravity.fluidengine.ui.fluid.FluidImageViewer
 import dev.antigravity.fluidengine.ui.fluid.FluidNotification
+import dev.antigravity.fluidengine.ui.fluid.FluidNotificationDelivery
 import dev.antigravity.fluidengine.ui.fluid.FluidScreenDefaults
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidGlassQuality
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidNotificationHostState
@@ -104,6 +105,7 @@ import dev.pampa.pampai.core.assistant.remote.RemoteStatus
 import dev.pampa.pampai.core.assistant.remote.RemoteSwitches
 import dev.pampa.pampai.core.assistant.runtime.ProviderOverride
 import dev.pampa.pampai.core.assistant.settings.AlertsAnswer
+import dev.pampa.pampai.core.assistant.startup.PhoneTransferStep
 import dev.pampa.pampai.feature.assistant.theme.PampaiReadingWidth
 import java.io.File
 
@@ -193,6 +195,16 @@ fun ChatRoute(
     if (host != null) host.show(FluidNotification(id = "pulizia", title = "Aria", message = text, durationMillis = 8_000L))
     else android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_LONG).show()
     viewModel.cleanupNoticeShown()
+  }
+  LaunchedEffect(notifications) {
+    val host = notifications ?: return@LaunchedEffect
+    PhoneTransferStep.showIfPending(context) {
+      host.show(FluidNotification(
+        id = "telefono-nuovo", title = "Aria",
+        message = "Sul nuovo telefono reinserisci chiave, ricordi nuovi e personalità.",
+        durationMillis = 8_000L,
+      )) == FluidNotificationDelivery.Presented
+    }
   }
   // La visibilità decide la consegna degli avvisi. La coda prosegue nel servizio.
   val lifecycle = LocalLifecycleOwner.current.lifecycle
