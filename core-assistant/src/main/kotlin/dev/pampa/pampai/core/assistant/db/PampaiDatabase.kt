@@ -404,6 +404,9 @@ interface AttachmentDao {
 
 @Dao
 interface RunDao {
+  @Query("SELECT EXISTS(SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversationId WHERE m.id = :messageId AND c.id = :conversationId)")
+  suspend fun hasMessage(conversationId: Long, messageId: Long): Boolean
+
   @Query("SELECT * FROM runs WHERE conversationId = :conversationId ORDER BY startedAtMillis ASC")
   fun observeByConversation(conversationId: Long): Flow<List<RunEntity>>
 
