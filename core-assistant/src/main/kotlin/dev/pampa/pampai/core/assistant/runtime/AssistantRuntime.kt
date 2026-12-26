@@ -661,7 +661,8 @@ class AssistantRuntime @Inject constructor(
   /** Solo il tocco su «Ferma» può fermare una risposta dell'app visibile anche nel pop-up. */
   fun stopSessionTurn(shown: SessionTrack): Boolean = synchronized(lock) {
     val current = sessionTrackFlow.value
-    if (shown.key != sessionKey || shown.token == null || shown.token != current.token || !current.state.isBusy) return false
+    // Basta il turno: una chat nuova cambia chiave appena Room le dà l'id, e il tocco arriva ancora con quella di prima.
+    if (shown.token == null || shown.token != current.token || !current.state.isBusy) return false
     if (current.state.isVoice()) cancelListening(Surface.SESSION)
     else {
       bump(Surface.SESSION)

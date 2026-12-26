@@ -1,5 +1,7 @@
 package dev.pampa.pampai.feature.assistant.chat
 
+import android.Manifest
+import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -16,6 +18,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.lifecycle.SavedStateHandle
 import com.github.takahirom.roborazzi.captureRoboImage
 import dev.antigravity.fluidengine.ai.keys.AiSettings
 import dev.antigravity.fluidengine.ai.keys.KeyState
@@ -29,11 +32,14 @@ import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.core.assistant.runtime.ContextEstimate
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -55,6 +61,7 @@ class ComposerPopoverTest {
   private var sent = 0
   private val notices = mutableListOf<String>()
   private var plugin: String? = null
+  private var camera: CameraShot? = null
   private val chat = androidx.compose.runtime.mutableStateOf<ChatUiState?>(null)
   private val raised = androidx.compose.runtime.mutableIntStateOf(0)
   private var inputModes: androidx.compose.ui.input.InputModeManager? = null
@@ -73,7 +80,7 @@ class ComposerPopoverTest {
     chat.value = chatState(1L, dark)
     raised.intValue = lift
     val model = ComposerModel(plugins = listOf(PluginOption("viaggio", "Viaggio", "Spostamenti e percorsi")))
-    val actions = ComposerActions(onSend = { send(it) }, onPlugin = { plugin = it }, onNotice = { notices += it })
+    val actions = ComposerActions(onSend = { send(it) }, onPlugin = { plugin = it }, onNotice = { notices += it }, camera = camera)
     rule.setContent {
       val state = requireNotNull(chat.value)
       val density = LocalDensity.current
@@ -152,6 +159,25 @@ class ComposerPopoverTest {
     rule.runOnIdle {
       assertEquals(listOf("Al massimo 5 allegati per messaggio."), notices)
       assertTrue(File(rule.activity.cacheDir, "camera").listFiles().isNullOrEmpty())
+    }
+  }
+
+  /** Processo chiuso o schermo diviso: la fotocamera non ha mai risposto, e il tasto deve aprirla di nuovo. */
+  @Test fun aShotWithoutAnswerDoesNotBlockTheNextOne() {
+    shadowOf(rule.activity.application).grantPermissions(Manifest.permission.CAMERA)
+    val lost = AttachmentFiles.newCameraCapture(rule.activity)
+    val shot = CameraShot(CoroutineScope(Dispatchers.Unconfined), SavedStateHandle()) { true }
+    shot.start(lost)
+    camera = shot
+    show()
+    rule.onNodeWithContentDescription(PLUS_LABEL).performClick()
+    rule.onNodeWithText("Fotocamera").performClick()
+    rule.runOnIdle {
+      assertEquals(MediaStore.ACTION_IMAGE_CAPTURE, shadowOf(rule.activity).nextStartedActivityForResult?.intent?.action)
+      assertFalse(lost.file.exists())
+      assertTrue(shot.pending)
+      assertTrue(notices.isEmpty())
+      shot.discard()
     }
   }
 

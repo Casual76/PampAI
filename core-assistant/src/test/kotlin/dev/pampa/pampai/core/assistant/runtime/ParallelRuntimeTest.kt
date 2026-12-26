@@ -1744,6 +1744,30 @@ class ParallelRuntimeTest {
     assertTrue(runtime.state.value.isBusy)
   }
 
+  @Test fun popupStopWorksWhileANewChatGetsItsId() {
+    runtime.submit(AssistantRequest(null, "chat nuova", AskMode.TEXT, surface = Surface.SESSION))
+    val turn = checkNotNull(runtime.takePendingRequest())
+    val job = Job()
+    assertTrue(runtime.attach(turn.token, job))
+    val shown = runtime.sessionTrack.value
+    assertEquals(turn.token, shown.token)
+    runtime.setActiveConversation(42, Surface.SESSION, turn.token)
+    assertEquals(42L, runtime.sessionTrack.value.key)
+    assertTrue(runtime.stopSessionTurn(shown))
+    assertTrue(job.isCancelled)
+  }
+
+  /** La chat mostrata prima non è più quella del pop-up: il suo «Ferma» non tocca l'altra risposta. */
+  @Test fun popupStopIgnoresAnotherTurn() {
+    send(1, surface = Surface.SESSION)
+    next(1)
+    val shown = runtime.sessionTrack.value
+    send(2, surface = Surface.SESSION)
+    val other = next(2)
+    assertFalse(runtime.stopSessionTurn(shown))
+    assertFalse(other.second.isCancelled)
+  }
+
   @Test fun threeChatsDoNotBlockDictation() {
     coEvery { stt.listen(any(), any(), any(), any()) } coAnswers { awaitCancellation() }
     (1L..3L).forEach { send(it); next(it) }

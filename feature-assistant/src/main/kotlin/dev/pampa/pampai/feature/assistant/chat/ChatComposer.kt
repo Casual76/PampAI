@@ -546,7 +546,8 @@ internal fun ChatPlusHost(
   }
   fun openCamera() {
     if (!hasRoom() || camera == null) return
-    if (camera.pending) return camera.retry()
+    if (camera.held) return camera.retry()
+    camera.discard()
     val capture = runCatching { AttachmentFiles.newCameraCapture(context) }.getOrNull()
     if (capture == null) {
       actions.onNotice(CAMERA_UNAVAILABLE)
@@ -594,7 +595,7 @@ internal fun ChatPlusHost(
         onPage = { page = it },
         onCamera = {
           panel.close()
-          if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED || camera?.pending == true) openCamera()
+          if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED || camera?.held == true) openCamera()
           else if (hasRoom()) runCatching { cameraPermission.launch(Manifest.permission.CAMERA) }
         },
         onPhotos = {

@@ -24,6 +24,8 @@ internal class CameraShot(
   val pending get() = capture != null
   var delivery by mutableStateOf<FieldDelivery?>(null)
     private set
+  /** Una foto scattata che non è ancora nel campo. Senza consegna la fotocamera non ha risposto, e non blocca la prossima. */
+  val held get() = pending && delivery != null
 
   fun start(shot: AttachmentFiles.CameraCapture) {
     capture = shot
