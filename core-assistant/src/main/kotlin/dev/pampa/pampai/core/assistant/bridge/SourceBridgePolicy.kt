@@ -56,7 +56,10 @@ internal object SourceBridgePolicy {
 
   /** Normalize before RemoteTool construction, so dispatch, visible contract and ledger agree. */
   private fun normalized(catalog: RemoteCatalog): List<RemoteToolInfo> = catalog.tools.map { tool ->
-    if (catalog.domain !in writes) tool else {
+    if (catalog.domain !in writes) {
+      // Anche per il ponte la sola richiesta di conferma basta a fare di uno strumento una scrittura.
+      if (tool.needsConfirmation && !tool.action) tool.copy(action = true) else tool
+    } else {
       val action = actionFor("${catalog.domain}_${tool.name}", tool.action)
       tool.copy(action = action, needsConfirmation = action &&
         (tool.needsConfirmation || tool.name in confirmedWrites[catalog.domain].orEmpty()))

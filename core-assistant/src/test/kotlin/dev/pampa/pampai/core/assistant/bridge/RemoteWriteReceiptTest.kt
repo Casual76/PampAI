@@ -37,12 +37,12 @@ class RemoteWriteReceiptTest {
   ))
   private val call = ToolCall("evento", "cv_agenda_aggiungi_evento", buildJsonObject {})
 
-  private fun tool(): AiTool<PampaiToolContext> {
+  private fun tool(catalog: RemoteCatalog = this.catalog): AiTool<PampaiToolContext> {
     val prepared = prepareHost(catalog.packageName, catalog.appLabel, RemoteAvailability.INSTALLED_OK, catalog,
       BridgeNegotiation(), AiToolClient(app), AriaRemoteToolHost, PampaiVariant.Release)
     val holder = RegistryHolder()
     holder.setRemote(listOf(requireNotNull(prepared.mounted)))
-    return requireNotNull(holder.catalog.value.registry.find(call.name))
+    return requireNotNull(holder.catalog.value.registry.find("${catalog.domain}_${catalog.tools.single().name}"))
   }
 
   private class Agenda : ContentProvider() {
@@ -62,6 +62,42 @@ class RemoteWriteReceiptTest {
     override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
+  }
+
+  @Test fun actionsOffStopsRemoteWriteBeforeConfirmationAndRecordsARefusal() = runBlocking {
+    checkRefusal(catalog)
+    // Anche un'app che segnala solo la conferma, come per una bozza, scrive.
+    checkRefusal(catalog.copy(domain = "mail", tools = listOf(catalog.tools.single().copy(name = "crea_bozza", action = false))))
+  }
+
+  private suspend fun checkRefusal(catalog: RemoteCatalog) {
+    val agenda = Agenda()
+    ShadowContentResolver.registerProviderInternal(catalog.authority, agenda)
+    val ctx = PampaiToolContext.isolated(app, PampaiSettingsStore(app), ZoneId.of("UTC"), Locale.ITALIAN, { 1L },
+      actionsEnabled = false, confirm = { _, _, _ -> error("Conferma inattesa") })
+    val db = Room.inMemoryDatabaseBuilder(app, PampaiDatabase::class.java).build()
+    try {
+      val write = tool(catalog)
+      val call = this.call.copy(name = write.name)
+      assertTrue(write.isAction)
+      val attempt = OperationLedger(db).attempt(1, "domanda", 2, { write.isAction })
+      val id = attempt.prepare(call)
+      val output = write.run(call.arguments, ctx, id)
+      attempt.onOutput(call, id, output)
+      assertEquals(0, agenda.descriptions)
+      assertEquals(0, agenda.saves)
+      assertEquals(ctx.requireActions(), output)
+      val trace = ctx.traces.single()
+      assertFalse(trace.ok)
+      assertFalse(trace.started)
+      assertEquals(ToolOutcome.ERROR, trace.outcome)
+      val receipt = db.operations().writesOf(1).single().toReceipt()
+      assertTrue(receipt.settled)
+      assertEquals(ToolOutcome.ERROR, receipt.result.outcome)
+      assertEquals("actions_disabled", receipt.result.error?.code)
+      assertTrue(receipt.result.error?.message.orEmpty().contains("azioni disattivate"))
+      assertFalse(output.modelText(2000, write = true).contains("esito incerto"))
+    } finally { db.close() }
   }
 
   @Test fun lostReplyAfterSaveAsksToCheckBeforeRepeating() = runBlocking {

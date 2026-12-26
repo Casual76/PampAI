@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.tools
 
+import dev.antigravity.fluidengine.ai.bridge.RemoteTool
 import dev.antigravity.fluidengine.ai.tools.ToolOutcome
 
 import dev.antigravity.fluidengine.ai.tools.AiTool
@@ -292,6 +293,7 @@ class TracedTool(
 
   /** Come nel registro: un'azione con `ERROR` non era partita, con un errore generico («tool_error») non si sa. */
   private val action = SourceBridgePolicy.actionFor(inner.name, inner.isAction)
+  private val remoteWrite = inner is RemoteTool<*> && (action || inner.needsConfirmation)
 
   override suspend fun describe(args: JsonObject, ctx: PampaiToolContext): ConfirmationText? = inner.describe(args, ctx)
 
@@ -305,7 +307,9 @@ class TracedTool(
   private suspend fun traced(args: JsonObject, ctx: PampaiToolContext, invoke: suspend () -> ToolOutput): ToolOutput {
     val started = System.currentTimeMillis()
     val output = try {
-      val read = invoke()
+      // Il ponte con le azioni spente restituirebbe solo il testo, senza l'esito del rifiuto.
+      val refusal = if (remoteWrite) ctx.requireActions() else null
+      val read = refusal ?: invoke()
       val lost = if (action || inner.needsConfirmation) read.result?.let(SourceBridgePolicy::lostWriteReply) else null
       if (lost != null) read.copy(text = requireNotNull(lost.error).message, result = lost)
       else if (provaReceipt != null && ctx.variant.testBuild && read.result == null && !read.text.startsWith("errore", ignoreCase = true)) {
@@ -330,7 +334,7 @@ class TracedTool(
         preview = if (output.result?.refusedArguments == true) "dati non chiari: non è partito niente" else output.text.take(PREVIEW_CHARS),
         app = app,
         outcome = output.result?.outcome ?: if (output.text.startsWith("errore", ignoreCase = true)) ToolOutcome.ERROR else null,
-        started = output.result?.let { it.refusedArguments || it.outcome == ToolOutcome.ERROR && it.error?.code != "tool_error" && action } != true,
+        started = output.result?.let { it.refusedArguments || it.outcome == ToolOutcome.ERROR && it.error?.code != "tool_error" && (action || remoteWrite) } != true,
       ),
     )
     // F12.pampai.7a · Le app e il luogo del risultato tipizzato: l'isolamento (altre app, telefono bloccato) lo applica
