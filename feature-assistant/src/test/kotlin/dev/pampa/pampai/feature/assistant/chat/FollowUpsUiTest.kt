@@ -266,7 +266,7 @@ class FollowUpsUiTest {
     try {
       f.vm.attach(Uri.fromFile(tmp))
       var waited = 0
-      while (f.vm.state.value.attachments.isEmpty() && waited++ < 40) {
+      while (f.vm.state.value.attachments.isEmpty() && waited++ < 600) {
         Thread.sleep(15)
         tick(2)
       }

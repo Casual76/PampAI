@@ -206,7 +206,7 @@ abstract class PopupStage {
   }
 
   private fun answered() {
-    val photo = rig.controller.attachments.value.firstOrNull()?.let { File(out, ".foto.jpg").apply { writeBytes(it.bytes) } }
+    val photo = rig.controller.attachments.value.firstOrNull()?.let { File.createTempFile("foto", ".jpg").apply { deleteOnExit(); writeBytes(it.bytes) } }
     rig.conversation.value = 1L
     rig.controller.draft.value = ""
     (rig.controller.attachments as MutableStateFlow).value = emptyList()

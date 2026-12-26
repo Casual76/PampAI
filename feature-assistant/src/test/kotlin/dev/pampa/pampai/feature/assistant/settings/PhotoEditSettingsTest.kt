@@ -245,6 +245,12 @@ class PhotoEditSettingsTest {
     condition()
   }
 
+  /** Il dialogo entra con la sua animazione: a macchina carica il «Sì» arriva un attimo dopo. */
+  private fun confirmYes() {
+    waitMain { compose.onAllNodesWithText("Sì").fetchSemanticsNodes().size == 1 }
+    compose.onNodeWithText("Sì").performClick()
+  }
+
   private fun mountPage(
     vm: AssistantSettingsViewModel,
     page: SettingsPage = SettingsPage.PHOTO_EDIT,
@@ -439,7 +445,7 @@ class PhotoEditSettingsTest {
       keys.set(ProviderId.GEMINI, "chiave-gemini-cambiata-a-dialogo-aperto")
       keys.markVerified(ProviderId.GEMINI, now)
     }
-    compose.onNodeWithText("Sì").performClick()
+    confirmYes()
     waitMain {
       compose.onAllNodesWithText("Fatturazione non salvata").fetchSemanticsNodes().isNotEmpty()
     }
@@ -698,7 +704,7 @@ class PhotoEditSettingsTest {
     waitMain { vm.state.value.catalogues[ProviderId.GEMINI]?.image?.size == 1 }
     compose.onNodeWithTag("photo-option-gemini-${geminiImageModel.id}").performClick()
     compose.waitForIdle()
-    compose.onNodeWithText("Sì").performClick()
+    confirmYes()
     waitMain { entered.isCompleted }
 
     // Simula Indietro / rotazione che smonta il composable mentre `setBilling` e' ancora in corso.

@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.*
+import androidx.work.impl.WorkManagerImpl
 import androidx.work.testing.*
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.durable.*
@@ -386,6 +387,8 @@ class ResearchSchedulerTest {
   }
   @Test @Config(application = ScheduleStartupApplication::class)
   fun onDemandInitializationUsesApplicationConfigurationAndCustomFactory() {
+    // WorkManager vive quanto il processo: un'altra classe di prove può averlo già acceso con la sua configurazione.
+    WorkManagerImpl.setDelegate(null)
     val app = context as ScheduleStartupApplication
     assertNotNull(WorkManager.getInstance(context))
     assertTrue(app.configurationReads > 0)
