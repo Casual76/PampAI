@@ -58,6 +58,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
@@ -224,13 +225,15 @@ internal fun SessionSuggestionsRow(
   /** Senza screenshot il vetro non ha niente da sfocare: la bolla si fa quasi piena, o si leggerebbero le righe dietro. */
   blind: Boolean = false,
   stacked: Boolean = true,
+  /** C'erano già (una seconda pressione a pop-up aperto): non nascono di nuovo. */
+  settled: Boolean = false,
   shown: () -> Float = { 1f },
 ) {
   val bubbles: @Composable () -> Unit = {
     suggestions.forEachIndexed { index, suggestion ->
       // C-5: ogni bolla tiene il proprio stato dell'icona legato all'id.
       key(suggestion.id) {
-        SuggestionBubble(suggestion, onAsk, backdrop, blind, order = if (stacked) suggestions.lastIndex - index else index, shown = shown)
+        SuggestionBubble(suggestion, onAsk, backdrop, blind, order = if (stacked) suggestions.lastIndex - index else index, settled = settled, shown = shown)
       }
     }
   }
@@ -246,10 +249,10 @@ internal fun SessionSuggestionsRow(
 }
 
 @Composable
-private fun SuggestionBubble(suggestion: SessionSuggestion, onAsk: (String) -> Unit, backdrop: GlassBackdropState?, blind: Boolean, order: Int, shown: () -> Float) {
+private fun SuggestionBubble(suggestion: SessionSuggestion, onAsk: (String) -> Unit, backdrop: GlassBackdropState?, blind: Boolean, order: Int, settled: Boolean, shown: () -> Float) {
   val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
   val reducedMotion = LocalFluidMotionPolicy.current.reducedMotion
-  val born = remember { Animatable(if (reducedMotion) 1f else 0f) }
+  val born = remember { Animatable(if (reducedMotion || settled) 1f else 0f) }
   LaunchedEffect(born) {
     if (born.value == 1f) return@LaunchedEffect
     delay(BirthDelayMillis + order * BirthStepMillis)
@@ -306,9 +309,13 @@ private fun Modifier.fadingEnds(scroll: ScrollState): Modifier = graphicsLayer {
   val edge = 28.dp.toPx()
   val before = (scroll.value / edge).coerceIn(0f, 1f)
   val after = ((scroll.maxValue - scroll.value) / edge).coerceIn(0f, 1f)
-  if (before > 0f) drawRect(Brush.horizontalGradient(listOf(Color.Black.copy(alpha = 1f - before), Color.Black), 0f, edge), size = size.copy(width = edge), blendMode = BlendMode.DstIn)
-  if (after > 0f) drawRect(
-    Brush.horizontalGradient(listOf(Color.Black, Color.Black.copy(alpha = 1f - after)), size.width - edge, size.width),
+  // Da destra a sinistra la fila comincia a destra: si scambiano i lati.
+  val rtl = layoutDirection == LayoutDirection.Rtl
+  val left = if (rtl) after else before
+  val right = if (rtl) before else after
+  if (left > 0f) drawRect(Brush.horizontalGradient(listOf(Color.Black.copy(alpha = 1f - left), Color.Black), 0f, edge), size = size.copy(width = edge), blendMode = BlendMode.DstIn)
+  if (right > 0f) drawRect(
+    Brush.horizontalGradient(listOf(Color.Black, Color.Black.copy(alpha = 1f - right)), size.width - edge, size.width),
     topLeft = Offset(size.width - edge, 0f), size = size.copy(width = edge), blendMode = BlendMode.DstIn,
   )
 }

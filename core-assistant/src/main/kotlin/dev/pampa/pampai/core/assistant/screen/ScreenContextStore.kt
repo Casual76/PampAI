@@ -46,23 +46,37 @@ class ScreenContextStore @Inject constructor() {
     stateFlow.value = Snapshot(shownAtMillis = System.currentTimeMillis(), screenshotExpected = hasScreenshot, assistExpected = hasAssist, source = source, lockscreen = lockscreen)
   }
 
+  /** A telefono bloccato non si tiene, nemmeno se arriva in ritardo. */
   fun setScreenshot(bitmap: Bitmap?) {
+    if (stateFlow.value.lockscreen) {
+      bitmap?.let { runCatching { it.recycle() } }
+      return
+    }
     stateFlow.value = stateFlow.value.copy(screenshot = bitmap)
   }
 
   /** Una finestra in piu': il sistema le manda una alla volta (`onHandleAssist` per ogni finestra). */
   fun addWindow(structure: AssistStructure?, packageName: String?) {
-    val window = AssistStructureReader.read(structure, packageName)
     val current = stateFlow.value
-    stateFlow.value = current.copy(windows = current.windows + window, assistArrived = true)
+    if (current.lockscreen) {
+      stateFlow.value = current.copy(assistArrived = true)
+      return
+    }
+    stateFlow.value = current.copy(windows = current.windows + AssistStructureReader.read(structure, packageName), assistArrived = true)
   }
 
   fun markAssistDone() {
     stateFlow.value = stateFlow.value.copy(assistArrived = true)
   }
 
+  /**
+   * Lo schermo bloccato è davanti. Quello che c'era prima (la foto dello schermo e il testo delle finestre) era dell'app aperta a
+   * telefono sbloccato: se ne va subito, o resterebbe disegnato sopra il blocco e si potrebbe ancora ritagliare.
+   */
   fun setLockscreen(shown: Boolean) {
-    stateFlow.value = stateFlow.value.copy(lockscreen = shown)
+    val before = stateFlow.value
+    stateFlow.value = if (shown) before.copy(lockscreen = true, screenshot = null, windows = emptyList()) else before.copy(lockscreen = false)
+    if (shown) before.screenshot?.let { runCatching { it.recycle() } }
   }
 
   fun clear() {

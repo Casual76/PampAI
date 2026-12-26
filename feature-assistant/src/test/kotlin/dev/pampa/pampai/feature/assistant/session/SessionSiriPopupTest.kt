@@ -3,6 +3,7 @@ package dev.pampa.pampai.feature.assistant.session
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
@@ -113,7 +114,7 @@ class SessionSiriPopupTest {
     rule.onNodeWithTag(SESSION_FIELD_TAG).performTouchInput { down(center); up() }
     settle()
     assertEquals(0, hidden)
-    rule.onRoot().performTouchInput { down(androidx.compose.ui.geometry.Offset(760f, bubble.center.y)); up() }
+    rule.onRoot().performTouchInput { down(Offset(760f, bubble.center.y)); up() }
     settle()
     assertEquals(1, hidden)
   }
@@ -125,13 +126,13 @@ class SessionSiriPopupTest {
     val far = with(rule.density) { 150.dp.toPx() }
     // Un tratto corto e lento torna su.
     rule.onNodeWithTag(SESSION_FIELD_TAG).performTouchInput {
-      down(center); repeat(6) { moveBy(androidx.compose.ui.geometry.Offset(0f, near / 6f), 60) }; advanceEventTime(400); up()
+      down(center); repeat(6) { moveBy(Offset(0f, near / 6f), 60) }; advanceEventTime(400); up()
     }
     settle()
     assertEquals(0, hidden)
     assertEquals(before.top, field().top, 1f)
     rule.onNodeWithTag(SESSION_FIELD_TAG).performTouchInput {
-      down(center); repeat(10) { moveBy(androidx.compose.ui.geometry.Offset(0f, far / 10f), 20) }; up()
+      down(center); repeat(10) { moveBy(Offset(0f, far / 10f), 20) }; up()
     }
     settle()
     assertEquals(1, hidden)
@@ -206,6 +207,84 @@ class SessionSiriPopupTest {
     rule.onNodeWithText(SessionFollowUpPlaceholder).assertIsDisplayed()
     val card = rule.onNodeWithTag(SessionOverlayTags.Card).fetchSemanticsNode().boundsInRoot
     assertTrue("la scheda sta sopra il campo, staccata: $card ${field()}", card.bottom < field().top)
+  }
+
+  // ---- la rilettura del 26/12
+
+  /** Il telefono si blocca col pop-up aperto: la foto dell'app di prima non resta sopra il blocco, e non si ritaglia più. */
+  @Test fun lockingTakesThePageAway() {
+    mount(screenshot = true)
+    val page = rig.screen.current.screenshot!!
+    rule.onNodeWithTag(SessionOverlayTags.Menu).performClick()
+    settle()
+    rig.screen.setLockscreen(true)
+    settle()
+    assertTrue("la foto se n'è andata davvero", page.isRecycled && rig.screen.current.screenshot == null)
+    rule.onNode(hasText("Apri in PampAI") and hasClickAction()).assertDoesNotExist()
+    rule.onRoot().performTouchInput { down(Offset(200f, 200f)); moveBy(Offset(300f, 300f)); moveBy(Offset(50f, 50f)) }
+    settle(1)
+    assertEquals("niente ritaglio", false, rig.controller.selecting.value)
+    rule.onRoot().performTouchInput { up() }
+    assertEquals(false, rig.controller.attachScreen())
+    assertTrue(rig.controller.attachments.value.isEmpty())
+  }
+
+  private fun answer(text: String) {
+    rig.state.value = AssistantState.Answering("domanda", text, ProviderId.defaultOrder.first())
+    settle()
+  }
+
+  private fun drag(from: Offset, by: Float, steps: Int = 10) = rule.onRoot().performTouchInput {
+    down(from); repeat(steps) { moveBy(Offset(0f, by / steps), 20) }; up()
+  }
+
+  /** La scheda si trascina giù anche tenendola dal testo, che scorre e si tiene il dito. */
+  @Test fun draggingTheAnswerDownCloses() {
+    mount()
+    answer("Una risposta breve, che non ha niente da scorrere.")
+    val card = rule.onNodeWithTag(SessionOverlayTags.Card).fetchSemanticsNode().boundsInRoot
+    drag(Offset(card.center.x, card.bottom - 40f), with(rule.density) { 160.dp.toPx() })
+    settle()
+    assertEquals(1, hidden)
+  }
+
+  /** Chi torna su a rileggere una risposta lunga arriva in cima e si ferma lì: il gesto non chiude. */
+  @Test fun readingBackUpDoesNotClose() {
+    mount()
+    answer((1..80).joinToString("\n\n") { "Paragrafo numero $it di una risposta lunga." })
+    val card = rule.onNodeWithTag(SessionOverlayTags.Card).fetchSemanticsNode().boundsInRoot
+    drag(card.center, -400f)
+    settle(2)
+    drag(Offset(card.center.x, card.top + 200f), 900f, steps = 30)
+    settle()
+    assertEquals(0, hidden)
+    assertEquals("la scheda è al suo posto", card.top, rule.onNodeWithTag(SessionOverlayTags.Card).fetchSemanticsNode().boundsInRoot.top, 1f)
+  }
+
+  @Test fun backWhileCroppingCancelsTheCrop() {
+    mount(screenshot = true)
+    rule.onRoot().performTouchInput { down(Offset(200f, 200f)); moveBy(Offset(200f, 200f)); moveBy(Offset(100f, 100f)) }
+    settle(1)
+    assertTrue(rig.controller.selecting.value)
+    assertTrue(rig.controller.onBack())
+    settle(1)
+    rule.onRoot().performTouchInput { moveBy(Offset(60f, 60f)); up() }
+    settle()
+    assertTrue("alzare il dito non allega", rig.controller.attachments.value.isEmpty())
+    assertEquals(false, rig.controller.selecting.value)
+  }
+
+  /** Una seconda pressione a pop-up aperto: bolle e campo restano dove sono, non rientrano da capo. */
+  @Test fun aSecondPressDoesNotReplayTheEntrance() {
+    mount()
+    fun bubbles() = rule.onNodeWithTag(SessionSuggestionTags.bubble("system:timer")).fetchSemanticsNode().boundsInRoot
+    val before = bubbles()
+    val at = field()
+    rule.runOnUiThread { rig.controller.onShow(startVoice = false) }
+    rule.waitForIdle()
+    repeat(2) { rule.mainClock.advanceTimeByFrame(); rule.waitForIdle() }
+    assertEquals(before, bubbles())
+    assertEquals(at, field())
   }
 
   // ---- senza schermo

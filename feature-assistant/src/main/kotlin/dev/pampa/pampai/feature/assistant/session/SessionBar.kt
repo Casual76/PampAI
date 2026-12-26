@@ -271,7 +271,7 @@ internal fun SessionBar(
 @Composable
 internal fun SessionFieldButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
   Box(
-    modifier.size(48.dp).fluidPressable(onClick = onClick, role = Role.Button).semantics { contentDescription = label },
+    modifier.size(48.dp).fluidPressable(onClick = onClick, role = Role.Button, focusShape = FluidCapsuleShape).semantics { contentDescription = label },
     contentAlignment = Alignment.Center,
   ) { content() }
 }

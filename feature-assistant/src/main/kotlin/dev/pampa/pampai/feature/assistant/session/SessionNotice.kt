@@ -39,6 +39,9 @@ import dev.antigravity.fluidengine.ui.fluid.FluidButtonSize
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
 import dev.antigravity.fluidengine.ui.fluid.FluidMotion
 import dev.antigravity.fluidengine.ui.fluid.FluidRadius
+import dev.antigravity.fluidengine.ui.fluid.FluidSystemContrast
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidSystemContrast
+import dev.antigravity.fluidengine.ui.fluid.currentFluidReduceTransparency
 import dev.antigravity.fluidengine.ui.fluid.fluidPressable
 import dev.pampa.pampai.core.assistant.chat.AriaFailures
 import dev.pampa.pampai.feature.assistant.chat.AssistantTexts
@@ -90,7 +93,7 @@ internal fun SessionNotice(
         .fillMaxWidth()
         .padding(bottom = 8.dp)
         .background(
-          sessionVeil(MaterialTheme.colorScheme.surface.luminance() < 0.5f, opaque = false, strength = 0.92f),
+          sessionVeil(MaterialTheme.colorScheme.surface.luminance() < 0.5f, opaque = currentFluidReduceTransparency() || LocalFluidSystemContrast.current >= FluidSystemContrast.High, strength = 0.92f),
           // 2.0.2 · Sta da sola sulla pagina, sopra il campo: angoli morbidi come i suoi vicini.
           ContinuousCornerShape(FluidRadius.Group),
         )

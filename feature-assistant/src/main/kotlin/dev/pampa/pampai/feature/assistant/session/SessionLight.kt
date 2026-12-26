@@ -104,10 +104,13 @@ internal fun rememberSessionLight(speed: Float, still: Boolean): SessionLight {
 /** La pagina in piccolo, già sfocata: si disegna ingrandita sotto la nebbia. Null finché non c'è, o senza screenshot. */
 @Composable
 internal fun rememberSoftPage(page: Bitmap?, enabled: Boolean): Bitmap? {
-  // Il rimpicciolito nasce sul filo principale: lo store ricicla lo screenshot da lì, e altrove potrebbe sparire a metà.
-  val small = remember(page, enabled) { if (enabled && page != null) shrinkPage(page) else null }
-  var soft by remember(small) { mutableStateOf<Bitmap?>(null) }
-  LaunchedEffect(small) { if (small != null) soft = withContext(Dispatchers.Default) { softenPage(small) } }
+  var soft by remember(page, enabled) { mutableStateOf<Bitmap?>(null) }
+  LaunchedEffect(page, enabled) {
+    if (!enabled || page == null) return@LaunchedEffect
+    // Il rimpicciolito nasce sul filo principale: lo store ricicla lo screenshot da lì, e altrove potrebbe sparire a metà.
+    val small = shrinkPage(page) ?: return@LaunchedEffect
+    try { soft = withContext(Dispatchers.Default) { softenPage(small) } } finally { small.recycle() }
+  }
   return soft
 }
 
@@ -192,10 +195,16 @@ internal const val BlobDark = 0.70f
 private val EaseStops = floatArrayOf(0f, 0.15f, 0.3f, 0.45f, 0.6f, 0.8f, 1f)
 private fun eased(t: Float) = t * t * (3f - 2f * t)
 
-private fun rise(y0: Float, y1: Float, colour: Int, alpha: Float): LinearGradient {
+/** La salita, da 0 a [length]: si fa una volta, e nel disegno si sposta soltanto. */
+private fun rise(length: Float, colour: Int, alpha: Float): LinearGradient {
   val solid = (android.graphics.Color.alpha(colour) * alpha).roundToInt()
   val colours = IntArray(EaseStops.size) { (colour and 0xFFFFFF) or ((solid * eased(EaseStops[it])).roundToInt() shl 24) }
-  return LinearGradient(0f, y0, 0f, max(y1, y0 + 1f), colours, EaseStops, Shader.TileMode.CLAMP)
+  return LinearGradient(0f, 0f, 0f, max(length, 1f), colours, EaseStops, Shader.TileMode.CLAMP)
+}
+
+private fun Shader.startAt(y: Float, matrix: Matrix) {
+  matrix.setTranslate(0f, y)
+  setLocalMatrix(matrix)
 }
 
 /**
@@ -216,16 +225,21 @@ internal fun Modifier.hazeBase(soft: Bitmap?, sheet: Color, opaque: Boolean, top
     picture != null -> HazeTint
     else -> HazeTintBlind
   }
+  val uncover = rise(fade * 0.82f, android.graphics.Color.BLACK, 1f)
+  val blurred = if (picture != null && !opaque) ComposeShader(picture, uncover, PorterDuff.Mode.DST_IN) else null
+  val colour = rise(fade * 1.12f, sheet.toArgb(), tint)
+  val matrix = Matrix()
   onDrawBehind {
-    val y1 = top(size.height)
-    val y0 = y1 - fade
+    val y0 = top(size.height) - fade
     if (y0 >= size.height) return@onDrawBehind
+    uncover.startAt(y0, matrix)
+    colour.startAt(y0, matrix)
     drawIntoCanvas { canvas ->
-      if (picture != null && !opaque) {
-        paint.shader = ComposeShader(picture, rise(y0, y0 + fade * 0.82f, android.graphics.Color.BLACK, 1f), PorterDuff.Mode.DST_IN)
+      if (blurred != null) {
+        paint.shader = blurred
         canvas.nativeCanvas.drawRect(0f, y0, size.width, size.height, paint)
       }
-      paint.shader = rise(y0, y1 + fade * 0.12f, sheet.toArgb(), tint)
+      paint.shader = colour
       canvas.nativeCanvas.drawRect(0f, y0, size.width, size.height, paint)
     }
   }
@@ -241,7 +255,11 @@ internal fun Modifier.hazeColours(light: SessionLight, under: List<Color>, stren
   val fade = HazeFade.toPx()
   val least = 400.dp.toPx()
   val dp = 1.dp.toPx()
-  val lights = Blobs.map { it to blobGradient(under[it.colour], strength * it.weight) }
+  val mask = rise(fade, android.graphics.Color.BLACK, 1f)
+  val lights = Blobs.map { blob ->
+    val gradient = blobGradient(under[blob.colour], strength * blob.weight)
+    Triple(blob, gradient, ComposeShader(gradient, mask, PorterDuff.Mode.DST_IN))
+  }
   val matrix = Matrix()
   onDrawBehind {
     val y1 = top(size.height)
@@ -250,9 +268,9 @@ internal fun Modifier.hazeColours(light: SessionLight, under: List<Color>, stren
     // A tastiera chiusa la nebbia è bassa: le luci tengono la loro misura e scendono sotto il bordo, non si schiacciano.
     val height = max(size.height - y0, least)
     val seconds = light.drift
-    val mask = rise(y0, y1, android.graphics.Color.BLACK, 1f)
+    mask.startAt(y0, matrix)
     drawIntoCanvas { canvas ->
-      for ((blob, gradient) in lights) {
+      for ((blob, gradient, masked) in lights) {
         val turn = 2f * PI.toFloat() * seconds / blob.period
         val x = size.width * blob.x + blob.sway * dp * sin(turn)
         val y = y0 + height * blob.y + blob.sway * 0.45f * dp * cos(turn * 0.8f)
@@ -261,7 +279,7 @@ internal fun Modifier.hazeColours(light: SessionLight, under: List<Color>, stren
         matrix.setScale(rx / BlobUnit, ry / BlobUnit)
         matrix.postTranslate(x, y)
         gradient.setLocalMatrix(matrix)
-        paint.shader = if (y - ry < y1) ComposeShader(gradient, mask, PorterDuff.Mode.DST_IN) else gradient
+        paint.shader = if (y - ry < y1) masked else gradient
         canvas.nativeCanvas.drawRect(max(x - rx, 0f), max(y - ry, y0), minOf(x + rx, size.width), minOf(y + ry, size.height), paint)
       }
     }

@@ -769,8 +769,9 @@ class SessionController(
     settingChanges?.dismissCard(messageId, noticeId)
   }
 
-  fun removeAttachment(index: Int) {
-    attachmentsFlow.value = attachmentsFlow.value.filterIndexed { i, _ -> i != index }
+  /** Toglie proprio quell'allegato: col numero, mentre la fila cambia, se ne potrebbe togliere un altro. */
+  fun removeAttachment(attachment: PendingAttachment) {
+    attachmentsFlow.value = attachmentsFlow.value.filterNot { it === attachment }
   }
 
   /** Il tasto "schermo": lo screenshot intero diventa un allegato del prossimo messaggio. */

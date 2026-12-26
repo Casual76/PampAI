@@ -81,7 +81,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -103,6 +105,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -120,6 +125,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsPropertyKey
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.onClick
@@ -131,6 +137,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.toSize
@@ -341,6 +348,8 @@ private fun SessionPieces(controller: SessionController, actions: SessionActions
     combine(controller.track, controller.dictationActive) { s, d -> s.state to d }.collect { (s, d) -> bridge.sync(s, d) }
   }
   LaunchedEffect(bridge, voiceLink) { controller.dictationOutcome.collect { bridge.consumeOutcome() } }
+  // A telefono bloccato la pagina di prima non si disegna, non si ritaglia e non si allega.
+  val page = screen.screenshot.takeUnless { locked || screen.lockscreen }
   val listening = state is AssistantState.Listening
   ScreenAwake(listening = listening, speaking = speaking, signs = { controller.voiceSigns })
   // Il livello alla tastiera solo in ascolto: il modulo lo limita a 20 al secondo.
@@ -381,18 +390,27 @@ private fun SessionPieces(controller: SessionController, actions: SessionActions
   val enter = remember { Animatable(if (reducedMotion || !fresh) 1f else 0f) }
   val flash = remember { Animatable(if (reducedMotion || !fresh) 0f else 1f) }
   val leave = remember { Animatable(0f) }
+  // Quello che c'era già a una seconda pressione è composto al primo giro: ci sta e basta.
+  var settled by remember { mutableStateOf(!fresh) }
+  LaunchedEffect(Unit) { withFrameNanos { }; settled = false }
+  var leaving by remember { mutableStateOf(false) }
   LaunchedEffect(enter) { if (enter.value < 1f) enter.animateTo(1f, FluidMotion.fluid()) }
   LaunchedEffect(flash) { if (flash.value > 0f) flash.animateTo(0f, tween(FlashMillis)) }
   var pull by remember { mutableFloatStateOf(0f) }
   var settling by remember { mutableStateOf<Job?>(null) }
   val dismiss: () -> Unit = {
     if (reducedMotion) actions.hide()
-    else if (leave.value == 0f && !leave.isRunning) {
+    else if (!leaving) {
+      leaving = true
       keyboard?.hide()
       scope.launch {
         leave.animateTo(1f, tween(LeaveMillis, easing = FastOutLinearInEasing))
         // Se intanto il pop-up è stato riaperto, questa chiusura non è più la sua.
         if (controller.shownStamp == shownStamp) actions.hide()
+        // Se la finestra non si è chiusa (non dovrebbe), il pop-up non resta invisibile e sordo.
+        delay(LeaveGraceMillis)
+        leave.snapTo(0f)
+        leaving = false
       }
     }
   }
@@ -400,23 +418,59 @@ private fun SessionPieces(controller: SessionController, actions: SessionActions
   val dragDown = rememberDraggableState { delta ->
     pull = if (pull + delta < 0f) ((pull + delta) * 0.35f).coerceAtLeast(-with(density) { 18.dp.toPx() }) else pull + delta
   }
+  val released: (Float) -> Unit = { velocity ->
+    val far = with(density) { pull.toDp() }
+    val fast = with(density) { velocity.toDp() }
+    settling = if (far > 90.dp || (far > 14.dp && fast > 900.dp)) {
+      dismiss()
+      null
+    } else if (reducedMotion) {
+      pull = 0f
+      null
+    } else {
+      scope.launch { animate(pull, 0f, velocity, FluidMotion.snappy()) { value, _ -> pull = value } }
+    }
+  }
   val holdable = Modifier.draggable(
-    dragDown, Orientation.Vertical, enabled = !selecting,
+    dragDown, Orientation.Vertical, enabled = !selecting && !leaving,
     onDragStarted = { settling?.cancel() },
-    onDragStopped = { velocity ->
-      val far = with(density) { pull.toDp() }
-      val fast = with(density) { velocity.toDp() }
-      settling = if (far > 90.dp || (far > 14.dp && fast > 900.dp)) {
-        dismiss()
-        null
-      } else {
-        scope.launch { animate(pull, 0f, velocity, FluidMotion.snappy()) { value, _ -> pull = value } }
-      }
-    },
+    onDragStopped = { released(it) },
   )
+  // Il testo della scheda scorre, e uno scorrimento si tiene il dito anche quando non ha niente da scorrere: quello che gli avanza
+  // verso il basso porta giù la scheda. Solo se il gesto è cominciato in cima: chi torna su a rileggere non la chiude per sbaglio.
+  val letGo by rememberUpdatedState(released)
+  val carried = remember {
+    object : NestedScrollConnection {
+      private var reading = false
+
+      override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+        if (pull <= 0f || available.y >= 0f || source != NestedScrollSource.UserInput) return Offset.Zero
+        val back = available.y.coerceAtLeast(-pull)
+        pull += back
+        return Offset(0f, back)
+      }
+
+      override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        if (source != NestedScrollSource.UserInput) return Offset.Zero
+        if (consumed.y != 0f) reading = true
+        if (reading || available.y <= 0f) return Offset.Zero
+        settling?.cancel()
+        pull += available.y
+        return Offset(0f, available.y)
+      }
+
+      override suspend fun onPreFling(available: Velocity): Velocity {
+        reading = false
+        if (pull <= 0f) return Velocity.Zero
+        letGo(available.y)
+        return available
+      }
+    }
+  }
 
   // --- Dove comincia la nebbia: il bordo alto del campo, letto nel disegno (segue la tastiera senza ricomporre niente) ---
   var menu by remember { mutableStateOf(false) }
+  LaunchedEffect(locked) { if (locked) menu = false }
   var fieldHeight by remember { mutableIntStateOf(0) }
   var wordsHeight by remember { mutableIntStateOf(0) }
   var bubblesHeight by remember { mutableIntStateOf(0) }
@@ -445,19 +499,21 @@ private fun SessionPieces(controller: SessionController, actions: SessionActions
   }
 
   val backdrop = rememberGlassBackdrop()
-  val blind = screen.screenshot == null
-  val soft = rememberSoftPage(screen.screenshot, enabled = !dense)
+  val blind = page == null
+  val soft = rememberSoftPage(page, enabled = !dense)
   val under = remember(darkTheme) { (if (darkTheme) AriaKeyboardLook.UnderDark else AriaKeyboardLook.UnderLight).map { Color(it) } }
   // Lo si legge solo nel disegno: la sua dissolvenza non ricompone l'overlay.
-  val scrim = remember { Animatable(0f) }
   val scrimTarget = when { selecting -> SelectingScrim; darkTheme -> RestScrimDark; else -> 0f }
+  val scrim = remember { Animatable(if (fresh) 0f else scrimTarget) }
   LaunchedEffect(scrim, scrimTarget) { if (reducedMotion) scrim.snapTo(scrimTarget) else scrim.animateTo(scrimTarget, FluidMotion.smooth()) }
   var selection by remember { mutableStateOf<Rect?>(null) }
   var cropped by remember { mutableStateOf<Rect?>(null) }
+  // Indietro (o il blocco) a metà ritaglio lo annulla: il riquadro sparisce, e alzare il dito non allega niente.
+  LaunchedEffect(selecting) { if (!selecting) selection = null }
 
   // L'ultimo schermo allegato: arriva volando dalla pagina, o dalla porzione scelta.
   val shot = attachments.lastOrNull { it.name.startsWith("schermo") }
-  val flight = rememberPageFlight(shot, from = cropped.takeIf { shot?.name == CropName }, enabled = !reducedMotion && screen.screenshot != null)
+  val flight = rememberPageFlight(shot, from = cropped.takeIf { shot?.name == CropName }, enabled = !reducedMotion && page != null)
 
   var pearlAt by remember { mutableStateOf<Rect?>(null) }
 
@@ -485,23 +541,23 @@ private fun SessionPieces(controller: SessionController, actions: SessionActions
           role = Role.Button
           onClick { dismiss(); true }
         }
-        .pointerInput(screen.screenshot != null) {
+        .pointerInput(page != null) {
           detectTapGestures(onTap = { if (!controller.selecting.value) dismiss() else controller.selecting.value = false })
         }
-        .pointerInput(screen.screenshot != null) {
-          if (screen.screenshot == null) return@pointerInput
+        .pointerInput(page != null) {
+          if (page == null) return@pointerInput
           detectDragGestures(
             onDragStart = { start ->
               controller.selecting.value = true
               selection = Rect(start, Size.Zero)
             },
             onDrag = { change, _ ->
-              val current = selection ?: return@detectDragGestures
+              val current = selection?.takeIf { controller.selecting.value } ?: return@detectDragGestures
               selection = Rect(current.topLeft, change.position)
               change.consume()
             },
             onDragEnd = {
-              val rect = selection?.normalized()
+              val rect = selection?.normalized().takeIf { controller.selecting.value }
               selection = null
               controller.selecting.value = false
               if (rect != null) {
@@ -516,13 +572,14 @@ private fun SessionPieces(controller: SessionController, actions: SessionActions
           )
         },
     ) {
-      screen.screenshot?.let { ScreenImage(it) }
+      page?.let { ScreenImage(it) }
       if (!selecting) Spacer(Modifier.fillMaxSize().hazeBase(soft, AriaKeyboardLook.sheetColor(darkTheme), dense, hazeTop))
       Spacer(Modifier.fillMaxSize().pageScrim(selection?.normalized(), PageScrimRadius) { scrim.value * (1f - leave.value) })
       selection?.normalized()?.let { rect -> SelectionMarquee(rect) }
     }
     if (!selecting && !dense) {
-      Spacer(Modifier.fillMaxSize().hazeColours(light, under, if (darkTheme) BlobDark else BlobLight, hazeTop))
+      // Su un livello suo: se no ogni loro passo ridisegnerebbe tutto il pop-up, e il vetro riprenderebbe lo sfondo ogni volta.
+      Spacer(Modifier.fillMaxSize().graphicsLayer { }.hazeColours(light, under, if (darkTheme) BlobDark else BlobLight, hazeTop))
     }
 
     // 2. La zona della tastiera: prende i tocchi che la tastiera lascia passare (la zona dei tasti in dettatura), che non
@@ -574,6 +631,11 @@ private fun SessionPieces(controller: SessionController, actions: SessionActions
       // Le ultime foto viste: quando la domanda parte servono ancora per il tempo di richiudersi.
       val trayHolds = remember { arrayOf(attachments) }
       if (attachments.isNotEmpty()) trayHolds[0] = attachments
+      LaunchedEffect(tray, attachments) {
+        if (tray || attachments.isNotEmpty()) return@LaunchedEffect
+        delay(TrayLeavesMillis)
+        trayHolds[0] = emptyList()
+      }
       val fieldNeeds = barHeight + if (tray) TrayHeight else 0.dp
       val aboveBar = Modifier.leaving(fieldNeeds)
       Column(
@@ -591,13 +653,15 @@ private fun SessionPieces(controller: SessionController, actions: SessionActions
             compositingStrategy = CompositingStrategy.ModulateAlpha
           }
           .then(
-            if (selecting) Modifier.pointerInput(Unit) {
+            // Anche mentre se ne va non prende più tocchi: una domanda partita adesso si perderebbe con la finestra.
+            if (selecting || leaving) Modifier.pointerInput(Unit) {
               awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() } }
             } else Modifier,
           ),
       ) {
         if (exchange != null) {
-          AnswerPiece(backdrop, darkTheme, dense, blind, reducedMotion, afterKeys = imeVisible, Modifier.weight(1f, fill = false).padding(bottom = PieceGap).then(holdable)) {
+          AnswerPiece(backdrop, darkTheme, dense, blind, still = reducedMotion || settled, afterKeys = imeVisible,
+            Modifier.weight(1f, fill = false).padding(bottom = PieceGap).then(holdable).nestedScroll(carried)) {
             SessionCard(exchange, live, pending, orb = false, maxHeight = availableHeight,
               backdrop = backdrop, onResolve = controller::resolve, onChip = actions.chip,
               onExpand = { actions.expand(controller.conversationId.value) },
@@ -635,7 +699,7 @@ private fun SessionPieces(controller: SessionController, actions: SessionActions
             if (rows >= 2) suggestions.take(rows) else suggestions,
             onAsk = { prompt -> keyboard?.hide(); controller.ask(prompt) },
             modifier = aboveBar.onSizeChanged { bubblesHeight = it.height }.padding(bottom = PieceGap),
-            backdrop = backdrop, blind = blind, stacked = rows >= 2, shown = { invitation.value },
+            backdrop = backdrop, blind = blind, stacked = rows >= 2, settled = settled, shown = { invitation.value },
           )
         }
         SessionNotice(notice, live.takeUnless { exchange.alreadySays(it) }, controller::dismissNotice, actions.openAssistSettings,
@@ -665,7 +729,7 @@ private fun SessionPieces(controller: SessionController, actions: SessionActions
             pearl = {
               SessionPearl(state, level = { controller.micLevel.value.level }, announce = !cardShowsStatus, onPlaced = { pearlAt = it }) { menu = true }
             },
-            tray = { SessionAttachments(attachments.ifEmpty { trayHolds[0] }, controller::removeAttachment, shot, flight) }, trayShown = tray,
+            tray = { SessionAttachments(attachments.ifEmpty { trayHolds[0] }, controller::removeAttachment, shot, flight, leaving = !tray) }, trayShown = tray,
             inline = if (attachments.isEmpty() || tray) null else ({ SessionMiniatures(attachments, controller::removeAttachment, shot, flight) }),
             placeholder = if (exchange != null) more else if (narrow) SessionPlaceholderShort else SessionPlaceholder,
             nextPlaceholder = more,
@@ -696,7 +760,7 @@ private fun SessionPieces(controller: SessionController, actions: SessionActions
     }
 
     // 6. Lo schermo allegato, mentre va a posarsi nel campo.
-    PageInFlight(flight, screen.screenshot)
+    PageInFlight(flight, page)
 
     if (selecting) {
       Text(
@@ -758,13 +822,14 @@ private fun AnswerPiece(
   darkTheme: Boolean,
   dense: Boolean,
   blind: Boolean,
-  reducedMotion: Boolean,
+  /** Non nasce: c'è e basta (movimento ridotto, o c'era già). */
+  still: Boolean,
   /** I tasti stanno ancora scendendo: la scheda aspetta un attimo, o nascerebbe dietro il campo in viaggio. */
   afterKeys: Boolean,
   modifier: Modifier,
   content: @Composable BoxScope.() -> Unit,
 ) {
-  val born = remember { Animatable(if (reducedMotion) 1f else 0f) }
+  val born = remember { Animatable(if (still) 1f else 0f) }
   LaunchedEffect(born) {
     if (born.value == 1f) return@LaunchedEffect
     if (afterKeys) delay(CardWaitsMillis)
@@ -797,7 +862,8 @@ private fun SessionPearl(state: AssistantState, level: () -> Float, announce: Bo
     AriaSessionMark(live = state, level = level, announce = announce)
     Box(
       Modifier.matchParentSize().testTag(SessionOverlayTags.Menu)
-        .fluidPressable(onClick = onMenu, role = Role.Button).semantics { contentDescription = "Menu di Aria" },
+        // Lo strato è vuoto (la Perla sta sotto): il fuoco della tastiera fisica si vede solo con una sua sagoma.
+        .fluidPressable(onClick = onMenu, role = Role.Button, focusShape = FluidCapsuleShape).semantics { contentDescription = "Menu di Aria" },
     )
   }
 }
@@ -844,7 +910,7 @@ private fun SessionMenu(
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SessionAttachments(attachments: List<PendingAttachment>, onRemove: (Int) -> Unit, shot: PendingAttachment?, flight: PageFlight) {
+private fun SessionAttachments(attachments: List<PendingAttachment>, onRemove: (PendingAttachment) -> Unit, shot: PendingAttachment?, flight: PageFlight, leaving: Boolean) {
   // Un allegato si riconosce da se stesso: due con lo stesso nome restano due, anche togliendone uno.
   val keys = remember(attachments) {
     val seen = HashMap<Int, Int>()
@@ -877,13 +943,14 @@ private fun SessionAttachments(attachments: List<PendingAttachment>, onRemove: (
       state = row,
       horizontalArrangement = Arrangement.spacedBy(2.dp),
       contentPadding = PaddingValues(start = TrayInset, end = TrayInset, top = PhotoRemoveRoom),
-      modifier = Modifier.fillMaxWidth().height(TrayHeight).onFocusChanged { focused = it.hasFocus },
+      // Mentre si richiudono sono solo un disegno: niente X da toccare, niente nomi per TalkBack.
+      modifier = Modifier.fillMaxWidth().height(TrayHeight).onFocusChanged { focused = it.hasFocus }.then(if (leaving) Modifier.clearAndSetSemantics { } else Modifier),
     ) {
       itemsIndexed(attachments, key = { index, _ -> keys[index] }) { index, attachment ->
         val photo = rememberAttachmentPhoto(attachment, PhotoHeight)
         val arrives = attachment === shot
         SessionTile(
-          attachment.name, Modifier.landing(arrives, flight, trailing = PhotoRemoveRoom), onRemove = { onRemove(index) },
+          attachment.name, Modifier.landing(arrives, flight, trailing = PhotoRemoveRoom), onRemove = { if (!leaving) onRemove(attachment) },
           // La X spunta quando la foto si è posata.
           badge = { !arrives || flight.landed },
         ) {
@@ -919,7 +986,7 @@ private fun SessionTile(name: String, modifier: Modifier, onRemove: () -> Unit, 
       Box(Modifier.matchParentSize().border(1.dp, scheme.onSurface.copy(alpha = 0.16f), shape))
     }
     Box(
-      Modifier.align(Alignment.TopEnd).offset(y = -PhotoRemoveRoom).size(48.dp).fluidPressable(onClick = onRemove, role = Role.Button)
+      Modifier.align(Alignment.TopEnd).offset(y = -PhotoRemoveRoom).size(48.dp).fluidPressable(onClick = onRemove, role = Role.Button, focusShape = FluidCapsuleShape)
         .semantics { contentDescription = "Togli $name" },
       contentAlignment = Alignment.Center,
     ) {
@@ -955,12 +1022,12 @@ private fun Modifier.landing(arrives: Boolean, flight: PageFlight, trailing: Dp)
 
 /** Gli stessi allegati quando non c'è posto sopra il testo: miniature in riga col campo, che si tolgono toccandole (48 dp). */
 @Composable
-private fun SessionMiniatures(attachments: List<PendingAttachment>, onRemove: (Int) -> Unit, shot: PendingAttachment?, flight: PageFlight) {
+private fun SessionMiniatures(attachments: List<PendingAttachment>, onRemove: (PendingAttachment) -> Unit, shot: PendingAttachment?, flight: PageFlight) {
   Row(Modifier.widthIn(max = 156.dp).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-    attachments.forEachIndexed { index, attachment ->
+    attachments.forEach { attachment ->
       val photo = rememberAttachmentPhoto(attachment)
       Box(
-        Modifier.size(48.dp).testTag(ATTACHMENT_TAG).fluidPressable(onClick = { onRemove(index) }, role = Role.Button)
+        Modifier.size(48.dp).testTag(ATTACHMENT_TAG).fluidPressable(onClick = { onRemove(attachment) }, role = Role.Button, focusShape = FluidCapsuleShape)
           .semantics { contentDescription = "Togli ${attachment.name}" },
         contentAlignment = Alignment.Center,
       ) {
@@ -1035,6 +1102,8 @@ private const val FlashMillis = 1_100
 private const val LeaveMillis = 190
 private const val BubblesLeaveMillis = 90
 private const val CardWaitsMillis = 130L
+private const val LeaveGraceMillis = 700L
+private const val TrayLeavesMillis = 600L
 
 /** I margini dei pezzi: dai lati, dalla tastiera (o dal fondo), e fra l'uno e l'altro. */
 private val PopupSide = 12.dp
