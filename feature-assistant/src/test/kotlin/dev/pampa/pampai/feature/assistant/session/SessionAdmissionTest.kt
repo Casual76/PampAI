@@ -39,6 +39,7 @@ class SessionAdmissionTest {
     var busy = mode == "busy"
     var dispatches = 0
     every { runtime.sessionState } returns state
+    every { runtime.sessionTrack } returns MutableStateFlow(SessionTrack(10L, null, state.value))
     every { runtime.sessionAttempt } returns MutableStateFlow(null)
     every { runtime.liveOwner } returns owner
     every { runtime.sessionConversationId } returns conversation
