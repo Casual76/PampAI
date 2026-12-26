@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -89,7 +90,7 @@ internal fun SessionNotice(
         .fillMaxWidth()
         .padding(bottom = 8.dp)
         .background(
-          MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+          sessionVeil(MaterialTheme.colorScheme.surface.luminance() < 0.5f, opaque = false, strength = 0.92f),
           // 2.0.2 · Sta da sola sulla pagina, sopra il campo: angoli morbidi come i suoi vicini.
           ContinuousCornerShape(FluidRadius.Group),
         )

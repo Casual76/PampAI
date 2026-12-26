@@ -92,7 +92,11 @@ internal fun PageInFlight(flight: PageFlight, page: Bitmap?) {
         val frame = RectF(box.left, box.top, box.right, box.bottom)
         drawIntoCanvas { compose ->
           val canvas = compose.nativeCanvas
-          shadow.alpha = (70f * (1f - p)).roundToInt()
+          // Nei primi istanti la copia è grande quanto la pagina e coprirebbe il pop-up di colpo: ci si posa sopra sfumando.
+          val there = (p / 0.12f).coerceIn(0f, 1f)
+          picture.alpha = (255f * there).roundToInt()
+          edge.alpha = (102f * there).roundToInt()
+          shadow.alpha = (70f * (1f - p) * there).roundToInt()
           canvas.drawRoundRect(frame, radius, radius, shadow)
           clip.rewind()
           clip.addRoundRect(frame, radius, radius, Path.Direction.CW)

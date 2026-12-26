@@ -1,6 +1,13 @@
 package dev.pampa.pampai.feature.assistant.session
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
@@ -12,6 +19,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
@@ -61,10 +69,12 @@ import dev.pampa.pampai.feature.assistant.chat.ComposerField
 import dev.pampa.pampai.feature.assistant.chat.FinalActionSymbol
 import dev.pampa.pampai.feature.assistant.chat.LINKED_FIELD_TAG
 import dev.pampa.pampai.feature.assistant.chat.LineKeyboard
+import dev.pampa.pampai.feature.assistant.chat.SENT_HOLD_MS
 import dev.pampa.pampai.feature.assistant.chat.dictationHaloInside
 import dev.pampa.pampai.feature.assistant.chat.finalActionTarget
 import dev.pampa.pampai.feature.assistant.chat.leftAfter
 import dev.pampa.pampai.feature.assistant.chat.rememberFinalActionTap
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
@@ -85,7 +95,7 @@ internal val SessionFieldInset: Dp = 4.dp
 /**
  * 2.0.2 · Il campo del pop-up come «Scrivi a Siri»: una capsula chiara accesa dalla luce di Aria ([fieldAura]), con la Perla
  * dentro a sinistra ([pearl]), «Allega lo schermo» e il tasto finale a destra. Con un allegato la sua miniatura sta **dentro** il
- * campo: sopra il testo ([tray]), o in riga col testo quando c'è poco posto ([inline]).
+ * campo: sopra il testo ([tray], [trayShown]), o in riga col testo quando c'è poco posto ([inline]).
  *
  * F12.pampai.8a:
  * - il campo si dichiara alla Fluid Keyboard ([imeLink]): aspetto «modo Aria» e dettatura in sincronia;
@@ -117,13 +127,17 @@ internal fun SessionBar(
   onAttachScreen: (() -> Unit)?,
   pearl: @Composable () -> Unit,
   modifier: Modifier = Modifier,
-  tray: (@Composable () -> Unit)? = null,
+  /** Le foto sopra il testo, e se adesso ci sono: quando la domanda parte se ne vanno chiudendosi, non spariscono. */
+  tray: @Composable () -> Unit = {},
+  trayShown: Boolean = false,
   inline: (@Composable RowScope.() -> Unit)? = null,
   placeholder: String = SessionPlaceholder,
   preparingVoice: Boolean = false,
   imeLink: FluidImeLink? = null,
   onDictate: (() -> Unit)? = null,
   keyboardOpen: Boolean = WindowInsets.isImeVisible,
+  /** Quanto è alto un rigo coi suoi margini: Perla e tasti stanno a metà di lui, anche col testo grande. */
+  rowHeight: Dp = 48.dp,
   /** Quante righe può prendere il campo prima di scorrere dentro: le conta il pop-up, che sa quanto posto ha. */
   maxLines: Int = COMPOSER_MAX_LINES,
 ) {
@@ -147,16 +161,26 @@ internal fun SessionBar(
   val sendScope = rememberCoroutineScope()
   var preparing by remember { mutableStateOf(false) }
   var preparation by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+  // Come nella chat (D-H): fra l'invio riuscito e il primo stato al lavoro passano alcuni fotogrammi, e il tasto tornava microfono.
+  var sentHold by remember { mutableStateOf(false) }
+  var sentIn by remember { mutableStateOf<AssistantState?>(null) }
+  LaunchedEffect(sentHold, state) {
+    if (!sentHold) return@LaunchedEffect
+    if (!state.isBusy && state == sentIn) delay(SENT_HOLD_MS)
+    sentHold = false
+  }
   fun submit() {
     // Il testo di adesso: [text] è quello dell'ultimo disegno.
     val captured = currentText()
     // SessionController has no queue contract. Keep the draft while the current request runs.
     if (state.isBusy || (captured.isBlank() && !hasAttachments)) return
-    if (preparing || preparingVoice) return
+    if (preparing || preparingVoice || sentHold) return
     preparing = true
     preparation = sendScope.launch {
       try {
         if (onAsk(captured)) {
+          sentIn = state
+          sentHold = true
           // Partita: i tasti scendono e lasciano il posto alla luce. Se intanto si scriveva già altro, la tastiera resta.
           val left = leftAfter(captured, currentText())
           left?.let(onTextChange)
@@ -167,7 +191,7 @@ internal fun SessionBar(
   }
   // A tastiera aperta (o con qualcosa da completare) il microfono detta nel campo; a tastiera chiusa chiede ad Aria.
   val voice: () -> Unit = { if (onDictate != null && (keyboardOpen || text.isNotBlank())) onDictate() else onVoice() }
-  val waiting = preparing || preparingVoice
+  val waiting = preparing || preparingVoice || sentHold
   val action = if (waiting) FluidComposerAction.Stop else fluidComposerAction(hasInput = text.isNotBlank() || hasAttachments,
     busy = state.isBusy, listening = listening || transcribing, speaking = speaking)
     .let { if (it == FluidComposerAction.StopAndQueue) FluidComposerAction.Stop else it }
@@ -191,15 +215,23 @@ internal fun SessionBar(
       Modifier
         .fillMaxWidth()
         .graphicsLayer { }
-        .dictationHaloInside(halo, shape)
-        // La capsula cresce con la foto e col testo, **verso l'alto**: Perla, testo e tasto stanno fermi in basso, e la foto si
-        // scopre da sopra. La luce la segue perché è grande quanto lei.
-        .then(if (reducedMotion) Modifier else Modifier.animateContentSize(FluidMotion.snappy(), Alignment.BottomStart)),
+        .dictationHaloInside(halo, shape),
     ) {
-      tray?.invoke()
-      Row(Modifier.fillMaxWidth().heightIn(min = 48.dp + SessionFieldInset * 2).padding(SessionFieldInset), verticalAlignment = Alignment.Bottom) {
-        pearl()
-        inline?.invoke(this)
+      // La capsula cresce **verso l'alto**: Perla, testo e tasto stanno fermi in basso, e la foto si scopre e si richiude da
+      // sopra di loro. La luce la segue perché è grande quanto lei.
+      val step = FluidMotion.intSize(FluidMotion.DampingChrome, FluidMotion.ResponseSnappy)
+      AnimatedVisibility(
+        visible = trayShown,
+        enter = if (reducedMotion) EnterTransition.None else expandVertically(step, expandFrom = Alignment.Bottom) + fadeIn(FluidMotion.fadeIn()),
+        exit = if (reducedMotion) ExitTransition.None else shrinkVertically(step, shrinkTowards = Alignment.Bottom) + fadeOut(FluidMotion.fadeOut()),
+      ) { tray() }
+      Row(
+        Modifier.fillMaxWidth().then(if (reducedMotion) Modifier else Modifier.animateContentSize(FluidMotion.snappy(), Alignment.BottomStart))
+          .heightIn(min = rowHeight + SessionFieldInset * 2).padding(SessionFieldInset),
+        verticalAlignment = Alignment.Bottom,
+      ) {
+        Box(Modifier.height(rowHeight), contentAlignment = Alignment.Center) { pearl() }
+        if (inline != null) Row(Modifier.height(rowHeight), verticalAlignment = Alignment.CenterVertically) { inline() }
         Box(Modifier.weight(1f).heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
           val hint = when {
             listening -> "Ti ascolto…"
@@ -213,12 +245,12 @@ internal fun SessionBar(
             ComposerField(text, onTextChange, hint, { submit() }, maxLines, input.testTag(LINKED_FIELD_TAG), imeLink.keyboardOptions(LineKeyboard), confirm, 0)
           } else ComposerField(text, onTextChange, hint, { submit() }, maxLines, input, LineKeyboard, confirm, 0)
         }
-        if (onAttachScreen != null && !waiting && !listening && !transcribing) {
-          SessionFieldButton("Allega lo schermo", onAttachScreen) {
+        if (onAttachScreen != null && !listening && !transcribing) {
+          SessionFieldButton("Allega lo schermo", onAttachScreen, Modifier.padding(vertical = (rowHeight - 48.dp) / 2)) {
             Icon(Icons.Rounded.CenterFocusWeak, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f), modifier = Modifier.size(24.dp))
           }
         }
-        Box(Modifier.finalActionTarget(finalTap), contentAlignment = Alignment.Center) {
+        Box(Modifier.padding(vertical = (rowHeight - 48.dp) / 2).finalActionTarget(finalTap), contentAlignment = Alignment.Center) {
           val solid = action != FluidComposerAction.Voice && action != FluidComposerAction.Mute
           val disc by animateFloatAsState(if (solid) 1f else 0f, if (reducedMotion) snap() else FluidMotion.fluid(), label = "Disco del tasto")
           Box(

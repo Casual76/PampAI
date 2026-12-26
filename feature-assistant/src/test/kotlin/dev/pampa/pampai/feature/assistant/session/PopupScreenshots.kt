@@ -43,10 +43,12 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.github.takahirom.roborazzi.captureRoboImage
+import dev.antigravity.fluidengine.ai.orchestrator.AskMode
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
 import dev.antigravity.fluidengine.ai.orchestrator.MicLevel
@@ -57,6 +59,7 @@ import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.core.assistant.db.Message
 import dev.pampa.pampai.feature.assistant.chat.ChatVmFixture
+import dev.pampa.pampai.feature.assistant.chat.simulateKeyboard
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import io.mockk.every
 import java.io.File
@@ -82,11 +85,13 @@ import org.robolectric.annotation.GraphicsMode
  *
  * I tasti sotto **non** sono la Fluid Keyboard: sono dipinti coi valori che il campo le chiede ([AriaKeyboardLook]), al loro
  * posto. La fusione vera si giudica sul telefono.
+ *
+ * Tre classi, perché possano girare insieme: chiaro, scuro e casi difficili, film.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "it-rIT-w412dp-h892dp-xhdpi")
-class PopupScreenshots {
+abstract class PopupStage {
 
   @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
@@ -98,32 +103,32 @@ class PopupScreenshots {
     SessionRig.app("dev.pampa.weather", "FluidWeather", "meteo"),
   ))
   private var dark by mutableStateOf(false)
-  private var fontScale by mutableFloatStateOf(1f)
+  protected var fontScale by mutableFloatStateOf(1f)
 
   /** Dov'è la tastiera (dp dal basso) e quanto si vedono i tasti. */
   private var keyboard by mutableIntStateOf(0)
-  private var keyboardHeight = 300
+  protected var keyboardHeight = 300
   private var keys by mutableFloatStateOf(1f)
   private val saved = MutableStateFlow(emptyList<Message>())
   private var backdropPage: Bitmap? = null
 
   @After fun tearDown() = scope.cancel()
 
-  @Test fun chiaro() = scenes("chiaro", "ricetta", isDark = false)
-  @Test fun scuro() = scenes("scuro", "ricetta", isDark = true)
-  @Test fun menuChiaro() = menu("chiaro", isDark = false)
-  @Test fun menuScuro() = menu("scuro", isDark = true)
+  /** Gli insets veri al posto della finestra finta: serve a chi (il menu dell'engine) guarda la tastiera per conto suo. */
+  private var realInsets by mutableStateOf(false)
 
-  private fun menu(name: String, isDark: Boolean) {
+  protected fun menu(name: String, isDark: Boolean) {
     keyboard = keyboardHeight
+    realInsets = true
     mount("ricetta", isDark)
+    rule.runOnUiThread { rule.activity.simulateKeyboard(keyboardHeight) }
     tick(60)
     rule.onNodeWithTag(SessionOverlayTags.Menu).performClick()
     shoot("$name-4-menu")
   }
 
   /** Un documento accanto a una foto, e una domanda su più righe. */
-  @Test fun allegati() {
+  protected fun attachments() {
     keyboard = keyboardHeight
     mount("ricetta", isDark = false)
     rule.onNodeWithContentDescription("Allega lo schermo").performClick()
@@ -131,14 +136,6 @@ class PopupScreenshots {
     rig.controller.draft.value = "Dimmi che cosa mi manca di quello che c'è nella lista, e quanto ci metto a farla per quattro persone invece che per due"
     shoot("chiaro-9-allegati")
   }
-
-  @Test fun sullaHome() = opening("home-chiaro", "home", isDark = false)
-  @Test fun suUnaChatScura() = opening("chat-scuro", "chat", isDark = true)
-  @Test fun chiaroSuUnaChatScura() = opening("chat-chiaro", "chat", isDark = false)
-  @Test @Config(qualifiers = "it-rIT-w360dp-h740dp-xhdpi") fun testoDoppio() { fontScale = 2f; keyboardHeight = 280; opening("360-200", "ricetta", isDark = false) }
-  @Test @Config(qualifiers = "it-rIT-w800dp-h1280dp-xhdpi") fun tablet() { keyboardHeight = 400; opening("tablet", "home", isDark = false) }
-  @Test @Config(qualifiers = "it-rIT-w892dp-h412dp-land-xhdpi") fun girato() { keyboardHeight = 200; opening("girato", "ricetta-girata", isDark = false) }
-  @Test fun senzaSchermo() = opening("senza-schermo", null, isDark = false)
 
   private fun mount(page: String?, isDark: Boolean) {
     dark = isDark
@@ -166,7 +163,7 @@ class PopupScreenshots {
           Image(backdropPage!!.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
           CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
             SessionModalRoot(rig.controller.shownStamp) {
-              PampaiSessionOverlay(rig.controller, SessionActions({}, {}, {}, {}), testWindow = SessionWindowGeometry(0, 0, metrics.widthPixels, metrics.heightPixels,
+              PampaiSessionOverlay(rig.controller, SessionActions({}, {}, {}, {}), testWindow = if (realInsets) null else SessionWindowGeometry(0, 0, metrics.widthPixels, metrics.heightPixels,
                 metrics.widthPixels, metrics.heightPixels, imeBottom = (keyboard * metrics.density).toInt()))
             }
           }
@@ -176,7 +173,7 @@ class PopupScreenshots {
     }
   }
 
-  private fun opening(name: String, page: String?, isDark: Boolean) {
+  protected fun opening(name: String, page: String?, isDark: Boolean) {
     keyboard = keyboardHeight
     mount(page, isDark)
     shoot("$name-1-aperto")
@@ -190,7 +187,7 @@ class PopupScreenshots {
     shoot("$name-3-risposta")
   }
 
-  private fun scenes(name: String, page: String, isDark: Boolean) {
+  protected fun scenes(name: String, page: String, isDark: Boolean) {
     opening(name, page, isDark)
     rig.state.value = AssistantState.Failed("Che tempo fa domani a Firenze?", FailureKind.RATE_LIMITED, null, 3_600, null, ProviderId.GROQ)
     saved.value = emptyList()
@@ -221,42 +218,44 @@ class PopupScreenshots {
   }
 
   /**
-   * Il film: apertura, foto che vola, scrittura, invio, tasti che si sciolgono, luce che corre, risposta. Trenta fotogrammi al
-   * secondo del codice vero; l'orologio lo muove la prova.
+   * Il film: apertura, foto che vola, scrittura, invio **col tasto vero**, tasti che si sciolgono, luce che corre, risposta, e
+   * chiusura toccando la pagina. Trenta fotogrammi al secondo del codice vero; l'orologio lo muove la prova.
    */
-  @Test fun film() {
+  protected fun film() {
     mount("ricetta", isDark = false)
     val question = "Posso farla senza panna?"
     val frames = File(out, "film").apply { mkdirs() }
     var written = 0
-    var sent = false
     for (frame in 0 until FILM_FRAMES) {
       val ms = frame * 1_000 / 30
-      keyboard = (keyboardHeight * ease((ms - 60) / 340f)).toInt()
+      keyboard = (keyboardHeight * ease((ms - 60) / 300f)).toInt()
       if (ms >= SEND_AT) {
         // I tasti si sciolgono nella luce mentre la tastiera scende.
-        keys = 1f - ease((ms - SEND_AT) / 220f)
-        keyboard = (keyboardHeight * (1f - ease((ms - SEND_AT) / 380f))).toInt()
+        keys = 1f - ease((ms - SEND_AT - 40) / 200f)
+        keyboard = (keyboardHeight * (1f - ease((ms - SEND_AT - 40) / 300f))).toInt()
       }
-      if (frame == ATTACH_AT * 30 / 1_000) rule.onNodeWithContentDescription("Allega lo schermo").performClick()
+      if (frame == frameAt(ATTACH_AT)) rule.onNodeWithContentDescription("Allega lo schermo").performClick()
       val letters = ((ms - TYPE_AT) / 62).coerceIn(0, question.length)
       if (letters > written) { written = letters; rig.controller.draft.value = question.take(letters) }
-      if (ms >= SEND_AT && !sent) {
-        sent = true
-        rig.controller.draft.value = ""
-        (rig.controller.attachments as MutableStateFlow).value = emptyList()
-        rig.state.value = AssistantState.Working(question, 0, 1, "thinking", 0, provider)
-      }
-      if (ms >= ANSWER_AT) {
+      if (frame == frameAt(SEND_AT)) rule.onNodeWithTag("aria-final-action").performClick()
+      // Aria comincia qualche fotogramma dopo l'invio, come succede davvero.
+      if (frame == frameAt(SEND_AT) + 4) rig.state.value = AssistantState.Working(question, 0, 1, "thinking", 0, provider)
+      if (ms in ANSWER_AT until CLOSE_AT) {
         val words = ANSWER.split(" ")
-        rig.state.value = AssistantState.Answering(question, words.take(((ms - ANSWER_AT) / 70 + 1).coerceAtMost(words.size)).joinToString(" "), provider)
+        val said = (ms - ANSWER_AT) / 70 + 1
+        rig.state.value = if (said <= words.size) AssistantState.Answering(question, words.take(said).joinToString(" "), provider) else AssistantState.Done(
+          question = question, answer = ANSWER, chips = emptyList(), provider = provider, mode = AskMode.TEXT, usage = null, toolsUsed = emptyList(), durationMillis = 0L,
+        )
       }
+      if (frame == frameAt(CLOSE_AT)) rule.onRoot().performTouchInput { down(center.copy(y = 80f)); up() }
       tick(2)
       rule.onRoot().captureRoboImage(File(frames, "%04d.png".format(frame)).absolutePath)
     }
   }
 
-  private fun ease(t: Float) = CubicBezierEasing(0.2f, 0.9f, 0.25f, 1f).transform(t.coerceIn(0f, 1f))
+  private fun frameAt(ms: Int) = ms * 30 / 1_000
+
+  private fun ease(t: Float) = CubicBezierEasing(0.2f, 0f, 0f, 1f).transform(t.coerceIn(0f, 1f))
 
   private fun tick(count: Int) = repeat(count) {
     Snapshot.sendApplyNotifications()
@@ -320,8 +319,31 @@ class PopupScreenshots {
     const val TYPE_AT = 2_900
     const val SEND_AT = 4_900
     const val ANSWER_AT = 6_300
-    const val FILM_FRAMES = 330
+    const val CLOSE_AT = 10_600
+    const val FILM_FRAMES = 336
     const val ANSWER = "Sì, viene bene anche senza. Al posto della panna usa **due mestoli di acqua di cottura**: con il parmigiano, a fuoco spento, fa già la crema.\n\n" +
       "Per due persone: 60 g di parmigiano, un limone e una noce di burro."
   }
+}
+
+class PopupScreenshots : PopupStage() {
+  @Test fun chiaro() = scenes("chiaro", "ricetta", isDark = false)
+  @Test fun menuChiaro() = menu("chiaro", isDark = false)
+  @Test fun allegati() = attachments()
+  @Test fun sullaHome() = opening("home-chiaro", "home", isDark = false)
+  @Test fun chiaroSuUnaChatScura() = opening("chat-chiaro", "chat", isDark = false)
+}
+
+class PopupHardScreenshots : PopupStage() {
+  @Test fun scuro() = scenes("scuro", "ricetta", isDark = true)
+  @Test fun menuScuro() = menu("scuro", isDark = true)
+  @Test fun suUnaChatScura() = opening("chat-scuro", "chat", isDark = true)
+  @Test @Config(qualifiers = "it-rIT-w360dp-h740dp-xhdpi") fun testoDoppio() { fontScale = 2f; keyboardHeight = 280; opening("360-200", "ricetta", isDark = false) }
+  @Test @Config(qualifiers = "it-rIT-w800dp-h1280dp-xhdpi") fun tablet() { keyboardHeight = 400; opening("tablet", "home", isDark = false) }
+  @Test @Config(qualifiers = "it-rIT-w892dp-h412dp-land-xhdpi") fun girato() { keyboardHeight = 200; opening("girato", "ricetta-girata", isDark = false) }
+  @Test fun senzaSchermo() = opening("senza-schermo", null, isDark = false)
+}
+
+class PopupFilmScreenshots : PopupStage() {
+  @Test fun dallAperturaAllaChiusura() = film()
 }

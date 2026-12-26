@@ -60,6 +60,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
@@ -110,6 +111,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -124,12 +126,14 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
+import androidx.compose.ui.unit.toSize
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.fluidengine.ai.orchestrator.AnswerChip
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
@@ -164,8 +168,6 @@ import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
 import dev.pampa.pampai.core.assistant.prompt.AriaChips
 import dev.pampa.pampai.feature.assistant.chat.ATTACHMENT_TAG
 import dev.pampa.pampai.feature.assistant.chat.AriaSessionMark
-import dev.pampa.pampai.feature.assistant.chat.AttachmentPhoto
-import dev.pampa.pampai.feature.assistant.chat.AttachmentTile
 import dev.pampa.pampai.feature.assistant.chat.FIELD_VERTICAL_PADDING
 import dev.pampa.pampai.feature.assistant.chat.MenuDivider
 import dev.pampa.pampai.feature.assistant.chat.MenuRow
@@ -177,6 +179,7 @@ import dev.pampa.pampai.feature.assistant.theme.ModelMark
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
@@ -560,9 +563,13 @@ private fun SessionPieces(controller: SessionController, actions: SessionActions
         (live.isBusy || live is AssistantState.Failed || live is AssistantState.Cancelled)
       // D4 · Prima il campo con un rigo e i suoi tasti, poi il resto. Con poco posto (telefono girato, tastiera, testo grande) la
       // foto allegata non sta sopra il testo ma in riga con lui.
-      val barHeight = SessionFieldInset * 2 + maxOf(48.dp, lineHeight(MaterialTheme.typography.bodyLarge) + FIELD_VERTICAL_PADDING)
+      val rowHeight = maxOf(48.dp, lineHeight(MaterialTheme.typography.bodyLarge) + FIELD_VERTICAL_PADDING)
+      val barHeight = SessionFieldInset * 2 + rowHeight
       val tight = barHeight + TrayHeight > availableHeight * 0.62f
       val tray = attachments.isNotEmpty() && !tight
+      // Le ultime foto viste: quando la domanda parte servono ancora per il tempo di richiudersi.
+      val trayHolds = remember { arrayOf(attachments) }
+      if (attachments.isNotEmpty()) trayHolds[0] = attachments
       val fieldNeeds = barHeight + if (tray) TrayHeight else 0.dp
       val aboveBar = Modifier.leaving(fieldNeeds)
       Column(
@@ -586,7 +593,7 @@ private fun SessionPieces(controller: SessionController, actions: SessionActions
           ),
       ) {
         if (exchange != null) {
-          AnswerPiece(backdrop, darkTheme, dense, blind, reducedMotion, Modifier.weight(1f, fill = false).padding(bottom = PieceGap).then(holdable)) {
+          AnswerPiece(backdrop, darkTheme, dense, blind, reducedMotion, afterKeys = imeVisible, Modifier.weight(1f, fill = false).padding(bottom = PieceGap).then(holdable)) {
             SessionCard(exchange, live, pending, orb = false, maxHeight = availableHeight,
               backdrop = backdrop, onResolve = controller::resolve, onChip = actions.chip,
               onExpand = { actions.expand(controller.conversationId.value) },
@@ -619,10 +626,10 @@ private fun SessionPieces(controller: SessionController, actions: SessionActions
           val bubble = suggestionHeight()
           val room = availableHeight - barHeight - PieceGap
           val rows = ((room * 0.72f + SuggestionGap) / (bubble + SuggestionGap)).toInt()
-          if (room >= bubble + 12.dp) SessionSuggestionsRow(
+          if (room >= bubble) SessionSuggestionsRow(
             if (rows >= 2) suggestions.take(rows) else suggestions,
             onAsk = { prompt -> keyboard?.hide(); controller.ask(prompt) },
-            modifier = aboveBar.onSizeChanged { bubblesHeight = it.height }.padding(bottom = if (rows >= 2) PieceGap else PieceGap - 6.dp),
+            modifier = aboveBar.onSizeChanged { bubblesHeight = it.height }.padding(bottom = PieceGap),
             backdrop = backdrop, blind = blind, stacked = rows >= 2, shown = { invitation.value },
           )
         }
@@ -653,14 +660,14 @@ private fun SessionPieces(controller: SessionController, actions: SessionActions
             pearl = {
               SessionPearl(state, level = { controller.micLevel.value.level }, announce = !cardShowsStatus, onPlaced = { pearlAt = it }) { menu = true }
             },
-            tray = if (!tray) null else ({ SessionAttachments(attachments, controller::removeAttachment, shot, flight) }),
+            tray = { SessionAttachments(attachments.ifEmpty { trayHolds[0] }, controller::removeAttachment, shot, flight) }, trayShown = tray,
             inline = if (attachments.isEmpty() || tray) null else ({ SessionMiniatures(attachments, controller::removeAttachment, shot, flight) }),
             placeholder = if (availableWidth / density.fontScale < 230.dp) {
               if (exchange != null) SessionFollowUpPlaceholderShort else SessionPlaceholderShort
             } else {
               if (exchange != null) SessionFollowUpPlaceholder else SessionPlaceholder
             },
-            preparingVoice = preparingVoice, imeLink = imeLink, onDictate = { bridge.dictateFromField() }, keyboardOpen = imeVisible,
+            rowHeight = rowHeight, preparingVoice = preparingVoice, imeLink = imeLink, onDictate = { bridge.dictateFromField() }, keyboardOpen = imeVisible,
             maxLines = popupFieldLines(availableHeight * 0.85f, tray),
           )
         }
@@ -750,11 +757,17 @@ private fun AnswerPiece(
   dense: Boolean,
   blind: Boolean,
   reducedMotion: Boolean,
+  /** I tasti stanno ancora scendendo: la scheda aspetta un attimo, o nascerebbe dietro il campo in viaggio. */
+  afterKeys: Boolean,
   modifier: Modifier,
   content: @Composable BoxScope.() -> Unit,
 ) {
   val born = remember { Animatable(if (reducedMotion) 1f else 0f) }
-  LaunchedEffect(born) { if (born.value < 1f) born.animateTo(1f, FluidMotion.standard()) }
+  LaunchedEffect(born) {
+    if (born.value == 1f) return@LaunchedEffect
+    if (afterKeys) delay(CardWaitsMillis)
+    born.animateTo(1f, FluidMotion.standard())
+  }
   val shape = remember { ContinuousCornerShape(CardRadius) }
   Box(
     modifier.fillMaxWidth().testTag(SessionOverlayTags.Card)
@@ -823,8 +836,8 @@ private fun SessionMenu(
 }
 
 /**
- * Gli allegati in attesa, dentro il campo e sopra il testo: le foto in miniatura ([SessionPhoto]), i documenti nel riquadro della
- * chat ([AttachmentTile]). Si tolgono solo dalla X, che ha il suo bersaglio di 48 dp e il suo nome per TalkBack; sporge sopra la
+ * Gli allegati in attesa, dentro il campo e sopra il testo: le foto in miniatura, i documenti con l'icona e il
+ * nome ([SessionTile]). Si tolgono solo dalla X, che ha il suo bersaglio di 48 dp e il suo nome per TalkBack; sporge sopra la
  * foto, da qui il margine in alto.
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -866,10 +879,23 @@ private fun SessionAttachments(attachments: List<PendingAttachment>, onRemove: (
     ) {
       itemsIndexed(attachments, key = { index, _ -> keys[index] }) { index, attachment ->
         val photo = rememberAttachmentPhoto(attachment, PhotoHeight)
-        if (photo?.readable == true) {
-          SessionPhoto(attachment.name, photo, Modifier.landing(attachment === shot, flight, trailing = PhotoRemoveRoom)) { onRemove(index) }
-        } else {
-          Box(Modifier.height(PhotoHeight), contentAlignment = Alignment.BottomStart) { AttachmentTile(attachment, onRemove = { onRemove(index) }, onOpen = null) }
+        val arrives = attachment === shot
+        SessionTile(
+          attachment.name, Modifier.landing(arrives, flight, trailing = PhotoRemoveRoom), onRemove = { onRemove(index) },
+          // La X spunta quando la foto si è posata.
+          badge = { !arrives || flight.landed },
+        ) {
+          if (photo?.readable == true) {
+            Box(Modifier.size(PhotoHeight * (photo.ratio ?: 1f).coerceIn(0.75f, 1.6f), PhotoHeight).semantics { contentDescription = attachment.name }) {
+              photo.image?.let { Image(it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize()) }
+            }
+          } else {
+            Row(Modifier.widthIn(max = 184.dp).fillMaxHeight().padding(start = 12.dp, end = 16.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+              Icon(if (photo == null) Icons.Rounded.Description else Icons.Rounded.BrokenImage, contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+              Text(attachment.name, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+          }
         }
       }
     }
@@ -877,26 +903,27 @@ private fun SessionAttachments(attachments: List<PendingAttachment>, onRemove: (
 }
 
 /**
- * Una foto dentro il campo: più alta di quella della chat perché uno schermo si riconosca, con un filo attorno (una pagina bianca
- * sul campo bianco sparirebbe) e la X **sull'angolo**, non sopra la foto. Il suo bersaglio di 48 dp sta a cavallo dell'angolo.
+ * Un allegato dentro il campo: più alto di quelli della chat perché uno schermo si riconosca, con un filo attorno (una pagina
+ * bianca sul campo bianco sparirebbe) e la X **sull'angolo**, non sopra la foto. Il bersaglio di 48 dp sta a cavallo dell'angolo.
  */
 @Composable
-private fun SessionPhoto(name: String, photo: AttachmentPhoto, modifier: Modifier, onRemove: () -> Unit) {
-  val shape = ContinuousCornerShape(PhotoRadius)
+private fun SessionTile(name: String, modifier: Modifier, onRemove: () -> Unit, badge: () -> Boolean, content: @Composable () -> Unit) {
+  val shape = remember { ContinuousCornerShape(PhotoRadius) }
   val scheme = MaterialTheme.colorScheme
-  Box(modifier.size(PhotoHeight * (photo.ratio ?: 1f).coerceIn(0.75f, 1.6f) + PhotoRemoveRoom, PhotoHeight).testTag(ATTACHMENT_TAG).semantics { isTraversalGroup = true }) {
-    Box(
-      Modifier.fillMaxHeight().fillMaxWidth().padding(end = PhotoRemoveRoom).clip(shape).background(scheme.surfaceVariant)
-        .semantics { contentDescription = name },
-    ) {
-      photo.image?.let { Image(it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize()) }
+  val still = LocalFluidMotionPolicy.current.reducedMotion
+  Box(modifier.height(PhotoHeight).testTag(ATTACHMENT_TAG).semantics { isTraversalGroup = true }) {
+    Box(Modifier.padding(end = PhotoRemoveRoom).height(PhotoHeight).clip(shape).background(scheme.onSurface.copy(alpha = 0.05f))) {
+      content()
       Box(Modifier.matchParentSize().border(1.dp, scheme.onSurface.copy(alpha = 0.16f), shape))
     }
     Box(
       Modifier.align(Alignment.TopEnd).offset(y = -PhotoRemoveRoom).size(48.dp).fluidPressable(onClick = onRemove, role = Role.Button)
         .semantics { contentDescription = "Togli $name" },
       contentAlignment = Alignment.Center,
-    ) { RemoveBadge(22.dp) }
+    ) {
+      val pop by animateFloatAsState(if (badge()) 1f else 0f, if (still) snap() else FluidMotion.fluid(), label = "X della foto")
+      RemoveBadge(22.dp, Modifier.graphicsLayer { scaleX = pop; scaleY = pop; alpha = pop.coerceIn(0f, 1f) })
+    }
   }
 }
 
@@ -918,7 +945,8 @@ private fun Modifier.landing(arrives: Boolean, flight: PageFlight, trailing: Dp)
   val room = with(LocalDensity.current) { trailing.toPx() }
   val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
   return onGloballyPositioned {
-    val at = it.boundsInRoot()
+    // Per intero, anche mentre il campo la sta ancora scoprendo.
+    val at = Rect(it.positionInRoot(), it.size.toSize())
     flight.target = if (rtl) Rect(at.left + room, at.top, at.right, at.bottom) else Rect(at.left, at.top, at.right - room, at.bottom)
   }.graphicsLayer { alpha = if (flight.landed) 1f else 0f }
 }
@@ -1004,6 +1032,7 @@ private val PageScrimRadius = 14.dp
 private const val FlashMillis = 1_100
 private const val LeaveMillis = 190
 private const val BubblesLeaveMillis = 90
+private const val CardWaitsMillis = 130L
 
 /** I margini dei pezzi: dai lati, dalla tastiera (o dal fondo), e fra l'uno e l'altro. */
 private val PopupSide = 12.dp

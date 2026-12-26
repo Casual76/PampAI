@@ -21,6 +21,7 @@ import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.antigravity.fluidengine.ui.fluid.FluidMotionPolicy
 import dev.antigravity.fluidengine.ui.fluid.FluidMotionPolicyProvider
+import dev.pampa.pampai.feature.assistant.chat.simulateKeyboard
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,7 +56,7 @@ class SessionSiriPopupTest {
 
   @After fun tearDown() = scope.cancel()
 
-  private fun mount(reduced: Boolean = false, screenshot: Boolean = false) {
+  private fun mount(reduced: Boolean = false, screenshot: Boolean = false, realInsets: Boolean = false) {
     rig.controller.onShow(startVoice = false)
     if (screenshot) {
       rig.screen.beginShow(hasAssist = true, hasScreenshot = true, source = "assist", lockscreen = false)
@@ -67,7 +68,7 @@ class SessionSiriPopupTest {
       PampaiTheme(EngineSettings(dynamicColorEnabled = false)) {
         val overlay = @androidx.compose.runtime.Composable {
           SessionModalRoot(rig.controller.shownStamp) {
-            PampaiSessionOverlay(rig.controller, actions, testWindow = SessionWindowGeometry(0, 0, 800, 1720, 800, 1720, imeBottom = 600))
+            PampaiSessionOverlay(rig.controller, actions, testWindow = if (realInsets) null else SessionWindowGeometry(0, 0, 800, 1720, 800, 1720, imeBottom = 600))
           }
         }
         if (reduced) FluidMotionPolicyProvider(FluidMotionPolicy(durationScale = 0f)) { overlay() } else overlay()
@@ -148,6 +149,37 @@ class SessionSiriPopupTest {
     rule.onNode(hasText("Chiudi") and hasClickAction()).performClick()
     settle()
     assertEquals(1, hidden)
+  }
+
+  /** Con la tastiera vera aperta il menu sta tutto sopra i tasti e sopra la Perla: un doppio tocco non finisce su «Chiudi». */
+  @Test fun theMenuStaysAboveTheKeysAndThePearl() {
+    mount(realInsets = true)
+    rule.runOnUiThread { rule.activity.simulateKeyboard(300) }
+    settle()
+    val pearl = rule.onNodeWithTag(SessionOverlayTags.Menu).fetchSemanticsNode().boundsInRoot
+    assertTrue("il campo sta sopra i tasti: $pearl", pearl.bottom <= 1720f - 600f)
+    rule.onNodeWithTag(SessionOverlayTags.Menu).performClick()
+    settle()
+    val close = rule.onNode(hasText("Chiudi") and hasClickAction()).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+    assertTrue("«Chiudi» sta sopra la Perla: $close $pearl", close.bottom <= pearl.top + 1f)
+  }
+
+  /** Mandata la domanda il tasto resta Stop finché Aria comincia: niente microfono per qualche fotogramma. */
+  @Test fun afterSendingTheKeyStaysStop() {
+    mount()
+    rig.controller.draft.value = "Che ore sono?"
+    settle(2)
+    rule.onNodeWithTag("aria-final-action").performClick()
+    repeat(8) {
+      rule.waitForIdle(); rule.mainClock.advanceTimeByFrame()
+      rule.onNodeWithContentDescription("Ferma").assertExists()
+    }
+    rig.state.value = AssistantState.Working("Che ore sono?", 0, 1, "thinking", 0, ProviderId.defaultOrder.first())
+    settle(1)
+    rule.onNodeWithContentDescription("Ferma").assertExists()
+    rig.state.value = AssistantState.Idle
+    settle()
+    rule.onNodeWithContentDescription("Ferma").assertDoesNotExist()
   }
 
   /** Allegato lo schermo il suo tasto lascia il posto; tolta la foto ritorna. */

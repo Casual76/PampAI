@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -194,7 +195,7 @@ internal object SessionSuggestionTags {
   fun bubble(id: String) = "aria-suggestion:$id"
 }
 
-/** Quanto è alta una bolla col testo di adesso, e lo spazio fra due: il pop-up conta quante ce ne stanno. */
+/** Quanto può essere alta una bolla col testo di adesso, e lo spazio fra due: il pop-up conta quante ce ne stanno. */
 internal val SuggestionGap: Dp = 8.dp
 
 @Composable
@@ -238,7 +239,7 @@ internal fun SessionSuggestionsRow(
   } else {
     val scroll = rememberScrollState()
     Row(
-      modifier.testTag(SessionSuggestionTags.Row).fadingEnds(scroll).horizontalScroll(scroll).padding(vertical = RowShadow),
+      modifier.testTag(SessionSuggestionTags.Row).bleeding(RowShadow).fadingEnds(scroll).horizontalScroll(scroll).padding(RowShadow),
       horizontalArrangement = Arrangement.spacedBy(SuggestionGap),
     ) { bubbles() }
   }
@@ -268,12 +269,12 @@ private fun SuggestionBubble(suggestion: SessionSuggestion, onAsk: (String) -> U
         // L'ombra del vetro esce dalla bolla: un livello a parte la taglierebbe finché la bolla si muove.
         compositingStrategy = CompositingStrategy.ModulateAlpha
       }
-      .heightIn(min = suggestionHeight())
+      .heightIn(min = 48.dp)
       .then(if (backdrop != null) Modifier.glassSurface(backdrop, tint = GlassDefaults.floatingTint(), shape = FluidCapsuleShape, role = GlassRole.Floating) else Modifier)
       .background(sessionVeil(dark, LocalFluidSystemContrast.current >= FluidSystemContrast.High || currentFluidReduceTransparency(), if (blind) BlindVeil else BubbleVeil), FluidCapsuleShape)
       // Il nome per TalkBack e' la frase della bolla (il testo qui sotto): l'icona e' decorativa.
       .fluidPressable(onClick = { onAsk(suggestion.prompt) }, role = Role.Button)
-      .padding(start = 9.dp, end = 18.dp, top = 6.dp, bottom = 6.dp),
+      .padding(start = 9.dp, end = 18.dp, top = 9.dp, bottom = 9.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(11.dp),
   ) {
@@ -286,6 +287,17 @@ private fun SuggestionBubble(suggestion: SessionSuggestion, onAsk: (String) -> U
       overflow = TextOverflow.Ellipsis,
     )
   }
+}
+
+/** Disegna più in grande di quanto occupa, di [room] per lato: le ombre ci stanno e i vicini non si spostano. */
+private fun Modifier.bleeding(room: Dp): Modifier = layout { measurable, constraints ->
+  val extra = room.roundToPx()
+  val placeable = measurable.measure(constraints.copy(
+    minWidth = 0, minHeight = 0,
+    maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth + extra * 2 else constraints.maxWidth,
+    maxHeight = if (constraints.hasBoundedHeight) constraints.maxHeight + extra * 2 else constraints.maxHeight,
+  ))
+  layout((placeable.width - extra * 2).coerceAtLeast(0), (placeable.height - extra * 2).coerceAtLeast(0)) { placeable.place(-extra, -extra) }
 }
 
 /** La fila sfuma dove continua: una bolla tagliata di netto sembra un errore, non un invito a scorrere. */
@@ -336,8 +348,8 @@ internal const val BubbleVeil = 0.56f
 internal const val CardVeil = 0.66f
 internal const val BlindVeil = 0.95f
 
-/** Lo spazio sopra e sotto la fila per l'ombra del vetro, che la fila altrimenti taglierebbe. */
-private val RowShadow: Dp = 6.dp
+/** Lo spazio attorno alla fila per l'ombra del vetro, che la fila altrimenti taglierebbe. */
+private val RowShadow: Dp = 20.dp
 
 private val BubbleIcon: Dp = 30.dp
 private const val BirthDelayMillis = 90L
