@@ -72,6 +72,10 @@ import kotlinx.coroutines.launch
 internal const val SessionPlaceholder = "Scrivi ad Aria…"
 internal const val SessionFollowUpPlaceholder = "Chiedi altro…"
 
+/** Gli stessi, quando il testo è così grande che andrebbero a capo e il campo vuoto si aprirebbe su due righe. */
+internal const val SessionPlaceholderShort = "Scrivi…"
+internal const val SessionFollowUpPlaceholderShort = "Altro…"
+
 /** Il raggio della capsula: mezza riga, così con un rigo solo le punte sono tonde; con la foto resta un riquadro morbido. */
 internal val SessionFieldRadius: Dp = 28.dp
 
@@ -188,8 +192,9 @@ internal fun SessionBar(
         .fillMaxWidth()
         .graphicsLayer { }
         .dictationHaloInside(halo, shape)
-        // La capsula cresce con la foto e col testo; la luce la segue perché è grande quanto lei.
-        .then(if (reducedMotion) Modifier else Modifier.animateContentSize(FluidMotion.snappy())),
+        // La capsula cresce con la foto e col testo, **verso l'alto**: Perla, testo e tasto stanno fermi in basso, e la foto si
+        // scopre da sopra. La luce la segue perché è grande quanto lei.
+        .then(if (reducedMotion) Modifier else Modifier.animateContentSize(FluidMotion.snappy(), Alignment.BottomStart)),
     ) {
       tray?.invoke()
       Row(Modifier.fillMaxWidth().heightIn(min = 48.dp + SessionFieldInset * 2).padding(SessionFieldInset), verticalAlignment = Alignment.Bottom) {

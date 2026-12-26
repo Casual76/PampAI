@@ -177,8 +177,12 @@ private fun boxBlur(from: IntArray, to: IntArray, lines: Int, length: Int, step:
 /** In quanto spazio, sopra il campo, la pagina passa da nitida a nebbia. */
 internal val HazeFade: Dp = 132.dp
 
-/** Quanto della pagina ammorbidita copre la tinta `under[0]`, e quanto senza screenshot (dietro c'è l'app vera, nitida). */
+/**
+ * Quanto della pagina ammorbidita copre la tinta `under[0]`. Senza screenshot ([HazeTintBlind]) dietro c'è l'app vera, nitida: la
+ * finestra non la può sfocare, e sotto i tasti si leggerebbero le sue righe.
+ */
 internal const val HazeTint = 0.86f
+internal const val HazeTintBlind = 0.97f
 
 /** La forza delle macchie di colore al centro, chiaro e scuro. */
 internal const val BlobLight = 0.62f
@@ -210,7 +214,7 @@ internal fun Modifier.hazeBase(soft: Bitmap?, sheet: Color, opaque: Boolean, top
   val tint = when {
     opaque -> 1f
     picture != null -> HazeTint
-    else -> AriaKeyboardLook.SheetBackingAlpha
+    else -> HazeTintBlind
   }
   onDrawBehind {
     val y1 = top(size.height)
@@ -301,7 +305,7 @@ internal object FieldAura {
 }
 
 /**
- * La capsula accesa: un alone largo che sfuma sulla pagina, uno stretto vicino al bordo, il filo di colore e il fondo pieno
+ * La capsula accesa: un alone largo che sfuma sulla pagina, un chiarore, un alone stretto vicino al bordo, il filo di colore e il fondo pieno
  * del campo, con un po' della stessa luce che entra dai bordi come nel vetro vero. I colori girano con [light]; [glow] (0–1,
  * letto solo nel disegno) è quanto l'alone è acceso.
  *
@@ -313,8 +317,13 @@ internal fun Modifier.fieldAura(light: SessionLight, radius: Dp, dark: Boolean, 
     shader = sweep
     if (blur > 0.dp) maskFilter = BlurMaskFilter(blur.toPx(), BlurMaskFilter.Blur.NORMAL)
   }
-  val wide = lit(20.dp)
-  val near = lit(7.dp)
+  val wide = lit(28.dp)
+  val near = lit(10.dp)
+  // Il chiarore: una luce vera al centro è quasi bianca, il colore sta attorno. È quello che fa brillare il campo di Siri.
+  val bloom = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    color = android.graphics.Color.WHITE
+    maskFilter = BlurMaskFilter(9.dp.toPx(), BlurMaskFilter.Blur.NORMAL)
+  }
   val rim = lit(0.dp)
   val inside = lit(5.dp).apply { style = Paint.Style.STROKE; strokeWidth = 5.dp.toPx() }
   val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = (if (dark) FieldAura.FillDark else FieldAura.FillLight).toArgb() }
@@ -327,7 +336,7 @@ internal fun Modifier.fieldAura(light: SessionLight, radius: Dp, dark: Boolean, 
   val box = RectF()
   val clip = android.graphics.Path()
   val r = radius.toPx()
-  val rimWidth = 1.75.dp.toPx()
+  val rimWidth = 2.dp.toPx()
   // Un giro «tondo» attorno a una capsula larga e bassa cambierebbe colore tutto al centro: si schiaccia il giro con la forma.
   val squash = (size.width / size.height.coerceAtLeast(1f) / 2f).coerceIn(1f, 4f)
   onDrawBehind {
@@ -342,10 +351,12 @@ internal fun Modifier.fieldAura(light: SessionLight, radius: Dp, dark: Boolean, 
         box.set(-out, -out, size.width + out, size.height + out)
         canvas.drawRoundRect(box, r + out, r + out, paint)
       }
-      wide.alpha = alphaOf(if (dark) 0.62f else 0.58f, amount)
-      near.alpha = alphaOf(if (dark) 0.75f else 0.80f, amount)
+      wide.alpha = alphaOf(if (dark) 0.80f else 0.88f, amount)
+      bloom.alpha = alphaOf(if (dark) 0.22f else 0.80f, amount)
+      near.alpha = alphaOf(if (dark) 0.82f else 0.72f, amount)
       inside.alpha = alphaOf(if (dark) 0.42f else 0.34f, amount)
-      capsule(wide, 3.dp.toPx())
+      capsule(wide, 6.dp.toPx())
+      capsule(bloom, 4.dp.toPx())
       capsule(near, 1.dp.toPx())
       capsule(rim, rimWidth)
       capsule(fill, 0f)

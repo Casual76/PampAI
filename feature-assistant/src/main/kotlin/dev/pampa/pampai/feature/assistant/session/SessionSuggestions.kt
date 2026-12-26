@@ -2,6 +2,7 @@ package dev.pampa.pampai.feature.assistant.session
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -37,6 +38,9 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -196,8 +200,12 @@ internal val SuggestionGap: Dp = 8.dp
 @Composable
 internal fun suggestionHeight(): Dp = with(LocalDensity.current) {
   val style = MaterialTheme.typography.bodyLarge
-  maxOf(48.dp, (if (style.lineHeight.isSp) style.lineHeight.toDp() else 24.dp) + 22.dp)
+  maxOf(48.dp, (if (style.lineHeight.isSp) style.lineHeight.toDp() else 24.dp) * suggestionLines() + 22.dp)
 }
+
+/** Col testo molto grande una frase va a capo invece di perdere la fine. */
+@Composable
+private fun suggestionLines(): Int = if (LocalDensity.current.fontScale >= 1.6f) 2 else 1
 
 /**
  * Le bolle sopra il campo, come in «Scrivi a Siri»: una colonna a sinistra di capsule di vetro, ognuna larga quanto la sua
@@ -212,6 +220,8 @@ internal fun SessionSuggestionsRow(
   onAsk: (String) -> Unit,
   modifier: Modifier = Modifier,
   backdrop: GlassBackdropState? = null,
+  /** Senza screenshot il vetro non ha niente da sfocare: la bolla si fa quasi piena, o si leggerebbero le righe dietro. */
+  blind: Boolean = false,
   stacked: Boolean = true,
   shown: () -> Float = { 1f },
 ) {
@@ -219,19 +229,23 @@ internal fun SessionSuggestionsRow(
     suggestions.forEachIndexed { index, suggestion ->
       // C-5: ogni bolla tiene il proprio stato dell'icona legato all'id.
       key(suggestion.id) {
-        SuggestionBubble(suggestion, onAsk, backdrop, order = if (stacked) suggestions.lastIndex - index else index, shown = shown)
+        SuggestionBubble(suggestion, onAsk, backdrop, blind, order = if (stacked) suggestions.lastIndex - index else index, shown = shown)
       }
     }
   }
   if (stacked) {
     Column(modifier.testTag(SessionSuggestionTags.Row), verticalArrangement = Arrangement.spacedBy(SuggestionGap)) { bubbles() }
   } else {
-    Row(modifier.testTag(SessionSuggestionTags.Row).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(SuggestionGap)) { bubbles() }
+    val scroll = rememberScrollState()
+    Row(
+      modifier.testTag(SessionSuggestionTags.Row).fadingEnds(scroll).horizontalScroll(scroll).padding(vertical = RowShadow),
+      horizontalArrangement = Arrangement.spacedBy(SuggestionGap),
+    ) { bubbles() }
   }
 }
 
 @Composable
-private fun SuggestionBubble(suggestion: SessionSuggestion, onAsk: (String) -> Unit, backdrop: GlassBackdropState?, order: Int, shown: () -> Float) {
+private fun SuggestionBubble(suggestion: SessionSuggestion, onAsk: (String) -> Unit, backdrop: GlassBackdropState?, blind: Boolean, order: Int, shown: () -> Float) {
   val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
   val reducedMotion = LocalFluidMotionPolicy.current.reducedMotion
   val born = remember { Animatable(if (reducedMotion) 1f else 0f) }
@@ -256,7 +270,7 @@ private fun SuggestionBubble(suggestion: SessionSuggestion, onAsk: (String) -> U
       }
       .heightIn(min = suggestionHeight())
       .then(if (backdrop != null) Modifier.glassSurface(backdrop, tint = GlassDefaults.floatingTint(), shape = FluidCapsuleShape, role = GlassRole.Floating) else Modifier)
-      .background(sessionVeil(dark, LocalFluidSystemContrast.current >= FluidSystemContrast.High || currentFluidReduceTransparency(), BubbleVeil), FluidCapsuleShape)
+      .background(sessionVeil(dark, LocalFluidSystemContrast.current >= FluidSystemContrast.High || currentFluidReduceTransparency(), if (blind) BlindVeil else BubbleVeil), FluidCapsuleShape)
       // Il nome per TalkBack e' la frase della bolla (il testo qui sotto): l'icona e' decorativa.
       .fluidPressable(onClick = { onAsk(suggestion.prompt) }, role = Role.Button)
       .padding(start = 9.dp, end = 18.dp, top = 6.dp, bottom = 6.dp),
@@ -268,10 +282,23 @@ private fun SuggestionBubble(suggestion: SessionSuggestion, onAsk: (String) -> U
       suggestion.label,
       style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
       color = MaterialTheme.colorScheme.onSurface,
-      maxLines = 1,
+      maxLines = suggestionLines(),
       overflow = TextOverflow.Ellipsis,
     )
   }
+}
+
+/** La fila sfuma dove continua: una bolla tagliata di netto sembra un errore, non un invito a scorrere. */
+private fun Modifier.fadingEnds(scroll: ScrollState): Modifier = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+  drawContent()
+  val edge = 28.dp.toPx()
+  val before = (scroll.value / edge).coerceIn(0f, 1f)
+  val after = ((scroll.maxValue - scroll.value) / edge).coerceIn(0f, 1f)
+  if (before > 0f) drawRect(Brush.horizontalGradient(listOf(Color.Black.copy(alpha = 1f - before), Color.Black), 0f, edge), size = size.copy(width = edge), blendMode = BlendMode.DstIn)
+  if (after > 0f) drawRect(
+    Brush.horizontalGradient(listOf(Color.Black, Color.Black.copy(alpha = 1f - after)), size.width - edge, size.width),
+    topLeft = Offset(size.width - edge, 0f), size = size.copy(width = edge), blendMode = BlendMode.DstIn,
+  )
 }
 
 /** L'icona vera dell'app ([SessionSuggestion.packageName]), letta fuori dal filo principale; finché non c'è, il suo simbolo. */
@@ -305,8 +332,12 @@ private fun SuggestionIcon(suggestion: SessionSuggestion) {
 internal fun sessionVeil(dark: Boolean, opaque: Boolean, strength: Float): Color =
   (if (dark) Color(0xFF26242F) else Color.White).copy(alpha = if (opaque) 1f else strength)
 
-internal const val BubbleVeil = 0.46f
+internal const val BubbleVeil = 0.56f
 internal const val CardVeil = 0.66f
+internal const val BlindVeil = 0.95f
+
+/** Lo spazio sopra e sotto la fila per l'ombra del vetro, che la fila altrimenti taglierebbe. */
+private val RowShadow: Dp = 6.dp
 
 private val BubbleIcon: Dp = 30.dp
 private const val BirthDelayMillis = 90L

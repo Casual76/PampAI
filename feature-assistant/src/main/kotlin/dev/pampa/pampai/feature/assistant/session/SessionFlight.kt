@@ -88,7 +88,7 @@ internal fun PageInFlight(flight: PageFlight, page: Bitmap?) {
         val sx = page.width / size.width
         val sy = page.height / size.height
         val source = RectF(start.left * sx, start.top * sy, start.right * sx, start.bottom * sy).cropTo(box.width / box.height)
-        val radius = mix(26.dp.toPx(), 10.dp.toPx(), p)
+        val radius = mix(26.dp.toPx(), 12.dp.toPx(), p)
         val frame = RectF(box.left, box.top, box.right, box.bottom)
         drawIntoCanvas { compose ->
           val canvas = compose.nativeCanvas

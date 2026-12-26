@@ -35,9 +35,6 @@ object AriaKeyboardLook {
   const val InkLight: Long = 0xFF141925
   const val InkDark: Long = 0xFFFFFFFF
 
-  /** Il foglio sotto il campo e sotto la tastiera sui Samsung (niente sfocatura fra finestre): quasi pieno, 92 %. */
-  const val SheetBackingAlpha: Float = 0.92f
-
   /** Il contrasto minimo delle parole della barra sopra la luce (WCAG AA, testo normale). */
   const val MinContrast: Double = 4.5
 
@@ -82,15 +79,8 @@ object AriaKeyboardLook {
    */
   fun lookFor(darkTheme: Boolean, locked: Boolean): FluidKeyboardLook? = if (locked) null else look(darkTheme)
 
-  /** Il foglio del pop-up: `under[0]`. */
+  /** Il colore della nebbia del pop-up, sotto il campo e sotto la tastiera: `under[0]`. */
   fun sheetColor(darkTheme: Boolean): Color = Color(if (darkTheme) SheetDark else SheetLight)
-
-  /**
-   * Il foglio sotto il campo e il suo prolungamento sotto la tastiera: al 92 % (Samsung, P-80), pieno con «Riduci
-   * trasparenza» o col contrasto alto ([opaque]).
-   */
-  fun sheetBackingColor(darkTheme: Boolean, opaque: Boolean): Color =
-    sheetColor(darkTheme).copy(alpha = if (opaque) 1f else SheetBackingAlpha)
 
   /** Le parole dal vivo (K-14) nei colori dell'aspetto: l'`ink` e il viola di Aria (`NOTE.md`). */
   fun liveDictationColors(darkTheme: Boolean): FluidLiveDictationColors {

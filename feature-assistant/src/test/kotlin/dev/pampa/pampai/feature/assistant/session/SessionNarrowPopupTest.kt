@@ -282,17 +282,19 @@ class SessionNarrowPopupTest {
 
   private fun field() = rule.onNodeWithTag(SESSION_FIELD_TAG).fetchSemanticsNode().boundsInRoot
 
-  /** Il campo: una capsula da 56 dp; con una foto cresce sopra il testo, e la foto sta dentro a 16 dp dai suoi bordi. */
+  /** Il campo: una capsula da 56 dp; con una foto cresce sopra il testo, e la foto ci sta dentro con la sua X. */
   @Test
   @Config(qualifiers = "it-rIT-w800dp-h360dp-land-xhdpi")
   fun thePhotoSitsInsideTheField() {
     val rig = mount(AssistantState.Idle, attachments = listOf(screenshot), scale = 1f, keyboardDp = 0)
     val withPhoto = field()
     val tile = rule.onNodeWithTag(ATTACHMENT_TAG).fetchSemanticsNode()
-    assertEquals(56f + 82f, dp(withPhoto.height), 1f)
-    assertEquals("16 dp sopra la foto", 16f, dp(tile.boundsInRoot.top - withPhoto.top), 1f)
-    assertEquals("e di lato", 16f, dp(tile.boundsInRoot.left - withPhoto.left), 1f)
-    assertEquals(64f, dp(tile.size.height.toFloat()), 0.5f)
+    assertEquals(56f + 96f, dp(withPhoto.height), 1f)
+    assertEquals("18 dp sopra la foto, per la X", 18f, dp(tile.boundsInRoot.top - withPhoto.top), 1f)
+    assertEquals("16 di lato", 16f, dp(tile.boundsInRoot.left - withPhoto.left), 1f)
+    assertEquals(74f, dp(tile.size.height.toFloat()), 0.5f)
+    val remove = rule.onNodeWithContentDescription("Togli schermo.jpg").apply { assertWholeOnScreen() }.fetchSemanticsNode().boundsInRoot
+    assertTrue("la X si tocca su 48 dp, tutta dentro il campo: $remove $withPhoto", dp(remove.height) >= 47.5f && remove.top >= withPhoto.top - 1f)
 
     rule.runOnUiThread { (rig.controller.attachments as MutableStateFlow).value = emptyList() }
     settle()
@@ -307,7 +309,7 @@ class SessionNarrowPopupTest {
     mount(AssistantState.Idle, scale = 1f, keyboardDp = 200)
     assertBarIsWhole(200, 1f)
     val row = rule.onNodeWithTag(SessionSuggestionTags.Row).fetchSemanticsNode().boundsInRoot
-    assertTrue("in fila: ${dp(row.height)} dp", dp(row.height) < 60f)
+    assertTrue("in fila: ${dp(row.height)} dp", dp(row.height) < 70f)
     assertTrue("sopra il campo e dentro lo schermo: $row ${field()}", row.bottom <= field().top && row.top >= 0f)
   }
 

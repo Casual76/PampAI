@@ -24,6 +24,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -248,7 +249,9 @@ private fun ExchangeQuestion(exchange: Exchange, modifier: Modifier = Modifier, 
         contentDescription = "Foto allegata",
         contentScale = ContentScale.Crop,
         modifier = Modifier.padding(end = 10.dp).size(width = 30.dp, height = 38.dp).clip(ContinuousCornerShape(8.dp))
-          .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+          .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+          // Una pagina bianca su una scheda bianca: senza un filo la miniatura non si vede.
+          .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f), ContinuousCornerShape(8.dp)),
       )
     }
     Text(exchange.question, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,

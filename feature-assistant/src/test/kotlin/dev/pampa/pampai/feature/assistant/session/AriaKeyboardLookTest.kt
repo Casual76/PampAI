@@ -71,14 +71,16 @@ class AriaKeyboardLookTest {
     assertEquals(4.79, AriaKeyboardLook.UnderDark.minOf { AriaKeyboardLook.contrast(AriaKeyboardLook.InkDark, it) }, 0.01)
   }
 
-  @Test fun sheetAt92PercentReadsOverBlackAndWhite() {
+  @Test fun hazeReadsOverBlackAndWhite() {
     for (dark in listOf(false, true)) {
       val sheet = if (dark) AriaKeyboardLook.SheetDark else AriaKeyboardLook.SheetLight
       val ink = if (dark) AriaKeyboardLook.InkDark else AriaKeyboardLook.InkLight
       for (behind in listOf(0xFF000000, 0xFFFFFFFF)) {
-        val seen = AriaKeyboardLook.composite(sheet, AriaKeyboardLook.SheetBackingAlpha, behind)
-        val ratio = AriaKeyboardLook.contrast(ink, seen)
-        assertTrue("${if (dark) "scuro" else "chiaro"} sopra ${hex(behind)}: $ratio", ratio >= AriaKeyboardLook.MinContrast)
+        // Con lo screenshot sfocato sotto, e senza (l'app vera, nitida).
+        for (tint in listOf(HazeTint, HazeTintBlind)) {
+          val ratio = AriaKeyboardLook.contrast(ink, AriaKeyboardLook.composite(sheet, tint, behind))
+          assertTrue("${if (dark) "scuro" else "chiaro"} al $tint sopra ${hex(behind)}: $ratio", ratio >= AriaKeyboardLook.MinContrast)
+        }
       }
     }
   }
@@ -108,8 +110,6 @@ class AriaKeyboardLookTest {
   @Test fun sheetColorsComeFromUnderZero() {
     assertEquals(Color(0xFFE4DFF4), AriaKeyboardLook.sheetColor(darkTheme = false))
     assertEquals(Color(0xFF16141F), AriaKeyboardLook.sheetColor(darkTheme = true))
-    assertEquals(0.92f, AriaKeyboardLook.sheetBackingColor(darkTheme = false, opaque = false).alpha, 0.002f)
-    assertEquals(1f, AriaKeyboardLook.sheetBackingColor(darkTheme = true, opaque = true).alpha, 0f)
     val light = AriaKeyboardLook.liveDictationColors(darkTheme = false)
     val dark = AriaKeyboardLook.liveDictationColors(darkTheme = true)
     assertEquals(Color(0xFF141925), light.ink)

@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import dev.antigravity.fluidengine.ui.fluid.composer.FluidComposerAttachmentDefaults
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
@@ -25,11 +26,11 @@ internal class AttachmentPhoto(val ratio: Float?) {
   var readable by mutableStateOf(ratio != null)
 }
 
-/** La miniatura di [attachment], letta fuori dal filo principale e grande quanto il riquadro. Null se non e' una foto. */
+/** La miniatura di [attachment], letta fuori dal filo principale e grande quanto il riquadro alto [tall]. Null se non e' una foto. */
 @Composable
-internal fun rememberAttachmentPhoto(attachment: PendingAttachment): AttachmentPhoto? {
+internal fun rememberAttachmentPhoto(attachment: PendingAttachment, tall: Dp = FluidComposerAttachmentDefaults.Height): AttachmentPhoto? {
   if (attachment.kind != AttachmentKind.IMAGE) return null
-  val height = with(LocalDensity.current) { FluidComposerAttachmentDefaults.Height.roundToPx() }
+  val height = with(LocalDensity.current) { tall.roundToPx() }
   // Solo le misure scritte in testa al file: i pixel si leggono sotto.
   val photo = remember(attachment) { AttachmentPhoto(photoBounds(attachment.bytes)?.let { (width, tall) -> (width.toFloat() / tall).coerceIn(0.75f, 2f) }) }
   LaunchedEffect(photo, height) {

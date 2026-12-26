@@ -53,6 +53,7 @@ import dev.antigravity.fluidengine.ai.orchestrator.MicLevel
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.antigravity.fluidengine.foundation.ThemeMode
+import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.core.assistant.db.Message
 import dev.pampa.pampai.feature.assistant.chat.ChatVmFixture
@@ -110,6 +111,27 @@ class PopupScreenshots {
 
   @Test fun chiaro() = scenes("chiaro", "ricetta", isDark = false)
   @Test fun scuro() = scenes("scuro", "ricetta", isDark = true)
+  @Test fun menuChiaro() = menu("chiaro", isDark = false)
+  @Test fun menuScuro() = menu("scuro", isDark = true)
+
+  private fun menu(name: String, isDark: Boolean) {
+    keyboard = keyboardHeight
+    mount("ricetta", isDark)
+    tick(60)
+    rule.onNodeWithTag(SessionOverlayTags.Menu).performClick()
+    shoot("$name-4-menu")
+  }
+
+  /** Un documento accanto a una foto, e una domanda su più righe. */
+  @Test fun allegati() {
+    keyboard = keyboardHeight
+    mount("ricetta", isDark = false)
+    rule.onNodeWithContentDescription("Allega lo schermo").performClick()
+    (rig.controller.attachments as MutableStateFlow).value += PendingAttachment(AttachmentKind.DOCUMENT, "application/pdf", "lista-della-spesa.pdf", ByteArray(4))
+    rig.controller.draft.value = "Dimmi che cosa mi manca di quello che c'è nella lista, e quanto ci metto a farla per quattro persone invece che per due"
+    shoot("chiaro-9-allegati")
+  }
+
   @Test fun sullaHome() = opening("home-chiaro", "home", isDark = false)
   @Test fun suUnaChatScura() = opening("chat-scuro", "chat", isDark = true)
   @Test fun chiaroSuUnaChatScura() = opening("chat-chiaro", "chat", isDark = false)
@@ -170,9 +192,6 @@ class PopupScreenshots {
 
   private fun scenes(name: String, page: String, isDark: Boolean) {
     opening(name, page, isDark)
-    rule.onNodeWithTag(SessionOverlayTags.Menu).performClick()
-    shoot("$name-4-menu")
-    rule.onNodeWithTag(SessionOverlayTags.Menu).performClick()
     rig.state.value = AssistantState.Failed("Che tempo fa domani a Firenze?", FailureKind.RATE_LIMITED, null, 3_600, null, ProviderId.GROQ)
     saved.value = emptyList()
     shoot("$name-5-errore")

@@ -165,6 +165,8 @@ class SessionUiRefactorTest {
     mount(dark = true, fontScale = 2f, rtl = true) { rig ->
       rig.apps.value = listOf(SessionRig.app("dev.pampa.weather", "Fluid Weather", "meteo"))
     }
+    // Finché il pop-up sta entrando i suoi pezzi sono un filo più piccoli.
+    advance(1_500)
     val min = with(rule.density) { 48.dp.toPx() }
     val pearl = rule.onNodeWithTag(SessionOverlayTags.Menu).assertIsDisplayed().fetchSemanticsNode()
     val send = rule.onNodeWithTag("aria-final-action").assertIsDisplayed().fetchSemanticsNode()
