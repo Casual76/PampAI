@@ -1,6 +1,8 @@
 package dev.pampa.pampai.core.assistant.reminders
 
+import android.app.Activity
 import android.app.AlarmManager
+import android.app.Application
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,13 +10,17 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.work.BackoffPolicy
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.Operation
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import dagger.hilt.EntryPoint
@@ -36,12 +42,14 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -93,6 +101,7 @@ class ReminderRepository @Inject constructor(
 
   private val scheduler = ReminderScheduler(context)
   private val pending = PendingReminders(context)
+  internal val waitingForNotifications = AtomicBoolean()
 
   fun observeAll(): Flow<List<ReminderEntity>> = dao.observeAll()
 
@@ -164,7 +173,7 @@ class ReminderRepository @Inject constructor(
   suspend fun rescheduleAll(graceMillis: Long = 0L): Unit = reminderLock.withLock {
     val now = System.currentTimeMillis()
     // All'avvio, a notifiche spente, quelli gia' scaduti restano in attesa: suonare senza farsi vedere non serve (G3).
-    val silent = graceMillis > 0L && !canShow
+    val silent = graceMillis > 0L && notificationsOff()
     fun due(atMillis: Long) = if (atMillis > now) atMillis else maxOf(atMillis + graceMillis, now + 5_000L)
     // Scaduto mentre il telefono era spento: suona adesso, poi la logica delle ripetizioni fa il resto.
     dao.listEnabled().filterNot { silent && it.atMillis <= now && it.repeat == ReminderRepeat.NONE.name }
@@ -187,10 +196,61 @@ class ReminderRepository @Inject constructor(
    */
   suspend fun rescheduleOnAppStart() = rescheduleAll(APP_START_GRACE_MILLIS)
 
+  /** Una volta sola, per tutta la vita del processo. */
+  fun watchNotifications(app: Application, scope: CoroutineScope) {
+    val changes = ReminderNotificationChanges(this, scope)
+    app.registerActivityLifecycleCallbacks(changes)
+    val filter = IntentFilter(NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED).apply {
+      addAction(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED)
+    }
+    ContextCompat.registerReceiver(app, changes, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+  }
+
   val exactAllowed: Boolean get() = scheduler.exactAllowed
 
   /** Falso se la notifica di un promemoria non si vedrebbe (notifiche di PampAI o canale «Promemoria» spenti). */
   val canShow: Boolean get() = reminderCanShow(context)
+
+  internal fun notificationsOff(): Boolean {
+    if (canShow) return false
+    waitingForNotifications.set(true)
+    // Il segnale di riattivazione potrebbe essere arrivato appena prima di segnare l'attesa.
+    return !canShow
+  }
+}
+
+/** Anche il rientro dal dialogo del permesso conta, senza aspettare un nuovo avvio. */
+internal class ReminderNotificationChanges(
+  private val repository: ReminderRepository,
+  private val scope: CoroutineScope,
+) : BroadcastReceiver(), Application.ActivityLifecycleCallbacks {
+  override fun onReceive(context: Context, intent: Intent) {
+    if (intent.action == NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED &&
+      intent.getStringExtra(NotificationManager.EXTRA_NOTIFICATION_CHANNEL_ID) != ReminderReceiver.CHANNEL) return
+    checkNotifications()
+  }
+
+  private fun checkNotifications() {
+    val waiting = repository.waitingForNotifications
+    if (!waiting.get()) return
+    scope.launch(Dispatchers.IO) {
+      try {
+        if (repository.canShow && waiting.compareAndSet(true, false)) repository.rescheduleOnAppStart()
+      } catch (e: Exception) {
+        waiting.set(true)
+        if (e is CancellationException) throw e
+        Log.w(ReminderReceiver.TAG, "promemoria in attesa non rimessi in coda", e)
+      }
+    }
+  }
+
+  override fun onActivityResumed(activity: Activity) = checkNotifications()
+  override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
+  override fun onActivityStarted(activity: Activity) = Unit
+  override fun onActivityPaused(activity: Activity) = Unit
+  override fun onActivityStopped(activity: Activity) = Unit
+  override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
+  override fun onActivityDestroyed(activity: Activity) = Unit
 }
 
 /** La sveglia di sistema per un promemoria: esatta se il telefono lo consente, altrimenti "quasi". */
@@ -418,13 +478,13 @@ internal object ReminderDoors {
             if (entity.enabled) ReminderScheduler(context) { afterArchive }.schedule(entity)
             return
           }
-          showReminder(context, entity, afterArchive)
           // 2.0.1 · G3: con le notifiche spente nessuno l'ha visto. Resta fra quelli da suonare, e suona quando si puo'; uno
           // che si ripete va avanti, se no si fermerebbe.
-          if (!reminderCanShow(context) && ReminderRepeat.valueOf(entity.repeat) == ReminderRepeat.NONE) {
+          if (ReminderRepeat.valueOf(entity.repeat) == ReminderRepeat.NONE && reminders().notificationsOff()) {
             Log.w(ReminderReceiver.TAG, "promemoria $id non mostrato: notifiche spente, resta da suonare")
             return
           }
+          showReminder(context, entity, afterArchive)
           try {
             reminders().fired(id)
           } catch (e: CancellationException) {
@@ -493,22 +553,18 @@ internal object ReminderDoors {
     }
   }
 
-  /** Al riavvio: le sveglie si rimettono subito se i dati ci sono, se no le rimette il worker quando ci saranno. */
+  /** Prima salviamo il lavoro: Android puo' chiudere il processo anche a meta' del ripristino. */
   suspend fun onBoot(context: Context, startup: suspend () -> DataStartupState?, reminders: () -> ReminderRepository) {
-    val done = try {
-      if (startup()?.usable == true) {
-        reminders().rescheduleAll()
-        true
-      } else {
-        false
-      }
+    val queued = try {
+      withTimeoutOrNull(1_000L) { ReminderRescheduleWorker.enqueue(context)?.result?.await() } != null
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
-      Log.w(ReminderReceiver.TAG, "sveglie dei promemoria non rimesse al riavvio: ci pensa il worker", e)
+      Log.w(ReminderReceiver.TAG, "lavoro dei promemoria non salvato al riavvio", e)
       false
     }
-    if (!done) ReminderRescheduleWorker.enqueue(context)
+    if (!queued) ReminderRescheduleWorker.enqueue(context)
+    if (startup()?.usable == true) reminders().rescheduleOnAppStart()
   }
 }
 
@@ -707,21 +763,20 @@ class ReminderRescheduleWorker internal constructor(
 
   private fun fromHilt(): Dependencies {
     val entry = EntryPointAccessors.fromApplication(applicationContext, ReminderWorkerEntryPoint::class.java)
-    return Dependencies(entry.dataStartup()) { entry.reminders().get().rescheduleAll() }
+    return Dependencies(entry.dataStartup()) { entry.reminders().get().rescheduleOnAppStart() }
   }
 
   companion object {
     const val UNIQUE_NAME = "promemoria-rimetti-in-coda"
 
     /** Uno solo in coda: se c'e' gia' (anche in attesa di riprovare), basta quello. */
-    fun enqueue(context: Context) {
+    fun enqueue(context: Context): Operation? =
       runCatching {
         val request = OneTimeWorkRequestBuilder<ReminderRescheduleWorker>()
           .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
           .build()
         WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_NAME, ExistingWorkPolicy.KEEP, request)
-      }.onFailure { Log.w(ReminderReceiver.TAG, "il worker dei promemoria non si mette in coda", it) }
-    }
+      }.onFailure { Log.w(ReminderReceiver.TAG, "il worker dei promemoria non si mette in coda", it) }.getOrNull()
   }
 }
 

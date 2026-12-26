@@ -987,8 +987,12 @@ class ConversationsRepository internal constructor(
 
   /** F12.pampai.6a: un passaggio privato rende privati nell'indice la risposta e la sua domanda. */
   private suspend fun RunDao.insertIndexed(messageId: Long, outcome: String, entity: RunEntity): Long =
-    insert(entity).also {
-      if (outcome in PRIVATE_OUTCOMES) index { indexMessage(messageId) }
+    db.withTransaction {
+      // La chat o il ramo possono essere spariti mentre arrivava la risposta.
+      if (!hasMessage(entity.conversationId, messageId)) return@withTransaction -1L
+      insert(entity)
+    }.also { id ->
+      if (id != -1L && outcome in PRIVATE_OUTCOMES) index { indexMessage(messageId) }
     }
 
   suspend fun addFailedRun(

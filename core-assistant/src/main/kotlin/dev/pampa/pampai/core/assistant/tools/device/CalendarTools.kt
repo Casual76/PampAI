@@ -67,19 +67,23 @@ internal object CalendarAccess {
     out
   }
 
+  data class Destination(val id: Long, val name: String)
+
   /** Il calendario in cui scrivere: quello primario, altrimenti il primo in cui si puo'. */
-  suspend fun writableCalendarId(ctx: PampaiToolContext): Long? = withContext(Dispatchers.IO) {
-    val projection = arrayOf(CalendarContract.Calendars._ID, CalendarContract.Calendars.IS_PRIMARY, CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL, CalendarContract.Calendars.VISIBLE)
-    var best: Long? = null
+  suspend fun writableCalendar(ctx: PampaiToolContext): Destination? = withContext(Dispatchers.IO) {
+    val projection = arrayOf(CalendarContract.Calendars._ID, CalendarContract.Calendars.IS_PRIMARY, CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL,
+      CalendarContract.Calendars.VISIBLE, CalendarContract.Calendars.CALENDAR_DISPLAY_NAME)
+    var best: Destination? = null
     ctx.app.contentResolver.query(CalendarContract.Calendars.CONTENT_URI, projection, null, null, null)?.use { c ->
       while (c.moveToNext()) {
         val id = c.getLong(0)
         val primary = c.getInt(1) == 1
         val level = c.getInt(2)
         val visible = c.getInt(3) == 1
-        if (level < CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR) continue
-        if (primary && visible) return@withContext id
-        if (best == null && visible) best = id
+        if (!visible || level < CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR) continue
+        val destination = Destination(id, c.getString(4)?.takeIf { it.isNotBlank() } ?: "#$id")
+        if (primary) return@withContext destination
+        if (best == null) best = destination
       }
     }
     best
@@ -205,22 +209,40 @@ class EventoCreaTool : AiTool<PampaiToolContext> {
 
   override suspend fun describe(args: JsonObject, ctx: PampaiToolContext): ConfirmationText? {
     val plan = plan(args, ctx) as? Plan.Ready ?: return null
-    return ConfirmationText("Creare \"${args.str("titolo")}\" ${spoken(plan, ctx)}?", args.str("luogo"))
+    val calendar = try { CalendarAccess.writableCalendar(ctx) } catch (_: SecurityException) { null }
+    return confirmation(args, ctx, plan, calendar ?: return null)
+  }
+
+  private fun confirmation(args: JsonObject, ctx: PampaiToolContext, plan: Plan.Ready, calendar: CalendarAccess.Destination): ConfirmationText {
+    val detail = buildList {
+      args.str("luogo")?.let { add(it) }
+      add("Calendario: ${calendar.name}")
+      args.int("promemoria_minuti")?.let { minutes ->
+        add(when (minutes) {
+          0 -> "Avviso all'inizio"
+          1 -> "Avviso 1 minuto prima"
+          else -> "Avviso $minutes minuti prima"
+        })
+      }
+      args.str("note")?.let { add("Note: $it") }
+    }
+    return ConfirmationText("Creare \"${args.str("titolo")}\" ${spoken(plan, ctx)}?", detail.joinToString("\n"))
   }
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     ctx.requireActions()?.let { return it }
     Device.permission(ctx, "scrivere nel calendario", Manifest.permission.WRITE_CALENDAR, Manifest.permission.READ_CALENDAR)?.let { return it }
     val title = args.str("titolo") ?: return ToolOutput.error("manca il titolo")
-    val (start, end, allDay) = when (val plan = plan(args, ctx)) {
+    val ready = when (val plan = plan(args, ctx)) {
       is Plan.Refused -> return badArguments(plan.why)
       is Plan.Ready -> plan
     }
-    val confirmation = describe(args, ctx)!!
+    val (start, end, allDay) = ready
+    val calendar = CalendarAccess.writableCalendar(ctx) ?: return ToolOutput.error("nessun calendario in cui scrivere sul telefono")
+    val confirmation = confirmation(args, ctx, ready, calendar)
     ctx.confirm(name, confirmation.title, confirmation.detail)?.let { return it }
-    val calendarId = CalendarAccess.writableCalendarId(ctx) ?: return ToolOutput.error("nessun calendario in cui scrivere sul telefono")
     val values = ContentValues().apply {
-      put(CalendarContract.Events.CALENDAR_ID, calendarId)
+      put(CalendarContract.Events.CALENDAR_ID, calendar.id)
       put(CalendarContract.Events.TITLE, title)
       put(CalendarContract.Events.DTSTART, start)
       put(CalendarContract.Events.DTEND, end)

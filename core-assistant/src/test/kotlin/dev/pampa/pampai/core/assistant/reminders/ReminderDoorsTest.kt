@@ -26,6 +26,7 @@ import dev.pampa.pampai.core.assistant.startup.DataStartupState
 import dev.pampa.pampai.core.assistant.startup.DataStartupStep
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -150,6 +151,26 @@ class ReminderDoorsTest {
     ReminderDoors.onAlarm(context, ReminderReceiver.ACTION_DONE, 7L, { error("«Fatto» non deve aspettare i dati") }, untouchable)
 
     assertEquals(0, pendingWorkers())
+  }
+
+  @Test
+  fun `al riavvio il lavoro e' gia' in coda prima di leggere i dati anche se sono pronti`() = runBlocking {
+    notificationsOn(true)
+    val now = System.currentTimeMillis()
+    val entity = repository.add("Prova avvio", now + 60_000L, ReminderRepeat.NONE)
+    database.reminders().update(entity.copy(atMillis = now - 500L))
+    ReminderScheduler(context) { PAMPAI_DB_NAME }.cancel(entity.id)
+    repeat(2) {
+      ReminderDoors.onBoot(context, {
+        assertEquals(1, pendingWorkers())
+        DataStartupState.Ready
+      }, { repository })
+    }
+    assertEquals(1, pendingWorkers())
+    assertTrue(alarms().single() - now > 60_000L)
+    ReminderDoors.onAlarm(context, ReminderReceiver.ACTION_FIRE, entity.id, ready, { repository })
+    assertTrue(alarms().isEmpty())
+    assertEquals(1, notifications().size)
   }
 
   @Test
@@ -288,6 +309,50 @@ class ReminderDoorsTest {
     ReminderDoors.onAlarm(context, ReminderReceiver.ACTION_FIRE, once.id, ready, { repository })
     assertTrue(notifications().isEmpty())
     assertEquals(daily.atMillis, repository.get(daily.id)!!.atMillis)
+  }
+
+  @Test
+  fun `riaccendere le notifiche ad app viva recupera una sola volta anche tornando dal permesso`() = runBlocking {
+    val now = System.currentTimeMillis()
+    notificationsOn(false)
+    val missed = repository.add("Prova notifiche", now - 3_600_000L, ReminderRepeat.NONE)
+    ReminderScheduler(context) { PAMPAI_DB_NAME }.cancel(missed.id)
+    repository.rescheduleOnAppStart()
+    assertTrue(alarms().isEmpty())
+    notificationsOn(true)
+    coroutineScope {
+      val changes = ReminderNotificationChanges(repository, this)
+      changes.onReceive(context, Intent(NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED))
+      changes.onActivityResumed(android.app.Activity())
+    }
+    assertTrue(alarms().single() - now in 1_000L..30_000L)
+    ReminderDoors.onAlarm(context, ReminderReceiver.ACTION_FIRE, missed.id, ready, { repository })
+    assertEquals(1, notifications().size)
+    cancelReminderNotification(context, missed.id)
+    coroutineScope {
+      ReminderNotificationChanges(repository, this).onReceive(context, Intent(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED)
+        .putExtra(NotificationManager.EXTRA_NOTIFICATION_CHANNEL_ID, ReminderReceiver.CHANNEL))
+    }
+    assertTrue(alarms().isEmpty())
+    assertTrue(notifications().isEmpty())
+  }
+
+  @Test
+  fun `il canale dei promemoria recupera anche la sveglia arrivata a notifiche spente`() = runBlocking {
+    notificationsOn(false)
+    val missed = repository.add("Prova canale", System.currentTimeMillis() - 3_600_000L, ReminderRepeat.NONE)
+    ReminderScheduler(context) { PAMPAI_DB_NAME }.cancel(missed.id)
+    ReminderDoors.onAlarm(context, ReminderReceiver.ACTION_FIRE, missed.id, ready, { repository })
+    assertTrue(alarms().isEmpty())
+    notificationsOn(true)
+    suspend fun changed(channel: String) = coroutineScope {
+      ReminderNotificationChanges(repository, this).onReceive(context, Intent(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED)
+        .putExtra(NotificationManager.EXTRA_NOTIFICATION_CHANNEL_ID, channel))
+    }
+    changed("altro")
+    assertTrue(alarms().isEmpty())
+    changed(ReminderReceiver.CHANNEL)
+    assertEquals(1, alarms().size)
   }
 
   @Test

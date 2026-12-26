@@ -175,6 +175,8 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
       }
       // G4: le sveglie dei promemoria che Android ha tolto (arresto forzato, ibernazione, permesso revocato), a ogni avvio.
       launch(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching { reminders.get().watchNotifications(this@PampaiApplication, applicationScope) }
+          .onFailure { Log.w(TAG, "ascolto delle notifiche dei promemoria non avviato", it) }
         runCatching { reminders.get().rescheduleOnAppStart() }.onFailure { Log.w(TAG, "sveglie dei promemoria non rimesse: ${it.javaClass.simpleName}") }
       }
       // I modelli scelti contro il catalogo vero, una volta al giorno: solo dopo l'avvio dei dati

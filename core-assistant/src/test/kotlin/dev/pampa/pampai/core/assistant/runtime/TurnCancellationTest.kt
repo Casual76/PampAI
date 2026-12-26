@@ -71,6 +71,24 @@ class TurnCancellationTest {
     }
   }
 
+  @Test fun deletingWhileStreamingLeavesNoRunWhenCancellationOrCompletionArrives() = runBlocking {
+    val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+    try {
+      val repo = ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(), Json, db)
+      val cid = repo.createConversation("Prova", 1)
+      val turn = repo.startTurn(cid, Anchor.Continue, "Domanda", AskMode.TEXT, emptyList(), 2)
+      repo.updatePartial(turn.assistantId, "Risposta parziale")
+      repo.delete(cid)
+      closeCancelledTurn(repo, turn, "Risposta parziale", 2, 3, emptyList(), emptyList())
+      assertTrue(db.runs().listByConversation(cid).isEmpty())
+
+      val log = dev.antigravity.fluidengine.ai.orchestrator.AiRequestLog(2L, "Domanda", AskMode.TEXT, ProviderId.GEMINI,
+        "modello di prova", emptyList(), emptyList(), false, emptyList(), 1, null, 1, "ok", null, null, 0)
+      repo.addRun(cid, turn.assistantId, log, 4L, "ok", null, emptyList(), null, null)
+      assertTrue(db.runs().listByConversation(cid).isEmpty())
+    } finally { db.close() }
+  }
+
   @Test fun genuinelyDiscardedEmptyVersionDoesNotCreateAnOrphanRun() = runBlocking {
     val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
     try {
