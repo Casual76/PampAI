@@ -3,6 +3,7 @@ package dev.pampa.pampai.core.assistant.receipts
 import androidx.room.withTransaction
 import dev.antigravity.fluidengine.ai.provider.ToolCall
 import dev.antigravity.fluidengine.ai.tools.*
+import dev.pampa.pampai.core.assistant.bridge.SourceBridgePolicy
 import dev.pampa.pampai.core.assistant.db.*
 import dev.pampa.pampai.core.assistant.tools.badArguments
 import dev.pampa.pampai.core.assistant.tools.refusedArguments
@@ -225,6 +226,8 @@ data class ToolReceipt(val operationId: String, val toolName: String, val text: 
 fun OperationEntity.toReceipt(): ToolReceipt {
   val details = resultJson?.let { runCatching { ReceiptCodec.decode(Json.parseToJsonElement(it) as? JsonObject) }.getOrNull() }
     ?: ToolResultDetails(ToolOutcome.UNCERTAIN, error = ToolError("interrupted", "Invio registrato, esito non verificato. Non ripetuto automaticamente."))
-  return ToolReceipt(operationId, toolName, outputText.orEmpty(), details, updatedAtMillis, isWrite = isWrite, settled = resultJson != null,
+  // Anche le ricevute già salvate possono avere ancora l'invito del ponte a riprovare.
+  val lost = if (isWrite) SourceBridgePolicy.lostWriteReply(details) else null
+  return ToolReceipt(operationId, toolName, lost?.error?.message ?: outputText.orEmpty(), lost ?: details, updatedAtMillis, isWrite = isWrite, settled = resultJson != null,
     createdAtMillis = createdAtMillis)
 }

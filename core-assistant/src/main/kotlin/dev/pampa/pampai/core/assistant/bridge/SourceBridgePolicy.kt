@@ -32,6 +32,23 @@ internal object SourceBridgePolicy {
     val domain = writes.keys.firstOrNull { toolName.startsWith("${it}_") } ?: return fallback
     return toolName.removePrefix("${domain}_") in writes.getValue(domain)
   }
+
+  /** Il ponte usa lo stesso invito a riprovare per letture e scritture. Dopo l'invio teniamo a parte solo la causa. */
+  fun lostWriteReply(result: ToolResultDetails): ToolResultDetails? {
+    val error = result.error ?: return null
+    if (result.outcome != ToolOutcome.UNCERTAIN || error.code != "remote_unknown_effect") return null
+    if (!error.message.startsWith("l'app non risponde") && !error.message.startsWith("risposta ") &&
+      !error.message.contains("riprova", ignoreCase = true)) return null
+    val cause = error.message.removePrefix("l'app non risponde: aprila e riprova ").removeSurrounding("(", ")")
+    return result.copy(
+      data = buildJsonObject {
+        result.data?.forEach { (key, value) -> put(key, value) }
+        put("transportCause", cause)
+      },
+      error = error.copy(message = "L'app non ha risposto. Controlla se l'azione è già riuscita prima di rifarla.", retryable = false),
+    )
+  }
+
   fun knownWrite(catalog: RemoteCatalog, name: String, args: JsonObject): Boolean =
     actionFor("${catalog.domain}_$name", false) && catalog.tools.any { it.name == name } &&
       (catalog.domain != "cv" || name != "anno_scolastico" ||

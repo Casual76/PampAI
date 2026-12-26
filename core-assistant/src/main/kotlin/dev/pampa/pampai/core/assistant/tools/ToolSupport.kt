@@ -306,7 +306,9 @@ class TracedTool(
     val started = System.currentTimeMillis()
     val output = try {
       val read = invoke()
-      if (provaReceipt != null && ctx.variant.testBuild && read.result == null && !read.text.startsWith("errore", ignoreCase = true)) {
+      val lost = if (action || inner.needsConfirmation) read.result?.let(SourceBridgePolicy::lostWriteReply) else null
+      if (lost != null) read.copy(text = requireNotNull(lost.error).message, result = lost)
+      else if (provaReceipt != null && ctx.variant.testBuild && read.result == null && !read.text.startsWith("errore", ignoreCase = true)) {
         provaReceipt.details()?.let { read.copy(result = it) } ?: read
       } else read
     } catch (e: CancellationException) {
