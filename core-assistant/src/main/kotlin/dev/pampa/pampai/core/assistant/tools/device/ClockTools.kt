@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.tools.device
 
+import dev.pampa.pampai.core.assistant.notifications.PampaiNotificationListener
 import dev.pampa.pampai.core.assistant.receipts.ClockReceipts
 import dev.pampa.pampai.core.assistant.sources.AnswerSources
 import android.app.AlarmManager
@@ -152,10 +153,12 @@ class SvegliaProssimaTool : AiTool<PampaiToolContext> {
   }
 }
 
-class SvegliaDisattivaTool : AiTool<PampaiToolContext> {
+class SvegliaDisattivaTool internal constructor(private val notices: ClockNotifications) : AiTool<PampaiToolContext> {
+  constructor() : this(PampaiNotificationListener.Companion::clockNotifications)
+
   override val name = "sveglia_disattiva"
   override val group: AiToolGroup = PampaiGroup.OROLOGIO
-  override val description = "Spegne una sveglia dell'app Orologio: quella a un'ora, quella con un'etichetta, la prossima, o tutte. Per \"togli la sveglia delle 7\", \"spegni tutte le sveglie\"."
+  override val description = "Spegne la prossima sveglia se Orologio permette di identificarla. Se indichi ora o etichetta, devono corrispondere."
   override val parameters = Schema.obj(
     mapOf(
       "ora" to Schema.str("l'ora della sveglia da spegnere: HH:MM (facoltativo)"),
@@ -166,34 +169,14 @@ class SvegliaDisattivaTool : AiTool<PampaiToolContext> {
   override val isAction = true
   override val needsConfirmation = true
 
-  override suspend fun describe(args: JsonObject, ctx: PampaiToolContext): ConfirmationText? {
-    val time = args.str("ora")?.let { Dates.parseTime(it) ?: return null }
-    val label = args.str("etichetta")
-    return ConfirmationText(
-      when {
-        time != null -> "Spegnere la sveglia delle ${"%02d:%02d".format(time.hour, time.minute)}?"
-        label != null -> "Spegnere la sveglia \"$label\"?"
-        args.str("quale") == "tutte" -> "Spegnere tutte le sveglie?"
-        else -> "Spegnere la prossima sveglia?"
-      },
-      null,
-    )
-  }
+  override suspend fun describe(args: JsonObject, ctx: PampaiToolContext): ConfirmationText? =
+    notices.alarm(args, ctx)?.question(ctx)
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
-    val time = args.str("ora")?.let { Dates.parseTime(it) ?: return badArguments(Dates.UNCLEAR_TIME) }
-    val confirmation = describe(args, ctx)!!
-    ctx.confirm(name, confirmation.title, confirmation.detail)?.let { return it }
-    val label = args.str("etichetta")
-    val intent = Intent(AlarmClock.ACTION_DISMISS_ALARM).putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-    when {
-      time != null -> intent.putExtra(AlarmClock.EXTRA_ALARM_SEARCH_MODE, AlarmClock.ALARM_SEARCH_MODE_TIME).putExtra(AlarmClock.EXTRA_HOUR, time.hour).putExtra(AlarmClock.EXTRA_MINUTES, time.minute)
-      label != null -> intent.putExtra(AlarmClock.EXTRA_ALARM_SEARCH_MODE, AlarmClock.ALARM_SEARCH_MODE_LABEL).putExtra(AlarmClock.EXTRA_MESSAGE, label)
-      args.str("quale") == "tutte" -> intent.putExtra(AlarmClock.EXTRA_ALARM_SEARCH_MODE, AlarmClock.ALARM_SEARCH_MODE_ALL)
-      else -> intent.putExtra(AlarmClock.EXTRA_ALARM_SEARCH_MODE, AlarmClock.ALARM_SEARCH_MODE_NEXT)
+    args.str("ora")?.let { Dates.parseTime(it) ?: return badArguments(Dates.UNCLEAR_TIME) }
+    return confirmClockStop(ctx, name, "Non riesco a verificare quale sveglia spegnere. Apri Orologio.") {
+      notices.alarm(args, ctx)
     }
-    if (!Device.launch(ctx, intent)) return ToolOutput.error("l'app Orologio di questo telefono non permette di spegnere le sveglie da fuori: apri l'app")
-    return ToolText.output { line("fatto", "richiesta inviata all'app Orologio (effetto non verificabile)") }
   }
 }
 
@@ -247,25 +230,21 @@ class TimerCreaTool : AiTool<PampaiToolContext> {
   }
 }
 
-class TimerEliminaTool : AiTool<PampaiToolContext> {
+class TimerEliminaTool internal constructor(private val notices: ClockNotifications) : AiTool<PampaiToolContext> {
+  constructor() : this(PampaiNotificationListener.Companion::clockNotifications)
+
   override val name = "timer_elimina"
   override val group: AiToolGroup = PampaiGroup.OROLOGIO
-  override val description = "Ferma e cancella un timer in corso nell'app Orologio (quello con un'etichetta, o l'unico attivo). Per \"ferma il timer\", \"togli il timer della pasta\"."
+  override val description = "Ferma un timer in corso se Orologio permette di identificarlo (quello con un'etichetta, o l'unico attivo). Per \"ferma il timer\", \"togli il timer della pasta\"."
   override val parameters = Schema.obj(mapOf("etichetta" to Schema.str("l'etichetta del timer (facoltativo: senza, quello attivo)")))
   override val isAction = true
   override val needsConfirmation = true
 
   override suspend fun describe(args: JsonObject, ctx: PampaiToolContext): ConfirmationText? =
-    ConfirmationText(args.str("etichetta")?.let { "Fermare il timer \"$it\"?" } ?: "Fermare il timer?", null)
+    notices.timer(args, ctx)?.question(ctx)
 
-  override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
-    val confirmation = describe(args, ctx)!!
-    ctx.confirm(name, confirmation.title, confirmation.detail)?.let { return it }
-    val intent = Intent(AlarmClock.ACTION_DISMISS_TIMER).putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-    args.str("etichetta")?.let { intent.putExtra(AlarmClock.EXTRA_MESSAGE, it) }
-    if (!Device.launch(ctx, intent)) return ToolOutput.error("l'app Orologio di questo telefono non permette di fermare i timer da fuori: apri l'app")
-    return ToolText.output { line("fatto", "richiesta inviata all'app Orologio (effetto non verificabile)") }
-  }
+  override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput =
+    confirmClockStop(ctx, name, "Non riesco a verificare quale timer fermare. Apri Orologio.") { notices.timer(args, ctx) }
 }
 
 /** Le durate come le dice la gente: "10 minuti", "1 ora e 30", "45 s", "1:30:00". */
