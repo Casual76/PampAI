@@ -14,24 +14,33 @@
       "ref": "main"
     },
     "stable": {
-      "version": "2.0.0",
-      "releaseDate": "2026-12-25",
-      "changelog": "PampAI 2.0.0: Aria tutta nuova, sul nuovo Fluid Engine 4.\n\n- **Chat rifatta.** Fino a tre chat insieme, ricerca che apre il messaggio trovato, fonti da toccare e schede al posto dei lunghi elenchi.\n- **«Oggi».** Una striscia nella pagina iniziale con le cose della giornata. Si spegne dalle impostazioni.\n- **Aria da ogni app.** Tieni premuto il tasto di accensione per il pop-up, oppure seleziona un testo e scegli «Chiedi ad Aria», Riassumi, Traduci o Spiega.\n- **La sua personalità e i tuoi ricordi.** Leggi e correggi come parla e che cosa ricorda di te. Puoi chiederle in chat di cambiare un'impostazione, e annullare.\n- **Campo nuovo.** Foto, documenti e file dal «+», dettatura col testo che compare mentre parli, risposte lette ad alta voce. Invio va a capo, si manda con la freccia.\n- **Consumi chiari.** Richieste e costi per servizio, limiti di spesa e l'opzione «Solo modelli gratuiti».\n\nDa sapere:\n- Serve una tua chiave di Groq, Gemini o OpenRouter. Le domande vanno al servizio che scegli.\n- Al primo avvio PampAI mette al sicuro una copia dell'archivio e lo aggiorna: chat e ricordi restano. Dopo non si può più tornare alla 1.4.0.\n- Il permesso nuovo è la fotocamera, per le foto dal «+». Android lo chiede solo quando la usi.",
-      "releaseTag": "stable-pampai-v2.0.0",
-      "apkAsset": "pampai-2.0.0.apk",
-      "sizeBytes": 43598517,
-      "sha256": "b9b2aca51cd88606f8126383c640dc41d9894a3cdf9a621769e99672848fdb90"
+      "version": "2.0.1",
+      "releaseDate": "2026-12-26",
+      "changelog": "PampAI 2.0.1: conferme e ricordi più sicuri.\n\n- **Il sì a voce vale solo se è un sì.** Prima, quando Aria chiedeva «Confermo?», bastava una frase con dentro «si» o «ok». Ora vale solo un sì chiaro. Le chiamate restano a voce; le azioni nelle altre app, le cancellazioni totali e «Dimentica» si confermano toccando lo schermo.\n- **«Dimentica» mostra che cosa sparisce.** Aria elenca i ricordi e toglie solo quelli. Prima «dimentica Roma» poteva togliere anche «romanzo».\n- **«Dimentica tutto» non tocca i ricordi nuovi**, nemmeno se lo fermi a metà.\n- **I promemoria** con le notifiche spente non spariscono più dalla pagina, e Aria te lo dice.\n- **Personalità e «Cosa ho cambiato»** non ripartono da zero se un file per un attimo non si apre.\n- **File al sicuro:** se ricominci con un archivio nuovo, quelli del vecchio restano.",
+      "releaseTag": "stable-pampai-v2.0.1",
+      "apkAsset": "pampai-2.0.1.apk",
+      "sizeBytes": 43598575,
+      "sha256": "a91f26720b87fdaccb112073ca9d8894195c06bcb78147e57b3a491293f926dd"
     },
     "beta": {
-      "version": "2.0.0",
-      "releaseDate": "2026-12-25",
-      "changelog": "PampAI 2.0.0: Aria tutta nuova, sul nuovo Fluid Engine 4.\n\n- **Chat rifatta.** Fino a tre chat insieme, ricerca che apre il messaggio trovato, fonti da toccare e schede al posto dei lunghi elenchi.\n- **«Oggi».** Una striscia nella pagina iniziale con le cose della giornata. Si spegne dalle impostazioni.\n- **Aria da ogni app.** Tieni premuto il tasto di accensione per il pop-up, oppure seleziona un testo e scegli «Chiedi ad Aria», Riassumi, Traduci o Spiega.\n- **La sua personalità e i tuoi ricordi.** Leggi e correggi come parla e che cosa ricorda di te. Puoi chiederle in chat di cambiare un'impostazione, e annullare.\n- **Campo nuovo.** Foto, documenti e file dal «+», dettatura col testo che compare mentre parli, risposte lette ad alta voce. Invio va a capo, si manda con la freccia.\n- **Consumi chiari.** Richieste e costi per servizio, limiti di spesa e l'opzione «Solo modelli gratuiti».\n\nDa sapere:\n- Serve una tua chiave di Groq, Gemini o OpenRouter. Le domande vanno al servizio che scegli.\n- Al primo avvio PampAI mette al sicuro una copia dell'archivio e lo aggiorna: chat e ricordi restano. Dopo non si può più tornare alla 1.4.0.\n- Il permesso nuovo è la fotocamera, per le foto dal «+». Android lo chiede solo quando la usi.",
-      "releaseTag": "stable-pampai-v2.0.0",
-      "apkAsset": "pampai-2.0.0.apk",
-      "sizeBytes": 43598517,
-      "sha256": "b9b2aca51cd88606f8126383c640dc41d9894a3cdf9a621769e99672848fdb90"
+      "version": "2.0.1",
+      "releaseDate": "2026-12-26",
+      "changelog": "PampAI 2.0.1: conferme e ricordi più sicuri.\n\n- **Il sì a voce vale solo se è un sì.** Prima, quando Aria chiedeva «Confermo?», bastava una frase con dentro «si» o «ok». Ora vale solo un sì chiaro. Le chiamate restano a voce; le azioni nelle altre app, le cancellazioni totali e «Dimentica» si confermano toccando lo schermo.\n- **«Dimentica» mostra che cosa sparisce.** Aria elenca i ricordi e toglie solo quelli. Prima «dimentica Roma» poteva togliere anche «romanzo».\n- **«Dimentica tutto» non tocca i ricordi nuovi**, nemmeno se lo fermi a metà.\n- **I promemoria** con le notifiche spente non spariscono più dalla pagina, e Aria te lo dice.\n- **Personalità e «Cosa ho cambiato»** non ripartono da zero se un file per un attimo non si apre.\n- **File al sicuro:** se ricominci con un archivio nuovo, quelli del vecchio restano.",
+      "releaseTag": "stable-pampai-v2.0.1",
+      "apkAsset": "pampai-2.0.1.apk",
+      "sizeBytes": 43598575,
+      "sha256": "a91f26720b87fdaccb112073ca9d8894195c06bcb78147e57b3a491293f926dd"
     },
     "history": [
+      {
+        "version": "2.0.0",
+        "releaseDate": "2026-12-25",
+        "changelog": "PampAI 2.0.0: Aria tutta nuova, sul nuovo Fluid Engine 4.\n\n- **Chat rifatta.** Fino a tre chat insieme, ricerca che apre il messaggio trovato, fonti da toccare e schede al posto dei lunghi elenchi.\n- **«Oggi».** Una striscia nella pagina iniziale con le cose della giornata. Si spegne dalle impostazioni.\n- **Aria da ogni app.** Tieni premuto il tasto di accensione per il pop-up, oppure seleziona un testo e scegli «Chiedi ad Aria», Riassumi, Traduci o Spiega.\n- **La sua personalità e i tuoi ricordi.** Leggi e correggi come parla e che cosa ricorda di te. Puoi chiederle in chat di cambiare un'impostazione, e annullare.\n- **Campo nuovo.** Foto, documenti e file dal «+», dettatura col testo che compare mentre parli, risposte lette ad alta voce. Invio va a capo, si manda con la freccia.\n- **Consumi chiari.** Richieste e costi per servizio, limiti di spesa e l'opzione «Solo modelli gratuiti».\n\nDa sapere:\n- Serve una tua chiave di Groq, Gemini o OpenRouter. Le domande vanno al servizio che scegli.\n- Al primo avvio PampAI mette al sicuro una copia dell'archivio e lo aggiorna: chat e ricordi restano. Dopo non si può più tornare alla 1.4.0.\n- Il permesso nuovo è la fotocamera, per le foto dal «+». Android lo chiede solo quando la usi.",
+        "releaseTag": "stable-pampai-v2.0.0",
+        "apkAsset": "pampai-2.0.0.apk",
+        "sizeBytes": 43598517,
+        "sha256": "b9b2aca51cd88606f8126383c640dc41d9894a3cdf9a621769e99672848fdb90"
+      },
       {
         "version": "1.4.0",
         "releaseDate": "2026-11-08",
