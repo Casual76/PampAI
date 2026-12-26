@@ -16,6 +16,7 @@ import dev.antigravity.fluidengine.ai.net.RateLimitInfo
 import dev.antigravity.fluidengine.ai.orchestrator.AskMode
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
+import dev.antigravity.fluidengine.ai.orchestrator.SwitchReason
 import dev.antigravity.fluidengine.ai.provider.ProviderFactory
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.pampa.pampai.core.assistant.chat.AriaFailureCase
@@ -289,7 +290,7 @@ class AnswerFailureBranchesTest {
       assertEquals(FailureKind.PROVIDER, result.failure)
       val saved = w.savedAnswer(cid)
       assertEquals(MessageStatus.FAILED, saved.status)
-      assertEquals(dev.antigravity.fluidengine.ai.orchestrator.SwitchReason.EMPTY_ANSWER, w.savedRun(cid, saved.id).failure?.reason)
+      assertEquals(SwitchReason.EMPTY_ANSWER, w.savedRun(cid, saved.id).failure?.reason)
       assertEquals("", saved.text)
       assertNull((w.states.last() as AssistantState.Failed).partial)
       sql.query("SELECT text FROM prima_dell_errore").use { it.moveToFirst() && "Controllo" in it.getString(0).orEmpty() }
@@ -351,6 +352,62 @@ class AnswerFailureBranchesTest {
     }
   }
 
+  /**
+   * 2.0.2 (R39.5) · Una risposta incompleta non e' una risposta: [attempts] chiamate al servizio, l'errore atteso, niente testo.
+   * [text] si ferma un secondo, cosi' le parole sono gia' su disco; [end] arriva tutto insieme e il flusso si chiude subito.
+   * E' il caso stretto: fra `Working` e l'errore non passa niente, e chi raccoglie lo stato ha ancora in mano `Answering`.
+   * Passa solo se il motore legge `live.value` al momento dell'errore.
+   */
+  private fun incomplete(text: String?, end: List<String>, attempts: Int, kind: FailureKind, reason: SwitchReason?) = runBlocking {
+    World(Service(200) { flow { text?.let { emit(chunk(it)); delay(1_000) }; end.forEach { emit(it) } } }.also { service = it }).use { w ->
+      val cid = w.conversation()
+      val result = withTimeout(60_000) { w.engine().execute(w.request(cid), 1) }
+      if (text != null) assertTrue("le parole si erano viste", w.states.any { it is AssistantState.Answering && text in it.partial })
+      assertNull(result.answer)
+      assertEquals(kind, result.failure)
+      assertEquals("chiamate: ${service.urls}", attempts, service.urls.count { "chat/completions" in it })
+      val saved = w.savedAnswer(cid)
+      assertEquals(MessageStatus.FAILED, saved.status)
+      assertEquals("il testo mostrato si ritira", "", saved.text)
+      assertNull((w.states.last() as AssistantState.Failed).partial)
+      val run = w.savedRun(cid, saved.id)
+      assertEquals(reason, run.failure?.reason)
+      assertTrue("nessuno strumento e' partito: ${run.tools}", run.tools.isEmpty())
+      assertEquals("niente torna al modello", false, w.repo.replaysInterrupted(saved.id))
+    }
+  }
+
+  @Test fun `tagliata due volte - errore del servizio e niente testo`() =
+    incomplete("Ho messo la sveglia alle", listOf(finish("length")), 2, FailureKind.PROVIDER, SwitchReason.EMPTY_ANSWER)
+
+  @Test fun `chiamata tagliata due volte - lo strumento non parte`() =
+    incomplete(null, listOf(TOOL_CALL, finish("length")), 2, FailureKind.PROVIDER, SwitchReason.EMPTY_ANSWER)
+
+  @Test fun `bloccata a meta - nessuna riprova e niente testo`() =
+    incomplete("Ecco come si fa:", listOf(finish("content_filter")), 1, FailureKind.BLOCKED, null)
+
+  /** `sveglia_crea` ha dei parametri e il suo `arguments` non arriva mai: niente sveglia, niente riprova. */
+  @Test fun `flusso chiuso dopo il nome dello strumento - nessuna riprova`() =
+    incomplete("Controllo subito quello che mi hai chiesto.", listOf(call("sveglia_crea", null)), 1, FailureKind.PROVIDER, SwitchReason.PARSE)
+
+  /** Il caso che non deve cambiare: gli argomenti ci sono tutti, manca solo la conferma. Lo strumento parte e la risposta arriva. */
+  @Test fun `flusso chiuso con gli argomenti completi - lo strumento parte`() = runBlocking {
+    val calls = java.util.concurrent.atomic.AtomicInteger()
+    World(Service(200) {
+      flow {
+        if (calls.incrementAndGet() == 1) emit(call("calcola", """{"espressione":"2+2"}"""))
+        else { emit(chunk("Fa 4.")); emit(STOP) }
+      }
+    }.also { service = it }).use { w ->
+      val cid = w.conversation()
+      val result = withTimeout(60_000) { w.engine().execute(w.request(cid), 1) }
+      assertEquals("Fa 4.", result.answer)
+      val saved = w.savedAnswer(cid)
+      assertEquals(MessageStatus.DONE, saved.status)
+      assertEquals(listOf("calcola"), w.savedRun(cid, saved.id).tools.map { it.name })
+    }
+  }
+
   // La rete finta che la prova in corso ha messo su (le prove girano una alla volta, ognuna ne ha una sua).
   private lateinit var service: Service
 
@@ -360,6 +417,32 @@ class AnswerFailureBranchesTest {
     private const val TOOL_CALL = """{"id":"prova","model":"prova","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"strumento_di_prova","arguments":"{}"}}]}}]}"""
     private const val TOOL_STOP = """{"id":"prova","model":"prova","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"""
     private const val STOP = """{"id":"prova","model":"prova","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"""
+
+    fun finish(reason: String) = """{"id":"prova","model":"prova","choices":[{"index":0,"delta":{},"finish_reason":"$reason"}]}"""
+
+    /** Il pezzo di stream con uno strumento; [arguments] null = il servizio ha mandato solo il nome. */
+    fun call(name: String, arguments: String?): String = kotlinx.serialization.json.buildJsonObject {
+      put("id", kotlinx.serialization.json.JsonPrimitive("prova"))
+      put("model", kotlinx.serialization.json.JsonPrimitive("prova"))
+      put("choices", kotlinx.serialization.json.buildJsonArray {
+        add(kotlinx.serialization.json.buildJsonObject {
+          put("index", kotlinx.serialization.json.JsonPrimitive(0))
+          put("delta", kotlinx.serialization.json.buildJsonObject {
+            put("tool_calls", kotlinx.serialization.json.buildJsonArray {
+              add(kotlinx.serialization.json.buildJsonObject {
+                put("index", kotlinx.serialization.json.JsonPrimitive(0))
+                put("id", kotlinx.serialization.json.JsonPrimitive("c1"))
+                put("type", kotlinx.serialization.json.JsonPrimitive("function"))
+                put("function", kotlinx.serialization.json.buildJsonObject {
+                  put("name", kotlinx.serialization.json.JsonPrimitive(name))
+                  arguments?.let { put("arguments", kotlinx.serialization.json.JsonPrimitive(it)) }
+                })
+              })
+            })
+          })
+        })
+      })
+    }.toString()
 
     /** Un pezzo dello stream con [content] (le virgolette e gli a capo scritti come JSON). */
     fun chunk(content: String): String = kotlinx.serialization.json.buildJsonObject {

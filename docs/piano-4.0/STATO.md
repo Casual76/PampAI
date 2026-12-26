@@ -20,6 +20,7 @@ Il piano è `piano.md` (approvato con le risposte di Alessio del 6/12). Qui si s
 | 21/12 | R39.1 | `v4.0.0-r39.1` (`03473870`) | **adottata su `main` locale** (`57584021`, dentro le unioni di .27a e .7b). È la base della revisione del 21/12. La R39.2 è in preparazione: per noi contano il tocco fuori dalle finestre e i tasti interi al 200% |
 | 22/12 | R39.2 | `v4.0.0-r39.2` (`7ee7333c`) | **adottata su `main` il 23/12** (dentro `fc4734ca`): il tocco fuori dalle finestre e i tasti del consiglio e degli avvisi sono quelli dell'engine |
 | 25/12 | R39.4 | `v4.0.0-r39.4` (`8ba111a7`) | **adottata sul ramo `f12/uscita-2.0.0`**: è l'engine con cui esce la 2.0.0 (contiene anche la R39.3). Nessuna firma tolta, moduli IA invariati. PampAI non usa l'Account Pampa: niente da nascondere. Una pagina coperta perde il fuoco e al ritorno la tastiera non riappare: PampAI la chiudeva già aprendo cronologia e impostazioni, e non la richiede. La copia di prova si chiama «PampAI prova» |
+| 26/12 | R39.5 | `engine-4.0.1` (`9d7dfcf2`, per ora solo in locale) | **adottata sul ramo `f13/uscita-2.0.2`**: solo correzioni, nessuna firma cambiata. Per PampAI contano: un ricordo scritto a mano lo cambia solo la persona (E-316); «Ricorda» vale per quello che la domanda mostrava, e se intanto è cambiato la domanda torna (E-317); un'azione arrivata in una risposta tagliata o bloccata non parte (A2, A3); leggere una chiave non la cancella mai (E-315); un file rovinato va accanto invece di sparire (E-320, E-321). La 2.0.1 resta sulla R39.4 |
 
 ## Richieste all'engine
 
