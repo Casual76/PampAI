@@ -34,6 +34,8 @@ import java.time.format.DateTimeFormatter
 internal class AospCalendar : ContentProvider() {
   // Le stesse prove fatte sul calendario vero di Android 17 sono in AospCalendarTest.
   val rows = linkedMapOf<Long, ContentValues>()
+  var primaryId = 1L
+  var primaryName = "Calendario di prova"
   val reminders = mutableListOf<ContentValues>()
   val attendees = mutableListOf<ContentValues>()
   val extended = mutableListOf<ContentValues>()
@@ -316,7 +318,14 @@ internal class AospCalendar : ContentProvider() {
     val keys = selection.orEmpty().split(" AND ").map { it.substringBefore(' ') }
     fun related(list: List<ContentValues>) = list.filter { row -> keys.withIndex().all { (i, key) -> row.getAsString(key) == selectionArgs!![i] } }.forEach { row -> cursor.addRow(cols.map { row.getAsString(it) }) }
     when {
-      uri == CalendarContract.Calendars.CONTENT_URI -> cursor.addRow(cols.map { if (it == CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL) CalendarContract.Calendars.CAL_ACCESS_OWNER else 1 })
+      uri == CalendarContract.Calendars.CONTENT_URI -> cursor.addRow(cols.map {
+        when (it) {
+          CalendarContract.Calendars._ID -> primaryId
+          CalendarContract.Calendars.CALENDAR_DISPLAY_NAME -> primaryName
+          CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL -> CalendarContract.Calendars.CAL_ACCESS_OWNER
+          else -> 1
+        }
+      })
       uri == Reminders.CONTENT_URI -> related(reminders)
       uri == CalendarContract.Attendees.CONTENT_URI -> related(attendees)
       uri == CalendarContract.ExtendedProperties.CONTENT_URI -> related(extended)

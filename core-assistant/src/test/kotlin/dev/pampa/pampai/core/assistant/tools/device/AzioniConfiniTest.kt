@@ -144,6 +144,28 @@ class AzioniConfiniTest {
     return ctx to reminderTimes
   }
 
+  @Test fun eventShowsNotesReminderAndTheActualCalendarBeforeWriting() = runBlocking {
+    val (ctx, _) = context(duringConfirm = {
+      assertTrue(calendar.writes.isEmpty())
+      calendar.primaryId = 8L
+      calendar.primaryName = "Sport"
+    })
+    val tool = EventoCreaTool()
+    val fields = args("titolo" to "Lettura", "inizio" to "2027-01-08 08:00", "luogo" to "Biblioteca",
+      "note" to "Porta il libro", "promemoria_minuti" to 15)
+    val preview = tool.describe(fields, ctx)!!
+    tool.run(fields, ctx)
+    val question = asked.single().second
+    for (value in listOf("Biblioteca", "Porta il libro", "15 minuti prima", "Calendario di prova")) {
+      assertTrue(question, question.contains(value))
+      assertTrue(preview.detail.orEmpty().contains(value))
+    }
+    val event = calendar.rows.values.last()
+    assertEquals(1L, event.getAsLong(Events.CALENDAR_ID).toLong())
+    assertEquals("Porta il libro", event.getAsString(Events.DESCRIPTION))
+    assertEquals(15, calendar.reminders.single().getAsInteger(CalendarContract.Reminders.MINUTES).toInt())
+  }
+
   @Test fun snoozeNeedsExplicitMinutes() = runBlocking {
     val (ctx, _) = context()
     val tool = SvegliaPosticipaTool()
