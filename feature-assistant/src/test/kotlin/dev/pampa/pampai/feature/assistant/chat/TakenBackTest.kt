@@ -25,6 +25,9 @@ import dev.pampa.pampai.core.assistant.runtime.QueuedRequest
 import dev.pampa.pampai.core.assistant.runtime.TurnQueue
 import dev.pampa.pampai.core.assistant.runtime.closeCancelledTurn
 import dev.pampa.pampai.core.assistant.tools.Surface
+import dev.pampa.pampai.core.assistant.voice.SttResult
+import dev.pampa.pampai.core.assistant.voice.SttSource
+import dev.pampa.pampai.core.assistant.voice.SttState
 import dev.pampa.pampai.feature.assistant.history.HistoryViewModel
 import dev.pampa.pampai.feature.assistant.history.HistorySearch
 import dev.pampa.pampai.feature.assistant.history.chatRows
@@ -66,10 +69,15 @@ class TakenBackTest {
   private val context: Context get() = ApplicationProvider.getApplicationContext()
   private fun idle() = shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(20))
 
-  private fun withRuntime(ctx: Context = context, spoken: String? = null, block: suspend (AssistantRuntime, ConversationsRepository, PampaiDatabase) -> Unit) = runBlocking {
+  private fun withRuntime(
+    ctx: Context = context, spoken: String? = null,
+    duringListen: (suspend (MutableStateFlow<SttState>) -> SttResult?)? = null,
+    block: suspend (AssistantRuntime, ConversationsRepository, PampaiDatabase) -> Unit,
+  ) = runBlocking {
     val db = androidx.room.Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
     val repo = ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(),
       kotlinx.serialization.json.Json, db)
+    val mic = MutableStateFlow<SttState>(SttState.Idle)
     val runtime = AssistantRuntime(
       context = ctx,
       settingsStore = mockk(relaxed = true) { every { settings } returns MutableStateFlow(dev.antigravity.fluidengine.ai.keys.AiSettings()) },
@@ -85,9 +93,11 @@ class TakenBackTest {
         dev.antigravity.fluidengine.ai.orchestrator.AiConfirmationGate(), mockk(relaxed = true)),
       conversations = repo,
       stt = mockk(relaxed = true) {
-        every { state } returns MutableStateFlow(dev.pampa.pampai.core.assistant.voice.SttState.Idle)
+        every { state } returns mic
         every { micLevel } returns MutableStateFlow(dev.antigravity.fluidengine.ai.orchestrator.MicLevel())
-        coEvery { listen(any(), any(), any(), any()) } returns spoken?.let { dev.pampa.pampai.core.assistant.voice.SttResult(it, dev.pampa.pampai.core.assistant.voice.SttSource.entries.first(), 1.0) }
+        coEvery { listen(any(), any(), any(), any()) } coAnswers {
+          if (duringListen != null) duringListen(mic) else spoken?.let { SttResult(it, SttSource.entries.first(), 1.0) }
+        }
       },
       speaker = mockk(relaxed = true) {
         every { speaking } returns MutableStateFlow(false)
@@ -292,6 +302,78 @@ class TakenBackTest {
   }
   @Test fun spokenRefusedNew() = spokenRefused(false)
   @Test fun spokenRefusedSaved() = spokenRefused(true)
+
+  private enum class VoiceEnd { CANCEL, SILENCE, NOTHING, ERROR, SENT, REFUSED, CROPPED }
+
+  @Test fun cancellingVoiceKeepsThePhoto() = voiceWithPhoto(VoiceEnd.CANCEL)
+  @Test fun initialSilenceKeepsThePhoto() = voiceWithPhoto(VoiceEnd.SILENCE)
+  @Test fun noWordsKeepThePhoto() = voiceWithPhoto(VoiceEnd.NOTHING)
+  @Test fun transcriptionFailureKeepsThePhoto() = voiceWithPhoto(VoiceEnd.ERROR)
+  @Test fun spokenQuestionTakesThePhotoOnce() = voiceWithPhoto(VoiceEnd.SENT)
+  @Test fun refusedServiceLeavesThePhotoOnlyInTheBubble() = voiceWithPhoto(VoiceEnd.REFUSED)
+  @Test fun voiceCannotSendThePhotoBeforeItsCrop() = voiceWithPhoto(VoiceEnd.CROPPED)
+
+  private fun voiceWithPhoto(end: VoiceEnd) {
+    val entered = CompletableDeferred<Unit>()
+    val finish = CompletableDeferred<Unit>()
+    val door = object : android.content.ContextWrapper(context) {
+      override fun startForegroundService(service: android.content.Intent): android.content.ComponentName? =
+        if (end == VoiceEnd.REFUSED) throw IllegalStateException("dietro") else super.startForegroundService(service)
+    }
+    withRuntime(door, duringListen = { mic ->
+      entered.complete(Unit)
+      finish.await()
+      when (end) {
+        VoiceEnd.SILENCE -> { mic.value = SttState.InitialSilence; null }
+        VoiceEnd.NOTHING -> null
+        VoiceEnd.ERROR -> { mic.value = SttState.Transcribing(null); throw java.io.IOException("trascrizione") }
+        else -> SttResult("Guarda qui", SttSource.entries.first(), 1.0)
+      }
+    }) { runtime, repo, _ ->
+      val id = savedChat(repo)
+      runtime.selectConversation(id)
+      val f = vmOn(runtime, repo, id)
+      f.vm.field = ComposerState("Bozza da finire")
+      assertTrue(f.vm.acceptHandoff(DraftHandoffs.put(DraftHandoff(id, "", listOf(photo), null)), id))
+      f.vm.markNextShare()
+      val original = tray(f).single()
+      idle()
+      f.vm.startVoice()
+      kotlinx.coroutines.withTimeout(5_000) {
+        while (!entered.isCompleted) { idle(); kotlinx.coroutines.delay(5) }
+      }
+      assertTrue(runtime.state.value is AssistantState.Listening)
+      if (end == VoiceEnd.SENT) assertEquals("ancora nel campo mentre ascolta", listOf(original), tray(f))
+      if (end == VoiceEnd.CANCEL) f.vm.cancelVoice()
+      if (end == VoiceEnd.CROPPED) f.vm.replaceAttachment(0, crop)
+      finish.complete(Unit)
+      kotlinx.coroutines.withTimeout(5_000) {
+        while (runtime.state.value is AssistantState.Listening || runtime.state.value == AssistantState.Transcribing) {
+          idle()
+          kotlinx.coroutines.delay(5)
+        }
+        if (end == VoiceEnd.REFUSED) while (unsent(runtime).isEmpty()) { idle(); kotlinx.coroutines.delay(5) }
+      }
+      idle()
+      assertEquals("Bozza da finire", f.vm.field?.text)
+      assertTrue(runtime.liveTrack.value.queued.isEmpty())
+      if (end == VoiceEnd.SENT || end == VoiceEnd.REFUSED) {
+        val question = if (end == VoiceEnd.SENT) checkNotNull(runtime.takePendingRequest()) else unsent(runtime).single()
+        assertEquals(AskMode.VOICE, question.request.mode)
+        assertEquals("share", question.request.source)
+        assertEquals(listOf(original), question.request.attachments)
+        assertTrue(tray(f).isEmpty())
+      } else {
+        assertEquals(listOf(if (end == VoiceEnd.CROPPED) crop else original), tray(f))
+        assertEquals("share", f.vm.currentDraftSource())
+        assertTrue(unsent(runtime).isEmpty())
+        if (end == VoiceEnd.CANCEL || end == VoiceEnd.SILENCE) assertEquals(AssistantState.Idle, runtime.state.value)
+        if (end == VoiceEnd.ERROR) assertTrue(runtime.state.value is AssistantState.Failed)
+        if (end == VoiceEnd.NOTHING) assertEquals(AssistantState.HeardNothing, runtime.state.value)
+      }
+      assertEquals(null, runtime.takePendingRequest())
+    }
+  }
 
   /** X, un suggerimento della pagina vuota (tornata vuota), poi un'altra chat. */
   @Test fun crossThenSuggestionThenLeave() = withRuntime { runtime, repo, _ ->

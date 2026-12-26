@@ -8,6 +8,7 @@ import dev.antigravity.fluidengine.ai.provider.ModelTier
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ui.haptics.FluidHapticEvent
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
+import dev.pampa.pampai.core.assistant.chat.ChatLeftovers
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -19,6 +20,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -172,9 +174,81 @@ class WebPillVmTest {
     }
   }
 
+  @Test fun cameraDeliveryOutlivesThePageAndArrivesOnce() {
+    val f = watched(ChatVmFixture(context))
+    val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val bytes = byteArrayOf(11, 12, 13)
+    val file = AttachmentFiles.newCameraFile(context).apply { writeBytes(bytes) }
+    val camera = f.vm.camera
+    try {
+      SlowProvider.gate = gate
+      SlowProvider.file = file
+      org.robolectric.Robolectric.setupContentProvider(SlowProvider::class.java, "pampai.prova.lento")
+      camera.start(AttachmentFiles.CameraCapture(file, Uri.parse("content://pampai.prova.lento/foto.jpg")))
+      val page = scope.launch { camera.result(true); kotlinx.coroutines.awaitCancellation() }
+      val job = requireNotNull(camera.delivery?.job)
+      val deadline = System.currentTimeMillis() + 3_000
+      while (!SlowProvider.entered && System.currentTimeMillis() < deadline) Thread.sleep(10)
+      assertTrue(SlowProvider.entered)
+      f.vm.onChatHidden(changingConfigurations = true)
+      page.cancel()
+      f.vm.onChatVisible()
+      camera.result(true)
+      assertSame(job, camera.delivery?.job)
+      assertTrue(ChatLeftovers(context).clearAll())
+      assertTrue(file.exists())
+      gate.complete(Unit)
+      runBlocking { kotlinx.coroutines.withTimeout(5_000) { job.join() } }
+      val photo = f.vm.state.value.attachments.single()
+      assertEquals(AttachmentKind.IMAGE, photo.kind)
+      assertArrayEquals(bytes, photo.bytes)
+      assertFalse(file.exists())
+    } finally {
+      gate.complete(Unit)
+      camera.discard()
+      SlowProvider.reset()
+    }
+  }
+
+  @Test fun trayFilledWhileCameraWasOpenKeepsTheShotForRetry() {
+    val f = watched(ChatVmFixture(context))
+    val camera = f.vm.camera
+    val file = AttachmentFiles.newCameraFile(context).apply { writeBytes(byteArrayOf(3, 5)) }
+    camera.start(AttachmentFiles.CameraCapture(file, Uri.fromFile(file)))
+    try {
+      val other = File(context.cacheDir, "aggiunta.txt").apply { writeText("prova") }
+      repeat(5) { assertTrue(runBlocking { f.vm.attachNow(Uri.fromFile(other)) }) }
+      camera.result(true)
+      assertTrue(file.exists())
+      assertEquals(5, f.vm.state.value.attachments.size)
+      f.vm.removeAttachment(0)
+      camera.retry()
+      runBlocking { requireNotNull(camera.delivery?.job).join() }
+      assertArrayEquals(byteArrayOf(3, 5), f.vm.state.value.attachments.last().bytes)
+      assertFalse(file.exists())
+    } finally {
+      camera.discard()
+    }
+  }
+
+  @Test fun failedCameraReadKeepsTheFileUntilDiscard() {
+    val camera = watched(ChatVmFixture(context)).vm.camera
+    val file = AttachmentFiles.newCameraFile(context).apply { writeBytes(byteArrayOf(7)) }
+    val missing = Uri.fromFile(File(context.cacheDir, "assente.jpg"))
+    camera.start(AttachmentFiles.CameraCapture(file, missing))
+    camera.result(true)
+    runBlocking { requireNotNull(camera.delivery?.job).join() }
+    assertTrue(camera.pending)
+    assertTrue(ChatLeftovers(context).clearAll())
+    assertTrue(file.exists())
+    camera.discard()
+    assertFalse(file.exists())
+    assertFalse(camera.pending)
+  }
+
   class SlowProvider : android.content.ContentProvider() {
     override fun onCreate() = true
-    override fun getType(uri: Uri) = "text/plain"
+    override fun getType(uri: Uri) = if (uri.lastPathSegment == "foto.jpg") "image/jpeg" else "text/plain"
     override fun query(
       uri: Uri, projection: Array<out String>?, selection: String?, args: Array<out String>?, sort: String?,
     ): android.database.Cursor = android.database.MatrixCursor(projection ?: arrayOf(android.provider.OpenableColumns.DISPLAY_NAME)).apply {

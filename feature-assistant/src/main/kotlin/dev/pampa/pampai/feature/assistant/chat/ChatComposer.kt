@@ -99,6 +99,7 @@ import dev.antigravity.fluidengine.editor.rememberFluidImageCropperState
 import dev.antigravity.fluidengine.media.FluidAttachmentPanelHost
 import dev.antigravity.fluidengine.media.FluidAttachmentPanelState
 import dev.antigravity.fluidengine.media.FluidDeliveryThumbnailEffect
+import dev.antigravity.fluidengine.media.FluidDeliveryThumbnailPhase
 import dev.antigravity.fluidengine.media.FluidDeliveryThumbnailState
 import dev.antigravity.fluidengine.media.FluidMediaSource
 import dev.antigravity.fluidengine.media.FluidMediaSources
@@ -128,6 +129,7 @@ import dev.antigravity.fluidengine.ui.fluid.rememberFluidGlassModalHostState
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidPasteOffer
 import dev.antigravity.fluidengine.ui.fluid.rememberGlassBackdrop
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
+import dev.pampa.pampai.core.assistant.chat.ChatPhotoFiles
 import dev.pampa.pampai.core.assistant.chat.ComposerActionKind
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.core.assistant.db.Message
@@ -323,6 +325,7 @@ internal class ComposerActions(
   /** Un tocco su «Riassumi», «Traduci» o «Spiega»: manda, e torna falso se non è partita (come [onSend]). */
   val onAsk: suspend (SharedAsk) -> Boolean = { true },
   val onRemoveShared: () -> Unit = {},
+  val camera: CameraShot? = null,
 )
 
 /** Le sorgenti delle altre app per il «+» (MyCloud Gallery quando espone il contratto, stessa firma). */
@@ -360,7 +363,7 @@ internal class ChatPlus internal constructor(
   internal var hosted by mutableStateOf(false)
 
   /** Allega [uri]; una foto mostra la sua consegna nel vassoio finche' non arriva l'esito. */
-  fun attach(uri: Uri, remoteKey: String? = null, onSettled: (() -> Unit)? = null) {
+  fun attach(uri: Uri, remoteKey: String? = null) {
     if (remoteKey != null && (remoteKey in remotePending || remoteLinks.any { it.first == remoteKey } ||
         pendingLink.any { !it.cancelled && it.key == remoteKey })) return
     val delivery = FieldDelivery(uri, image = isImage(context, uri), remoteKey = remoteKey)
@@ -385,7 +388,6 @@ internal class ChatPlus internal constructor(
         if (!delivery.image) deliveries -= delivery
       } finally {
         if (remoteKey != null && remoteJobs[remoteKey] === delivery.job) remoteJobs.remove(remoteKey)
-        onSettled?.invoke()
       }
     }
     delivery.job = job
@@ -533,31 +535,26 @@ internal fun ChatPlusHost(
   val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> uris.forEach(plus::attach) }
   // La foto intera, non l'anteprima: il file lo riempie l'app della fotocamera e poi passa dalla via degli allegati, che la
   // rimpicciolisce. Con CAMERA dichiarato (lo scanner) Android chiede il permesso anche per ACTION_IMAGE_CAPTURE.
-  var cameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
-  var cameraPath by rememberSaveable { mutableStateOf<String?>(null) }
-  val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
-    val uri = cameraUri
-    val path = cameraPath
-    cameraUri = null
-    cameraPath = null
-    if (saved && uri != null) {
-      plus.attach(uri, onSettled = { path?.let { File(it).delete() } })
-    } else {
-      path?.let { File(it).delete() }
+  val camera = actions.camera
+  val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { camera?.result(it) }
+  fun hasRoom(): Boolean {
+    if (state.attachments.size >= ChatViewModel.MAX_ATTACHMENTS) {
+      actions.onNotice("Al massimo ${ChatViewModel.MAX_ATTACHMENTS} allegati per messaggio.")
+      return false
     }
+    return true
   }
-  val openCamera: () -> Unit = {
+  fun openCamera() {
+    if (!hasRoom() || camera == null) return
+    if (camera.pending) return camera.retry()
     val capture = runCatching { AttachmentFiles.newCameraCapture(context) }.getOrNull()
     if (capture == null) {
       actions.onNotice(CAMERA_UNAVAILABLE)
     } else {
-      cameraUri = capture.uri
-      cameraPath = capture.file.absolutePath
+      camera.start(capture)
       val launched = runCatching { cameraLauncher.launch(capture.uri); true }.getOrDefault(false)
       if (!launched) {
-        capture.file.delete()
-        cameraUri = null
-        cameraPath = null
+        camera.result(false)
         actions.onNotice(CAMERA_UNAVAILABLE)
       }
     }
@@ -597,8 +594,8 @@ internal fun ChatPlusHost(
         onPage = { page = it },
         onCamera = {
           panel.close()
-          if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) openCamera()
-          else runCatching { cameraPermission.launch(Manifest.permission.CAMERA) }
+          if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED || camera?.pending == true) openCamera()
+          else if (hasRoom()) runCatching { cameraPermission.launch(Manifest.permission.CAMERA) }
         },
         onPhotos = {
           panel.close()
@@ -795,7 +792,7 @@ internal fun Composer(
   // Una proposta alla volta: con un testo di un'altra app in attesa, i tasti incolla aspettano.
   val offerImage = pasteImage.available && shared == null
   val offerLink = pasteLink.available && shared == null
-  val hasPills = editing != null || state.attachments.isNotEmpty() || plus.deliveries.isNotEmpty() || chosenPlugin != null ||
+  val hasPills = editing != null || state.attachments.isNotEmpty() || plus.deliveries.isNotEmpty() || actions.camera?.delivery != null || chosenPlugin != null ||
     settingsPill != null || model.webSearch || hintVisible || offerImage || offerLink || shared != null
   val hasInput = text.isNotBlank() || state.attachments.isNotEmpty() || shared != null
   // I tre tasti sul testo in attesa: solo in una chat nuova, col campo vuoto, e se Aria può rispondere (se no c'è [settingsPill]).
@@ -854,6 +851,20 @@ internal fun Composer(
       plus.deliveries.forEach { delivery ->
         key(delivery) {
           DeliveryTile(delivery, onCancel = { plus.cancelDelivery(delivery) }) { plus.deliveries -= delivery }
+        }
+      }
+      actions.camera?.let { camera ->
+        camera.delivery?.let { delivery ->
+          key(delivery) {
+            if (delivery.state.phase == FluidDeliveryThumbnailPhase.Failed) {
+              FluidComposerAttachment(label = "Riprova ad allegare la foto", onRemove = camera::discard,
+                removeDescription = "Scarta la foto", onOpen = camera::retry) {
+                Icon(Icons.Rounded.BrokenImage, contentDescription = null, modifier = Modifier.align(Alignment.Center))
+              }
+            } else {
+              DeliveryTile(delivery, onCancel = camera::discard) { camera.finished(delivery) }
+            }
+          }
         }
       }
       state.attachments.forEachIndexed { index, attachment ->
@@ -1033,7 +1044,7 @@ internal fun CropDialog(
       onNotice(CROP_OPEN_FAILED)
       onDismiss()
     } finally {
-      created?.delete()
+      created?.let(ChatPhotoFiles::finish)
     }
   }
   val readySource = source ?: return
@@ -1109,7 +1120,7 @@ internal suspend fun exportCrop(cropper: FluidImageEditorState, attachment: Pend
   val bytes = withContext(Dispatchers.IO) { target.readBytes() }
   PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", attachment.name, bytes)
 } finally {
-  target.delete()
+  ChatPhotoFiles.finish(target)
 }
 
 /** Le righe che il campo prende comunque, se stanno sotto il velo. */

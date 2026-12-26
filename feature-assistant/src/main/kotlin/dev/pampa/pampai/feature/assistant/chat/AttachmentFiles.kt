@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import dev.pampa.pampai.core.assistant.chat.ChatPhotoFiles
 import dev.pampa.pampai.core.assistant.db.Attachment
 import java.io.File
 
@@ -18,34 +19,33 @@ internal object AttachmentFiles {
 
   /** Prepara il file temporaneo e il relativo Uri per la fotocamera. */
   fun newCameraCapture(context: Context): CameraCapture {
-    val dir = File(context.cacheDir, "camera").apply { mkdirs() }
-    // Le foto di prima non servono piu': sono gia' state copiate negli allegati o scartate.
-    dir.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 60 * 60 * 1000L }?.forEach { it.delete() }
-    val file = File(dir, "foto-${System.currentTimeMillis()}.jpg")
-    return CameraCapture(file, FileProvider.getUriForFile(context, authority(context), file))
+    val file = newCameraFile(context)
+    return try {
+      CameraCapture(file, FileProvider.getUriForFile(context, authority(context), file))
+    } catch (e: Exception) {
+      ChatPhotoFiles.finish(file)
+      throw e
+    }
   }
 
-  /** Un file vuoto per la fotocamera, in cache: l'app che scatta ci scrive la foto intera. */
-  fun newCameraUri(context: Context): Uri = newCameraCapture(context).uri
+  fun newCameraFile(context: Context): File = ChatPhotoFiles.create(File(context.cacheDir, "camera"), "foto-")
 
   /**
    * F12.pampai.6c (P-06) · La foto allegata da ritagliare, scritta in cache cosi' com'e' (i byte gia' pronti per il modello):
    * l'editor la legge da qui e non la cambia. Null se non si riesce a scriverla.
    */
   fun cropSource(context: Context, bytes: ByteArray): File? = runCatching {
-    val dir = cropDir(context)
-    File(dir, "originale-${System.nanoTime()}.jpg").apply { writeBytes(bytes) }
+    val file = ChatPhotoFiles.create(File(context.cacheDir, "ritagli"), "originale-")
+    try {
+      file.apply { writeBytes(bytes) }
+    } catch (e: Exception) {
+      ChatPhotoFiles.finish(file)
+      throw e
+    }
   }.getOrNull()
 
   /** F12.pampai.6c (P-06) · Il file nuovo, in cache, dove l'editor salva il ritaglio: mai quello di partenza. */
-  fun newCropFile(context: Context): File = File(cropDir(context), "ritaglio-${System.nanoTime()}.jpg")
-
-  /** La cartella dei ritagli: quelli di piu' di un'ora fa sono gia' negli allegati o scartati. */
-  private fun cropDir(context: Context): File {
-    val dir = File(context.cacheDir, "ritagli").apply { mkdirs() }
-    dir.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 60 * 60 * 1000L }?.forEach { it.delete() }
-    return dir
-  }
+  fun newCropFile(context: Context): File = ChatPhotoFiles.create(File(context.cacheDir, "ritagli"), "ritaglio-")
 
   /**
    * Il nome con cui un allegato si mostra: `DISPLAY_NAME` del fornitore se e' un nome vero, altrimenti il ripiego di sempre

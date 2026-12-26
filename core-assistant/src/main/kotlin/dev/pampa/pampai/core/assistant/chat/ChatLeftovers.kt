@@ -62,7 +62,7 @@ class ChatLeftovers internal constructor(private val context: Context, private v
   /** Toglie [target] e torna i file che sono rimasti. */
   private fun remove(target: File): List<File> {
     if (!target.exists()) return emptyList()
-    return target.walkBottomUp().filter { !delete(it) && it.isFile && it.exists() }.toList()
+    return target.walkBottomUp().filter { !ChatPhotoFiles.deleteIfIdle(it, delete) && it.isFile && it.exists() }.toList()
   }
 
   private fun report(live: Boolean, left: List<File>): Boolean {

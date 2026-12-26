@@ -331,6 +331,15 @@ class ChatViewModel @Inject constructor(
   private val incomingShare = MutableStateFlow<IncomingShare?>(null)
   internal val incoming: StateFlow<IncomingShare?> = incomingShare
 
+  /** Una notifica o il pop-up lasciano la bozza dov'è finché la persona non sceglie di cambiare chat. */
+  internal fun confirmSwitch(target: Long?): IncomingShare? {
+    val id = if (target != null && target < 0) runtime.resolveChat(target) ?: return null else target
+    if (id != null && id == runtime.liveTrack.value.pageKey) return null
+    val unsent = unsentHere()
+    val temporary = state.value.temporary && !state.value.isBlank
+    return if (unsent || temporary) IncomingShare(null, emptyList(), unsent, temporary) else null
+  }
+
   /**
    * Un testo o dei file da un'altra app («Condividi con Aria», «Chiedi ad Aria»). Vanno in una chat nuova; se nel campo c'è
    * qualcosa di non inviato, o la chat aperta è temporanea e sparirebbe, prima si chiede ([addIncoming], [openIncoming]). Se si
@@ -351,7 +360,8 @@ class ChatViewModel @Inject constructor(
 
   /** Vero se nel campo, o a voce, c'è qualcosa che una chat nuova farebbe perdere. */
   private fun unsentHere(): Boolean = field?.let { it.text.isNotBlank() || it.editing != null } == true ||
-    pendingAttachments.value.isNotEmpty() || sharedText.value != null || handoffDraft.value != null || landing.any { it.isActive } || dictating()
+    pendingAttachments.value.isNotEmpty() || camera.pending || sharedText.value != null || handoffDraft.value != null ||
+      landing.any { it.isActive } || dictating()
 
   /** Vero se la persona sta dettando in questa chat, o la sua voce sta ancora diventando testo. */
   private fun dictating(): Boolean {
@@ -576,6 +586,7 @@ class ChatViewModel @Inject constructor(
   val preparingVoice = voicePreparation.preparing
 
   private val pendingAttachments = MutableStateFlow<List<PendingAttachment>>(emptyList())
+  internal val camera = CameraShot(viewModelScope, savedStateHandle, ::attachNow)
   // Le richieste consegnate al campo con la X. Servono anche a togliere dal vassoio le foto di una chat
   // appena cancellata, quando il runtime ha già dimenticato la domanda. Android salva solo i gettoni.
   private var taken = emptyList<QueuedRequest>()
@@ -1614,8 +1625,15 @@ class ChatViewModel @Inject constructor(
     val epoch = composerEpoch.value
     // C11: la voce parla sopra una bozza condivisa (e i suoi allegati): la domanda a voce porta la stessa provenienza.
     val source = if (sharedText.value != null) SOURCE_SHARE else draftSource
-    fun stillOwned() = epoch == composerEpoch.value && id == runtime.activeConversationId.value &&
-      !runtime.isBusy && stillInTray(attached) && !state.value.blockedByConsent
+    fun sameDraft() = epoch == composerEpoch.value && id == runtime.activeConversationId.value &&
+      stillInTray(attached) && !state.value.blockedByConsent
+    fun stillOwned() = !runtime.isBusy && sameDraft()
+    fun takeAttachments(): Boolean {
+      if (!sameDraft()) return false
+      pendingAttachments.value -= attached.toSet()
+      if (!hasComposerText && field?.text.isNullOrBlank()) draftLeft(source)
+      return true
+    }
     var admitted = false
     voicePreparation.start(preflight = {
       val request = AssistantRequest(id, "", AskMode.VOICE, attached, modelPolicy = policy, source = source)
@@ -1623,10 +1641,10 @@ class ChatViewModel @Inject constructor(
       catch (e: kotlinx.coroutines.CancellationException) { throw e }
       catch (e: Exception) { notices.emit(e.message ?: "Bozza conservata") }
     }, stillOwned = { admitted && stillOwned() }, listen = {
-      leaveField(sent = emptyList(), attachments = attached)
       // R11: azzera `draftSource` solo se il composer non trattiene testo condiviso; se resta testo nel campo, resta `share`.
-      if (!hasComposerText) draftLeft(source)
-      runtime.startListening(id, Surface.APP, attached, temporary = temporaryNext.value, modelPolicy = policy, source = source)
+      if (attached.isEmpty() && !hasComposerText) draftLeft(source)
+      runtime.startListening(id, Surface.APP, attached, temporary = temporaryNext.value, modelPolicy = policy, source = source,
+        takeAttachments = if (attached.isEmpty()) null else ::takeAttachments)
     })
   }
 
@@ -1997,6 +2015,7 @@ class ChatViewModel @Inject constructor(
   internal val composerEpoch = MutableStateFlow(savedStateHandle.get<Long>(KEY_COMPOSER_EPOCH) ?: 0L)
   private fun clearComposer() {
     leaveField()
+    camera.discard()
     textPreparationGeneration++
     voicePreparation.cancel()
     composerEpoch.value++
@@ -2224,6 +2243,7 @@ class ChatViewModel @Inject constructor(
   }
 
   override fun onCleared() {
+    camera.discard()
     runtime.chatShown(this, false)
     leaveField()
     // Riaperta PampAI prima che questa Activity finisse, la chat aperta e la temporanea sono già della nuova, anche se un dialogo la copre.

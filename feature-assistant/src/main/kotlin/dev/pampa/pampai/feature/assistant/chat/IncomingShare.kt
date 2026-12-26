@@ -55,7 +55,7 @@ internal data class IncomingShare(val text: SharedText?, val files: List<Uri>, v
 
 /** Dove mettere quello che arriva da un'altra app, se una chat nuova farebbe perdere qualcosa. Chiudendo, si scarta. */
 @Composable
-internal fun IncomingShareSheet(incoming: IncomingShare?, onAdd: () -> Unit, onOpen: () -> Unit, onDismiss: () -> Unit) {
+internal fun IncomingShareSheet(incoming: IncomingShare?, onAdd: (() -> Unit)?, onOpen: () -> Unit, onDismiss: () -> Unit) {
   // Mentre il foglio esce, le sue parole restano quelle di prima.
   var last by remember { mutableStateOf(incoming) }
   SideEffect { if (incoming != null) last = incoming }
@@ -72,9 +72,11 @@ internal fun IncomingShareSheet(incoming: IncomingShare?, onAdd: () -> Unit, onO
       actions = { FluidButton(IncomingShare.CANCEL, onClick = onDismiss, style = FluidButtonStyle.Tinted, fillWidth = true) },
     ) {
       FluidListGroup(glass = true) {
-        FluidListRow(title = IncomingShare.ADD, subtitle = IncomingShare.ADD_DETAIL, onClick = onAdd)
-        FluidListDivider()
-        FluidListRow(title = IncomingShare.OPEN, subtitle = shown.loses, onClick = onOpen)
+        if (onAdd != null) {
+          FluidListRow(title = IncomingShare.ADD, subtitle = IncomingShare.ADD_DETAIL, onClick = onAdd)
+          FluidListDivider()
+        }
+        FluidListRow(title = if (onAdd == null) "Apri la chat" else IncomingShare.OPEN, subtitle = shown.loses, onClick = onOpen)
       }
     }
   }
