@@ -9,6 +9,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -41,8 +42,13 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Screenshot
+import dev.antigravity.fluidengine.aiui.chat.FluidComposerPill
 import dev.antigravity.fluidengine.aiui.chat.FluidGlassRoundButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -61,6 +67,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.drawWithContent
@@ -73,6 +80,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.platform.LocalDensity
@@ -83,11 +91,13 @@ import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.fluidengine.ai.orchestrator.AnswerChip
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
@@ -115,12 +125,15 @@ import dev.antigravity.fluidengine.ui.fluid.glassBackdropSource
 import dev.antigravity.fluidengine.ui.fluid.glassSurface
 import dev.antigravity.fluidengine.ui.fluid.rememberGlassBackdrop
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
+import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.core.assistant.prompt.AriaChips
+import dev.pampa.pampai.feature.assistant.chat.ATTACHMENT_TAG
 import dev.pampa.pampai.feature.assistant.chat.AriaSessionMark
 import dev.pampa.pampai.feature.assistant.chat.AttachmentTile
 import dev.pampa.pampai.feature.assistant.chat.FIELD_VERTICAL_PADDING
 import dev.pampa.pampai.feature.assistant.chat.ScreenAwake
 import dev.pampa.pampai.feature.assistant.chat.fieldLinesBelowVeil
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.combine
 
@@ -417,8 +430,16 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
       // N-3: evita doppioni con `ExchangeHeader` (ora liveRegion) e garantisce annunci anche dal secondo turno.
       val cardShowsStatus = exchange != null && live?.forCard() != null &&
         (live.isBusy || live is AssistantState.Failed || live is AssistantState.Cancelled)
+      // D4 · Poco posto (telefono girato, tastiera, testo grande): prima il campo con un rigo e i suoi tasti, poi il resto. Se
+      // intestazione e allegati non ci stanno sopra, si stringono in una riga sola.
+      val sheetHeight = availableHeight * SheetHeightShare
+      val barHeight = sheetBarHeight()
+      val headerHeight = sheetHeaderHeight()
+      val attachmentsHeight = if (attachments.isEmpty()) 0.dp else SheetAttachmentsHeight
+      val tight = headerHeight + attachmentsHeight + barHeight > sheetHeight
+      val aboveBar = Modifier.leaving(barHeight + if (tight) 0.dp else attachmentsHeight)
       Box(
-        Modifier.align(Alignment.BottomCenter).fluidReadingWidth(max = 640.dp).fillMaxWidth().heightIn(max = availableHeight * SheetHeightShare)
+        Modifier.align(Alignment.BottomCenter).fluidReadingWidth(max = 640.dp).fillMaxWidth().heightIn(max = maxOf(sheetHeight, SheetTightHeaderHeight + barHeight))
           .testTag(SessionOverlayTags.Sheet)
           .graphicsLayer { alpha = if (selecting) 0f else 1f }
           .pointerInput(selecting) {
@@ -448,7 +469,8 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
           reducedMotion = reducedMotion,
         ) {
           Column(Modifier.fillMaxWidth()) {
-            SessionHeader(controller, actions, openKeys, backdrop, state, conversationId, announce = !cardShowsStatus)
+            SessionHeader(controller, actions, openKeys, backdrop, state, conversationId, announce = !cardShowsStatus,
+              modifier = aboveBar, tight = tight, attachments = if (tight) attachments else emptyList())
             if (exchange != null) {
               Box(Modifier.weight(1f, fill = false)) {
                 SessionCard(exchange, live, pending, orb = false, maxHeight = availableHeight,
@@ -469,23 +491,27 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
                   remedies = SessionRemedies(onRetry = controller::retry, onOpenKeys = openKeys))
               }
             }
-            SessionNotice(notice, live.takeUnless { exchange.alreadySays(it) }, controller::dismissNotice, actions.openAssistSettings, Modifier.padding(horizontal = 12.dp), openKeys)
+            SessionNotice(notice, live.takeUnless { exchange.alreadySays(it) }, controller::dismissNotice, actions.openAssistSettings,
+              // Se non ci sta tutta scorre: il suo tasto si raggiunge lo stesso.
+              aboveBar.verticalScroll(rememberScrollState()).padding(horizontal = 12.dp), openKeys)
             when {
               // P4 · Le parole dal vivo nel pop-up, sopra il campo: tastiera coprente, incognito, vecchia o chiusa.
               plan.words == WordsPlace.AboveField -> FluidLiveDictationText(
                 text = partial.orEmpty(),
                 haloColor = AriaKeyboardLook.sheetColor(darkTheme),
                 onCommit = { bridge.commit() },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag(SessionOverlayTags.WordsField),
+                modifier = aboveBar.then(if (tight) Modifier.clipToBounds() else Modifier)
+                  .fillMaxWidth().padding(horizontal = 12.dp).testTag(SessionOverlayTags.WordsField),
                 colors = AriaKeyboardLook.liveDictationColors(darkTheme),
                 enabled = !partial.isNullOrBlank(),
                 reducedMotion = reducedMotion,
               )
-              // Sotto un errore no: su uno schermo basso spingerebbero fuori il campo.
-              !locked && exchange == null && !state.isBusy && live !is AssistantState.Failed && draft.isBlank() && attachments.isEmpty() && suggestions.isNotEmpty() ->
-                SessionSuggestionsRow(suggestions, onAsk = { prompt -> controller.ask(prompt) }, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+              // Sotto un errore no: su uno schermo basso spingerebbero fuori il campo. E nemmeno se non ci stanno intere.
+              !locked && exchange == null && !state.isBusy && live !is AssistantState.Failed && draft.isBlank() && attachments.isEmpty() && suggestions.isNotEmpty() &&
+                headerHeight + SheetSuggestionsHeight + barHeight <= sheetHeight ->
+                SessionSuggestionsRow(suggestions, onAsk = { prompt -> controller.ask(prompt) }, modifier = aboveBar.padding(horizontal = 8.dp, vertical = 4.dp))
             }
-            if (attachments.isNotEmpty()) SessionAttachments(attachments, controller::removeAttachment)
+            if (attachments.isNotEmpty() && !tight) SessionAttachments(attachments, controller::removeAttachment, Modifier.leaving(barHeight))
             Box(Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
               SessionBar(preparingVoice = controller.preparingVoice.collectAsStateWithLifecycle().value, text = draft,
                 currentText = { controller.draft.value }, onTextChange = controller::editDraft, stamp = shownStamp,
@@ -494,7 +520,7 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
                 onVoice = controller::startVoice, onStopVoice = controller::stopVoice, onStop = { controller.cancel(shown) },
                 onStopSpeaking = controller::stopSpeaking, onAttachScreen = { controller.attachScreen() },
                 imeLink = imeLink, onDictate = { bridge.dictateFromField() }, keyboardOpen = imeVisible,
-                maxLines = sheetFieldLines(availableHeight * SheetHeightShare, attachments.isNotEmpty()))
+                maxLines = sheetFieldLines(sheetHeight, attachments.isNotEmpty()), preparingLine = !tight)
             }
           }
         }
@@ -535,6 +561,8 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
  * L'intestazione del foglio: **la Perla viva** (l'unica animata della finestra, dallo stato dell'assistente e col livello
  * della voce), «Aria», il modello (PA-06: «Solo modelli gratuiti» come nella chat), «Apri» nell'app e chiudi. I bersagli
  * sono di 48 dp e le parole stanno su una riga anche col testo al 200 %.
+ *
+ * Con poco posto ([tight]) è alta solo quei 48 dp, e gli [attachments] stanno qui, al posto della parola «Aria».
  */
 @Composable
 private fun SessionHeader(
@@ -545,14 +573,21 @@ private fun SessionHeader(
   state: AssistantState,
   conversationId: Long?,
   announce: Boolean,
+  modifier: Modifier,
+  tight: Boolean,
+  attachments: List<PendingAttachment>,
 ) {
-  Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+  Row(modifier.fillMaxWidth().then(if (tight) Modifier.heightIn(max = SheetTightHeaderHeight) else Modifier)
+    .padding(start = 16.dp, end = 8.dp, top = if (tight) 0.dp else 4.dp), verticalAlignment = Alignment.CenterVertically) {
     AriaSessionMark(live = state, level = { controller.micLevel.value.level }, announce = announce)
     Spacer(Modifier.width(10.dp))
-    Text("Aria", style = MaterialTheme.typography.titleSmall, maxLines = 1)
-    Spacer(Modifier.width(8.dp))
+    if (attachments.isEmpty()) {
+      Text("Aria", style = MaterialTheme.typography.titleSmall, maxLines = 1)
+      Spacer(Modifier.width(8.dp))
+    }
     // Il modello prende lo spazio che resta: «Apri» e «Chiudi» tengono i loro 48 dp anche col testo al 200 %.
     Box(Modifier.weight(1f)) { SessionModelControl(controller, conversationId, onOpenKeys) }
+    if (attachments.isNotEmpty()) SessionAttachmentPills(attachments, controller::removeAttachment, Modifier.weight(2f))
     // N-3: un solo nodo semantico «Continua nell'app» senza leggere due volte «Apri».
     Box(
       contentAlignment = Alignment.Center,
@@ -560,7 +595,7 @@ private fun SessionHeader(
         .testTag(SessionOverlayTags.Open)
         .fluidPressable(onClick = { actions.expand(controller.conversationId.value) }, role = Role.Button)
         .semantics(mergeDescendants = true) { contentDescription = "Continua nell'app" }
-        .padding(horizontal = 12.dp, vertical = 14.dp),
+        .padding(horizontal = 12.dp, vertical = if (tight) 0.dp else 14.dp),
     ) {
       Text(
         "Apri",
@@ -581,7 +616,7 @@ private fun SessionHeader(
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SessionAttachments(attachments: List<PendingAttachment>, onRemove: (Int) -> Unit) {
+private fun SessionAttachments(attachments: List<PendingAttachment>, onRemove: (Int) -> Unit, modifier: Modifier) {
   // Un allegato si riconosce da se stesso: due con lo stesso nome restano due, anche togliendone uno.
   val keys = remember(attachments) {
     val seen = HashMap<Int, Int>()
@@ -614,11 +649,27 @@ private fun SessionAttachments(attachments: List<PendingAttachment>, onRemove: (
       state = row,
       horizontalArrangement = Arrangement.spacedBy(6.dp),
       contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 16.dp),
-      modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.hasFocus },
+      modifier = modifier.fillMaxWidth().onFocusChanged { focused = it.hasFocus },
     ) {
       itemsIndexed(attachments, key = { index, _ -> keys[index] }) { index, attachment ->
         AttachmentTile(attachment, onRemove = { onRemove(index) }, onOpen = null)
       }
+    }
+  }
+}
+
+/** Gli stessi allegati quando non c'è posto per i riquadri: le pillole della chat, che si tolgono toccandole (48 dp). */
+@Composable
+private fun SessionAttachmentPills(attachments: List<PendingAttachment>, onRemove: (Int) -> Unit, modifier: Modifier) {
+  Row(modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    attachments.forEachIndexed { index, attachment ->
+      FluidComposerPill(
+        if (attachment.kind == AttachmentKind.IMAGE) Icons.Rounded.Screenshot else Icons.Rounded.Description,
+        attachment.name,
+        onClick = { onRemove(index) },
+        removeDescription = "Togli ${attachment.name}",
+        modifier = Modifier.testTag(ATTACHMENT_TAG),
+      )
     }
   }
 }
@@ -657,9 +708,33 @@ private const val ScrimAlpha = 0.45f
 /** Quanto dello spazio libero può prendere il foglio. */
 private const val SheetHeightShare = 0.85f
 
-/** L'intestazione del foglio e la fila degli allegati: quello che sta sopra il campo e non cede. */
+/** L'intestazione del foglio e la fila degli allegati, per contare le righe del campo. */
 private val SheetHeaderHeight = 56.dp
 private val SheetAttachmentsHeight = 80.dp
+
+/** L'intestazione stretta (i suoi tasti e basta) e la fila dei suggerimenti coi suoi margini. */
+private val SheetTightHeaderHeight = 48.dp
+private val SheetSuggestionsHeight = 56.dp
+
+/** Quanto è alta l'intestazione quando c'è posto: «Apri» coi suoi margini, e i 4 dp sopra. */
+@Composable
+private fun sheetHeaderHeight(): Dp = 4.dp + maxOf(48.dp, lineHeight(MaterialTheme.typography.labelLarge) + 28.dp)
+
+/** La barra col campo a un rigo, margini compresi: quello che resta sempre. */
+@Composable
+private fun sheetBarHeight(): Dp = 16.dp + maxOf(48.dp, lineHeight(MaterialTheme.typography.bodyLarge) + FIELD_VERTICAL_PADDING)
+
+/** Un rigo com'è disegnato: col testo grande Android ingrandisce l'interlinea quanto le lettere, non quanto i suoi sp. */
+@Composable
+private fun lineHeight(style: TextStyle): Dp = with(LocalDensity.current) {
+  if (style.lineHeight.isSp) ceil(style.fontSize.toPx() * style.lineHeight.value / style.fontSize.value).toDp() else 0.dp
+}
+
+/** Lascia libero [below] sotto di sé: la colonna misura dall'alto, e chi sta sopra prenderebbe anche il posto del campo. */
+private fun Modifier.leaving(below: Dp): Modifier = layout { measurable, constraints ->
+  val placeable = measurable.measure(constraints.offset(vertical = -below.roundToPx()))
+  layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+}
 
 /** Le righe del campo del pop-up: come nella chat, metà del foglio resta alla risposta. */
 @Composable
