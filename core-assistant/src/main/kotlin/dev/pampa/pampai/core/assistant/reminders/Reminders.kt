@@ -15,6 +15,7 @@ import androidx.work.BackoffPolicy
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.Operation
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import dagger.hilt.EntryPoint
@@ -42,6 +43,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -493,22 +495,18 @@ internal object ReminderDoors {
     }
   }
 
-  /** Al riavvio: le sveglie si rimettono subito se i dati ci sono, se no le rimette il worker quando ci saranno. */
+  /** Prima salviamo il lavoro: Android puo' chiudere il processo anche a meta' del ripristino. */
   suspend fun onBoot(context: Context, startup: suspend () -> DataStartupState?, reminders: () -> ReminderRepository) {
-    val done = try {
-      if (startup()?.usable == true) {
-        reminders().rescheduleAll()
-        true
-      } else {
-        false
-      }
+    val queued = try {
+      withTimeoutOrNull(1_000L) { ReminderRescheduleWorker.enqueue(context)?.result?.await() } != null
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
-      Log.w(ReminderReceiver.TAG, "sveglie dei promemoria non rimesse al riavvio: ci pensa il worker", e)
+      Log.w(ReminderReceiver.TAG, "lavoro dei promemoria non salvato al riavvio", e)
       false
     }
-    if (!done) ReminderRescheduleWorker.enqueue(context)
+    if (!queued) ReminderRescheduleWorker.enqueue(context)
+    if (startup()?.usable == true) reminders().rescheduleOnAppStart()
   }
 }
 
@@ -707,21 +705,20 @@ class ReminderRescheduleWorker internal constructor(
 
   private fun fromHilt(): Dependencies {
     val entry = EntryPointAccessors.fromApplication(applicationContext, ReminderWorkerEntryPoint::class.java)
-    return Dependencies(entry.dataStartup()) { entry.reminders().get().rescheduleAll() }
+    return Dependencies(entry.dataStartup()) { entry.reminders().get().rescheduleOnAppStart() }
   }
 
   companion object {
     const val UNIQUE_NAME = "promemoria-rimetti-in-coda"
 
     /** Uno solo in coda: se c'e' gia' (anche in attesa di riprovare), basta quello. */
-    fun enqueue(context: Context) {
+    fun enqueue(context: Context): Operation? =
       runCatching {
         val request = OneTimeWorkRequestBuilder<ReminderRescheduleWorker>()
           .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
           .build()
         WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_NAME, ExistingWorkPolicy.KEEP, request)
-      }.onFailure { Log.w(ReminderReceiver.TAG, "il worker dei promemoria non si mette in coda", it) }
-    }
+      }.onFailure { Log.w(ReminderReceiver.TAG, "il worker dei promemoria non si mette in coda", it) }.getOrNull()
   }
 }
 

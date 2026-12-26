@@ -153,6 +153,26 @@ class ReminderDoorsTest {
   }
 
   @Test
+  fun `al riavvio il lavoro e' gia' in coda prima di leggere i dati anche se sono pronti`() = runBlocking {
+    notificationsOn(true)
+    val now = System.currentTimeMillis()
+    val entity = repository.add("Prova avvio", now + 60_000L, ReminderRepeat.NONE)
+    database.reminders().update(entity.copy(atMillis = now - 500L))
+    ReminderScheduler(context) { PAMPAI_DB_NAME }.cancel(entity.id)
+    repeat(2) {
+      ReminderDoors.onBoot(context, {
+        assertEquals(1, pendingWorkers())
+        DataStartupState.Ready
+      }, { repository })
+    }
+    assertEquals(1, pendingWorkers())
+    assertTrue(alarms().single() - now > 60_000L)
+    ReminderDoors.onAlarm(context, ReminderReceiver.ACTION_FIRE, entity.id, ready, { repository })
+    assertTrue(alarms().isEmpty())
+    assertEquals(1, notifications().size)
+  }
+
+  @Test
   fun `riavvio senza dati - le sveglie le rimette il worker`() = runBlocking {
     ReminderDoors.onBoot(context, failed, untouchable)
 
