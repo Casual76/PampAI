@@ -173,7 +173,7 @@ class FileDataStartupMarks internal constructor(
     }
   }
 
-  private companion object {
+  internal companion object {
     const val FILE = "pampai-passi.txt"
   }
 }
@@ -349,6 +349,10 @@ abstract class DataStartupModule {
   @Binds
   @IntoSet
   abstract fun database(step: DatabaseStartupStep): DataStartupStep
+
+  @Binds
+  @IntoSet
+  abstract fun phoneTransfer(step: PhoneTransferStep): DataStartupStep
 
   /** D1 (PA-06): «Solo modelli gratuiti» scritto in modo esplicito per chi aggiorna, prima di ogni richiesta. */
   @Binds

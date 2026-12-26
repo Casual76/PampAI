@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+  <cloud-backup>
+    <exclude domain="root" path="." />
+    <exclude domain="file" path="." />
+    <exclude domain="database" path="." />
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="external" path="." />
+    <exclude domain="device_root" path="." />
+    <exclude domain="device_file" path="." />
+    <exclude domain="device_database" path="." />
+    <exclude domain="device_sharedpref" path="." />
+  </cloud-backup>
+
+  <!-- Solo ciò che ha senso anche sul nuovo telefono. Restano fuori anche i temporanei di ai_keys,
+       le copie dei segni di migrazione, mbgl-offline.db e i suoi file di servizio. -->
+  <device-transfer>
+    <!-- Anche gli archivi numerati di «Ricomincia», lo stato dell'archivio e i file SQLite. -->
+    <include domain="database" path="." />
+    <exclude domain="database" path="pampai.db.lock" />
+    <exclude domain="database" path="androidx.work.workdb" />
+    <exclude domain="database" path="androidx.work.workdb-shm" />
+    <include domain="file" path="attachments" />
+    <include domain="file" path="assist_attachments/kept" />
+    <include domain="file" path="promemoria-in-sospeso.txt" />
+    <include domain="sharedpref" path="domande-dalle-app.xml" />
+    <include domain="sharedpref" path="pampai_memory_provenance.xml" />
+
+    <!-- Le scelte personali seguono le chat. Consensi alle app, sorgenti e lavori pianificati restano locali. -->
+    <include domain="file" path="datastore/pampai.preferences_pb" />
+    <include domain="file" path="datastore/conversation_models.preferences_pb" />
+    <include domain="file" path="datastore/fluid_engine.preferences_pb" />
+    <include domain="file" path="datastore/ai.preferences_pb" />
+    <!-- Il catalogo in ai/models contiene anche l'id di verifica della vecchia chiave. -->
+    <!-- Il segno di «Solo modelli gratuiti» segue la scelta in ai, altrimenti D1 la riscriverebbe. -->
+    <include domain="sharedpref" path="pampai_once.xml" />
+  </device-transfer>
+</data-extraction-rules>
