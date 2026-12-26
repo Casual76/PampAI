@@ -27,6 +27,8 @@ import dev.antigravity.fluidengine.editor.FluidImageEditorTags
 import dev.antigravity.fluidengine.editor.rememberFluidImageCropperState
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
+import dev.pampa.pampai.core.assistant.chat.ChatLeftovers
+import dev.pampa.pampai.core.assistant.chat.ChatPhotoFiles
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.feature.assistant.session.SessionModalRoot
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
@@ -74,6 +76,22 @@ class CropOnlyTest {
     return file.readBytes().also { file.delete() }
   }
 
+  @Test fun cleanupKeepsOnlyThePhotoWaitingForTheCameraResult() {
+    val context = rule.activity
+    val bytes = jpegWithGps()
+    val photo = AttachmentFiles.newCameraFile(context)
+    try {
+      photo.writeBytes(bytes)
+      val old = File(photo.parentFile, "abbandonata.jpg").apply { writeBytes(bytes) }
+      assertTrue(ChatLeftovers(context).clearAll())
+      assertFalse(old.exists())
+      assertArrayEquals(bytes, photo.readBytes())
+    } finally {
+      ChatPhotoFiles.finish(photo)
+    }
+    assertFalse(photo.exists())
+  }
+
   @Test fun cropExportKeepsTheOriginal() {
     val bytes = jpegWithGps()
     val attachment = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", "scontrino di prova", bytes)
@@ -91,8 +109,14 @@ class CropOnlyTest {
       rule.runOnIdle { state.rotateLeft() }
       rule.waitForIdle()
       assertTrue("modifica applicata", state.hasChanges)
+      val old = File(source.parentFile, "abbandonato.jpg").apply { writeBytes(bytes) }
+      assertTrue(ChatLeftovers(context).clearAll())
+      assertFalse(old.exists())
+      assertTrue("la sorgente resta all'editor", source.exists())
+      source.setLastModified(System.currentTimeMillis() - 7_200_000L)
       val target = AttachmentFiles.newCropFile(context)
       assertNotEquals("un file nuovo", source.absolutePath, target.absolutePath)
+      assertTrue(ChatLeftovers(context).clearAll())
       val cropped = runBlocking { exportCrop(state, attachment, target) }
       assertFalse("C5: il file temporaneo di export e' ripulito", target.exists())
       assertArrayEquals("l'originale non si tocca", original, source.readBytes())
@@ -113,7 +137,7 @@ class CropOnlyTest {
         checkFile.delete()
       }
     } finally {
-      source.delete()
+      ChatPhotoFiles.finish(source)
     }
   }
 
@@ -173,6 +197,7 @@ class CropOnlyTest {
     }
     rule.waitForIdle()
     val sources = { File(rule.activity.cacheDir, "ritagli").listFiles().orEmpty().map { it.name } }
+    assertTrue(ChatLeftovers(rule.activity).clearAll())
     assertEquals("la foto da ritagliare resta finché il ritaglio è aperto: ${sources()}", 1, sources().size)
     rule.runOnIdle { open = false }
     rule.waitForIdle()

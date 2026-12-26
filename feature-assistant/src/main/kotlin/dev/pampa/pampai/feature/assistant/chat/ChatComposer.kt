@@ -128,6 +128,7 @@ import dev.antigravity.fluidengine.ui.fluid.rememberFluidGlassModalHostState
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidPasteOffer
 import dev.antigravity.fluidengine.ui.fluid.rememberGlassBackdrop
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
+import dev.pampa.pampai.core.assistant.chat.ChatPhotoFiles
 import dev.pampa.pampai.core.assistant.chat.ComposerActionKind
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.core.assistant.db.Message
@@ -541,9 +542,9 @@ internal fun ChatPlusHost(
     cameraUri = null
     cameraPath = null
     if (saved && uri != null) {
-      plus.attach(uri, onSettled = { path?.let { File(it).delete() } })
+      plus.attach(uri, onSettled = { path?.let { ChatPhotoFiles.finish(File(it)) } })
     } else {
-      path?.let { File(it).delete() }
+      path?.let { ChatPhotoFiles.finish(File(it)) }
     }
   }
   val openCamera: () -> Unit = {
@@ -555,7 +556,7 @@ internal fun ChatPlusHost(
       cameraPath = capture.file.absolutePath
       val launched = runCatching { cameraLauncher.launch(capture.uri); true }.getOrDefault(false)
       if (!launched) {
-        capture.file.delete()
+        ChatPhotoFiles.finish(capture.file)
         cameraUri = null
         cameraPath = null
         actions.onNotice(CAMERA_UNAVAILABLE)
@@ -1033,7 +1034,7 @@ internal fun CropDialog(
       onNotice(CROP_OPEN_FAILED)
       onDismiss()
     } finally {
-      created?.delete()
+      created?.let(ChatPhotoFiles::finish)
     }
   }
   val readySource = source ?: return
@@ -1109,7 +1110,7 @@ internal suspend fun exportCrop(cropper: FluidImageEditorState, attachment: Pend
   val bytes = withContext(Dispatchers.IO) { target.readBytes() }
   PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", attachment.name, bytes)
 } finally {
-  target.delete()
+  ChatPhotoFiles.finish(target)
 }
 
 /** Le righe che il campo prende comunque, se stanno sotto il velo. */
