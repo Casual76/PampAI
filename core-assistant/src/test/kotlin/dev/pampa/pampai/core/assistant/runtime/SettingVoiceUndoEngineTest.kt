@@ -219,8 +219,8 @@ class SettingVoiceUndoEngineTest {
       assertEquals(null, f.repo.conversation(chat))
 
       val other = f.repo.createConversation("altra", 2)
-      f.executor.cleanup.deleteAll()
-      io.mockk.verify(atLeast = 2) { runtime.selectSessionConversation(null) }
+      f.executor.cleanup.deleteAll(setOf(other))
+      io.mockk.verify { runtime.deselectDeleted(setOf(other)) }
       assertEquals(null, f.repo.conversation(other))
     }
   }

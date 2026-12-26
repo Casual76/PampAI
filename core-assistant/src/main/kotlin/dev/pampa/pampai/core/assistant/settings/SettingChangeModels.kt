@@ -77,6 +77,8 @@ data class SettingPlan(
   val reversible: Boolean = entry.reversible,
   val notes: List<String> = emptyList(),
   val chip: String? = null,
+  /** Le chat presenti quando si chiede la conferma di cancellare la cronologia. */
+  val chatsToDelete: Set<Long> = emptySet(),
 )
 
 sealed interface SettingPlanResult {

@@ -63,6 +63,7 @@ class ChatDeletionsTest {
   /** Chi elimina chat intere: `file: funzione → funzione del repository`. */
   private val chatCallers = mapOf(
     "ConversationsRepository.kt: delete → delete" to "la stessa, senza controlli da fare",
+    "ConversationsRepository.kt: deleteAll → delete" to "le chat presenti alla conferma di Aria",
     "ConversationsRepository.kt: failStale → delete" to "le bozze senza nessun messaggio, all'avvio",
     "ConversationsRepository.kt: copyBranch → delete" to "la copia non riuscita; l'originale resta",
     "ConversationsRepository.kt: deleteTemporary → delete" to "le chat temporanee, che la persona ha voluto cosi'",

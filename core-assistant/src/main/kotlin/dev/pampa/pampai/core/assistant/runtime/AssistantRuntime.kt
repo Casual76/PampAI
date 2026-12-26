@@ -677,6 +677,16 @@ class AssistantRuntime @Inject constructor(
   /** Le domande in coda o non inviate che se ne vanno se Aria cancella la cronologia. */
   internal val unsentInSavedChats: Int get() = synchronized(lock) { turns.outsideRoomInSavedChats }
 
+  /** Le pagine non inviate senza un id di Room hanno una chiave negativa. */
+  internal val unsentPageKeys: Set<Long> get() = synchronized(lock) { turns.unsentKeys.filterTo(mutableSetOf()) { it < 0 } }
+
+  internal fun deselectDeleted(chosen: Set<Long>) {
+    synchronized(lock) {
+      if (appKey in chosen) selectConversation(null)
+      if (sessionKey in chosen) selectSessionConversation(null)
+    }
+  }
+
   internal fun clearUnsent() = synchronized(lock) {
     turns.unsentKeys.forEach(::chatOpened)
     turns.clearUnsent()

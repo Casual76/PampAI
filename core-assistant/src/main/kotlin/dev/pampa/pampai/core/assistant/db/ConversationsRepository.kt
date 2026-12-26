@@ -913,7 +913,7 @@ class ConversationsRepository internal constructor(
     // Anche le domande accodate prima della .6d potevano lasciare solo il titolo. Ricontrolla
     // l'assenza di messaggi dentro la transazione che cancella e restituisci gli id da dimenticare.
     return conversationDao.abandonedDraftIds().filter { id ->
-      delete(id, guard = { conversationDao.isAbandonedDraft(id) })
+      delete(setOf(id), guard = { conversationDao.isAbandonedDraft(id) })
     }
   }
 
@@ -1537,41 +1537,48 @@ class ConversationsRepository internal constructor(
 
   /** Una conversazione intera, con tutti i suoi rami: messaggi, passaggi, allegati e file. */
   suspend fun delete(conversationId: Long) {
-    delete(conversationId, guard = null)
+    delete(setOf(conversationId))
   }
 
-  /**
-   * [delete], ma solo se [guard] (riletto dentro la transazione) e' ancora vero: falso = non cancellata, nulla toccato.
-   */
-  private suspend fun delete(conversationId: Long, guard: (suspend () -> Boolean)?): Boolean {
-    val files = attachmentDao.listByConversation(conversationId).map { it.path }
-    // 2.0.2: una riga che non si legge vale come un luogo, cosi' nel dubbio le mappe si svuotano.
-    val hadPlace = runDao.listByConversation(conversationId).any { run ->
-      run.groupsJson?.let { raw -> decodeGroups(raw).let { it == null || it.place != null } } ?: false
-    }
+  /** La cronologia confermata ad Aria, anche se nel frattempo sono nate altre chat. */
+  suspend fun deleteAll(chosen: Set<Long>) {
+    delete(chosen, history = true)
+  }
+
+  /** La guardia e i percorsi degli allegati si leggono nella stessa transazione che toglie le righe. */
+  private suspend fun delete(chosen: Set<Long>, guard: (suspend () -> Boolean)? = null, history: Boolean = false): Boolean {
+    val files = mutableListOf<String>()
+    var hadPlace = false
     val deleted = db.withTransaction {
       if (guard != null && !guard()) return@withTransaction false
-      db.dispatches().deleteConversation(conversationId)
-      db.operations().deleteConversation(conversationId)
-      db.exchangeRecords().deleteByConversation(conversationId)
-      db.branchSummaries().deleteByConversation(conversationId)
-      attachmentDao.deleteByConversation(conversationId)
-      runDao.deleteByConversation(conversationId)
-      messageDao.deleteByConversation(conversationId)
-      conversationDao.delete(conversationId)
-      // F12.pampai.6b2-bis (§ 6.4, D-5): le chat nate da questa non puntano al vuoto; il loro «Continuata da» tiene il nome.
-      conversationDao.clearForkedFrom(conversationId)
+      for (id in chosen) {
+        attachmentDao.listByConversation(id).mapTo(files) { it.path }
+        // Nel dubbio una riga illeggibile vale come un luogo. Con la cronologia le mappe si svuotano sempre.
+        if (!history && !hadPlace) hadPlace = runDao.listByConversation(id).any { run ->
+          run.groupsJson?.let { raw -> decodeGroups(raw).let { it == null || it.place != null } } ?: false
+        }
+        db.dispatches().deleteConversation(id)
+        db.operations().deleteConversation(id)
+        db.exchangeRecords().deleteByConversation(id)
+        db.branchSummaries().deleteByConversation(id)
+        attachmentDao.deleteByConversation(id)
+        runDao.deleteByConversation(id)
+        messageDao.deleteByConversation(id)
+        conversationDao.delete(id)
+        // Le chat nate da questa non puntano al vuoto; il loro «Continuata da» tiene il nome.
+        conversationDao.clearForkedFrom(id)
+      }
       true
     }
     if (!deleted) return false
-    // F12.pampai.6a: fuori subito anche dall'indice di ricerca.
-    index { removeConversation(conversationId) }
+    chosen.forEach { id -> index { removeConversation(id) } }
+    deleteFiles(files)
     withContext(Dispatchers.IO) {
-      files.forEach { runCatching { File(it).delete() } }
-      shareProvenance.clearConversation(conversationId)
-      // F12.pampai.6b2 (§ 2.5): anche il file condiviso, subito (e quindi anche quello di una temporanea lasciata).
-      runCatching { shareFiles.deleteFor(conversationId) }
-      if (hadPlace) leftovers.clearPlaces()
+      for (id in chosen) {
+        shareProvenance.clearConversation(id)
+        runCatching { shareFiles.deleteFor(id) }
+      }
+      if (history) clearLeftovers() else if (hadPlace) leftovers.clearPlaces()
     }
     return true
   }
@@ -1601,8 +1608,8 @@ class ConversationsRepository internal constructor(
     }
 
   suspend fun deleteAll() {
-    val mine = attachmentDao.allPaths()
-    db.withTransaction {
+    val mine = db.withTransaction {
+      val paths = attachmentDao.allPaths()
       db.dispatches().deleteAll()
       db.operations().deleteAll()
       db.exchangeRecords().deleteAll()
@@ -1611,17 +1618,14 @@ class ConversationsRepository internal constructor(
       runDao.deleteAll()
       messageDao.deleteAll()
       conversationDao.deleteAll()
+      paths
     }
     index { clearConversations() }
     withContext(Dispatchers.IO) {
-      // 2.0.1 · U7: gli allegati di un archivio messo da parte restano con lui (PA-25), come il suo database.
-      // La cartella si svuota solo se e' certo che non ce n'e' uno; se lo stato non si legge, via solo i file di queste chat.
-      val setAside = runCatching { lastSetAsideMillis(context) }
-      val attachments =
-        if (setAside.isSuccess && setAside.getOrNull() == null) listOf(File(context.filesDir, "attachments")) else mine.map(::File)
       shareProvenance.clearAll()
       runCatching { shareFiles.deleteAll() }
-      clearLeftovers(attachments)
+      // Nella cartella possono esserci anche foto appena scritte o di un archivio messo da parte.
+      clearLeftovers(mine.map(::File))
     }
   }
 

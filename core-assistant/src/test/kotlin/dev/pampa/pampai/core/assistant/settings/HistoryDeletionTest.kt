@@ -1,0 +1,128 @@
+package dev.pampa.pampai.core.assistant.settings
+
+import dev.antigravity.fluidengine.ai.orchestrator.AiConfirmationGate
+import dev.antigravity.fluidengine.ai.orchestrator.AskMode
+import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
+import dev.pampa.pampai.core.assistant.db.Anchor
+import dev.pampa.pampai.core.assistant.db.AttachmentKind
+import dev.pampa.pampai.core.assistant.runtime.PampaiConfirmationGate
+import java.io.File
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class HistoryDeletionTest {
+  private val w = SettingWorld()
+  private val photo = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", "prova.jpg", byteArrayOf(3, 5, 7))
+
+  @After fun close() = w.close()
+
+  private suspend fun withPhoto(): Long {
+    val id = w.chat("Con foto")
+    w.conversations.startTurn(id, Anchor.Continue, "Guarda", AskMode.TEXT, listOf(photo), w.now)
+    return id
+  }
+
+  private suspend fun checkPhoto(id: Long) {
+    assertNotNull(w.conversations.conversation(id))
+    val question = w.conversations.observeMessages(id).first().first()
+    assertEquals("Guarda", question.text)
+    assertArrayEquals(photo.bytes, File(question.attachments.single().path).readBytes())
+  }
+
+  @Test fun historyIsChosenBeforeTheTapAndBeforeTheLog() = runBlocking {
+    val old = w.chat()
+    var duringWrite = 0L
+    val files = object : SettingChangesFiles by w.files {
+      override suspend fun write(name: String, text: String) {
+        duringWrite = withPhoto()
+        w.files.write(name, text)
+      }
+    }
+    val executor = SettingChangeExecutor(
+      w.pampai, w.ai, w.engine, w.personality, SettingChangesStore(files, Dispatchers.Unconfined),
+      w.conversations, w.ports, { w.now }, { "cambio" },
+    )
+    val gate = PampaiConfirmationGate(AiConfirmationGate(), w.pampai)
+    val turn = gate.forTurn()
+    val ctx = w.ctx(old, w.answer(old), executor = executor, gate = gate)
+    val request = async { withContext(turn) { w.impose(ctx, "cancella_cronologia") } }
+    val pending = withTimeout(5_000) { turn.gate.current.filterNotNull().first() }
+    val beforeTap = withPhoto()
+    turn.gate.resolve(pending.id, true)
+    val result = request.await()
+    assertFalse(result.text, result.refused() || result.notConfirmed())
+    ctx.drainAfterTurn().single().invoke()
+    assertNull(w.conversations.conversation(old))
+    checkPhoto(beforeTap)
+    checkPhoto(duringWrite)
+  }
+
+  @Test fun evenWhenAllChatsWereChosenTheCleanupCannotTakeANewOne() = runBlocking {
+    val old = w.chat()
+    val ctx = w.ctx(old, w.answer(old))
+    assertFalse(w.impose(ctx, "cancella_cronologia").refused())
+    var born = 0L
+    w.cleanup.beforeDeleteAll = { born = withPhoto() }
+    ctx.drainAfterTurn().single().invoke()
+    assertNull(w.conversations.conversation(old))
+    checkPhoto(born)
+  }
+
+  @Test fun anotherConfirmationInFrontDelaysTheChoiceOfChats() = runBlocking {
+    val old = w.chat()
+    val gate = PampaiConfirmationGate(AiConfirmationGate(), w.pampai)
+    val turn = gate.forTurn()
+    val ctx = w.ctx(old, w.answer(old), gate = gate)
+    val other = async { withContext(turn) { ctx.confirmSafety("chiama", "Prima conferma", null) } }
+    val first = withTimeout(5_000) { turn.gate.current.filterNotNull().first() }
+    val request = async(start = CoroutineStart.UNDISPATCHED) {
+      withContext(turn) { w.impose(ctx, "cancella_cronologia") }
+    }
+    assertEquals("la conferma di Aria aspetta ancora", 0, w.cleanup.snapshots)
+    val inQueue = withPhoto()
+    turn.gate.resolve(first.id, false)
+    other.await()
+    val pending = withTimeout(5_000) { turn.gate.current.filterNotNull().first { it.id != first.id } }
+    val after = withPhoto()
+    turn.gate.resolve(pending.id, true)
+    assertFalse(request.await().refused())
+    ctx.drainAfterTurn().single().invoke()
+    assertNull(w.conversations.conversation(inQueue))
+    checkPhoto(after)
+  }
+
+  @Test fun failureOnTheSecondChatRollsBackBoth() = runBlocking {
+    val first = withPhoto()
+    val second = w.chat()
+    val ctx = w.ctx(second, w.answer(second))
+    assertFalse(w.impose(ctx, "cancella_cronologia").refused())
+    val born = withPhoto()
+    w.db.openHelper.writableDatabase.execSQL(
+      "CREATE TRIGGER stop_delete BEFORE DELETE ON conversations WHEN OLD.id = $second BEGIN SELECT RAISE(ABORT, 'prova'); END",
+    )
+    val step = ctx.drainAfterTurn().single()
+    assertTrue(runCatching { step() }.isFailure)
+    checkPhoto(first)
+    assertNotNull(w.conversations.conversation(second))
+    checkPhoto(born)
+  }
+}

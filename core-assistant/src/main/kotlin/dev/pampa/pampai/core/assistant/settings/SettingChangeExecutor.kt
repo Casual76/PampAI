@@ -34,7 +34,9 @@ import kotlinx.coroutines.sync.withLock
 interface ConversationCleanup {
   suspend fun deleteConversation(id: Long)
 
-  suspend fun deleteAll()
+  suspend fun historyIds(): Set<Long>
+
+  suspend fun deleteAll(chosen: Set<Long>)
 
   /** Le domande in coda o non inviate che [deleteAll] porta via: la conferma le dice. */
   fun unsentQuestions(): Int = 0
@@ -83,7 +85,9 @@ class SettingChangeExecutor(
   @Volatile var cleanup: ConversationCleanup = object : ConversationCleanup {
     override suspend fun deleteConversation(id: Long) = conversations.delete(id)
 
-    override suspend fun deleteAll() = conversations.deleteAll()
+    override suspend fun historyIds() = conversations.allIds()
+
+    override suspend fun deleteAll(chosen: Set<Long>) = conversations.deleteAll(chosen)
   }
 
   suspend fun plan(request: SettingRequest): SettingPlanResult = planner.plan(request)
@@ -100,7 +104,7 @@ class SettingChangeExecutor(
       when (val op = plan.op) {
         null -> applyComponents(plan, request, now)
         is SettingOp.Personality -> applyPersonality(plan, op, request, now)
-        else -> applyOp(plan, op, request, now, defer)
+        else -> applyOp(plan, request, now, defer)
       }
     }
 
@@ -146,7 +150,7 @@ class SettingChangeExecutor(
   private suspend fun openPage(plan: SettingPlan, request: SettingRequest): SettingApplyResult? {
     val op = plan.op
     if (op !is SettingOp.OpenPage && op !is SettingOp.OpenSystem) return null
-    if (!runOp(op, request) { }) {
+    if (!runOp(plan, request) { }) {
       val hint = if (op is SettingOp.OpenSystem) " L'utente la apre da [[impostazioni:permessi]]." else ""
       return SettingApplyResult.Failed("non sono riuscita ad aprire «${plan.entry.title}».$hint")
     }
@@ -155,14 +159,13 @@ class SettingChangeExecutor(
 
   private suspend fun applyOp(
     plan: SettingPlan,
-    op: SettingOp,
     request: SettingRequest,
     now: Long,
     defer: (suspend () -> Unit) -> Unit,
   ): SettingApplyResult {
     val record = record(plan, request, now, null, null, reversible = false)
     if (!changes.add(record)) return SettingApplyResult.Failed(NOT_RECORDABLE)
-    val done = runOp(op, request, defer)
+    val done = runOp(plan, request, defer)
     if (!done) {
       changes.update(record.id) { it.copy(statusNote = NOT_DONE) }
       return SettingApplyResult.Failed("non sono riuscita: «${plan.entry.title}» non è cambiato.")
@@ -170,15 +173,8 @@ class SettingChangeExecutor(
     return applied(record, plan)
   }
 
-  /** Tutta la cronologia, come la pagina «Conversazioni»; se dopo il si' e' nata una chat nuova, solo le chat [chosen]. */
-  private suspend fun deleteChats(chosen: Set<Long>) {
-    if ((conversations.allIds() - chosen).isEmpty()) return cleanup.deleteAll()
-    chosen.forEach { cleanup.deleteConversation(it) }
-    conversations.clearLeftovers()
-  }
-
-  private suspend fun runOp(op: SettingOp, request: SettingRequest, defer: (suspend () -> Unit) -> Unit): Boolean = try {
-    when (op) {
+  private suspend fun runOp(plan: SettingPlan, request: SettingRequest, defer: (suspend () -> Unit) -> Unit): Boolean = try {
+    when (val op = plan.op) {
       is SettingOp.OpenPage -> ports.openSettingsPage(op.page, request.surface).let { true }
       is SettingOp.OpenSystem -> ports.openSystemPage(op.permission, request.surface)
       is SettingOp.DeleteChat -> if (op.current) {
@@ -188,15 +184,13 @@ class SettingChangeExecutor(
         cleanup.deleteConversation(op.conversationId).let { true }
       }
       SettingOp.DeleteAllChats -> {
-        // 2.0.2 · G2: si cancella a risposta chiusa, ma il si' valeva per le chat di adesso.
-        val chosen = conversations.allIds()
-        defer { deleteChats(chosen) }
+        defer { cleanup.deleteAll(plan.chatsToDelete) }
         true
       }
       SettingOp.ForgetMemories -> ports.forgetAllMemories()
       is SettingOp.ClearAssist -> ports.clearAssistHistory(op.packageName)
       is SettingOp.ForgetApp -> ports.forgetApp(op.packageName)
-      is SettingOp.Personality -> false
+      is SettingOp.Personality, null -> false
     }
   } catch (e: CancellationException) {
     throw e

@@ -1143,6 +1143,25 @@ class ParallelRuntimeTest {
     verify(exactly = 0) { notifications.cancelResult(8) }
   }
 
+  @Test fun delayedCleanupLeavesNewSelectionsAndUnsentQuestions() = withEngine { h ->
+    val old = h.savedChat()
+    val cleanup = h.engine.settingChanges.cleanup
+    val chosen = cleanup.historyIds()
+    val born = h.savedChat()
+    runtime.selectConversation(born)
+    runtime.selectSessionConversation(born)
+    runtime.submit(AssistantRequest(born, "Nuova domanda", AskMode.TEXT))
+    runtime.cancel()
+    assertEquals(listOf("Nuova domanda"), unsent)
+    cleanup.deleteAll(chosen)
+    assertNull(h.conversations.conversation(old))
+    assertEquals(born, runtime.activeConversationId.value)
+    assertEquals(born, runtime.sessionConversationId.value)
+    assertEquals(listOf("Nuova domanda"), unsent)
+    assertEquals(listOf("Prima", "Fatto"), h.texts(born))
+    verify(exactly = 0) { selection.forget(born) }
+  }
+
   /** «Elimina tutte»: spariscono le notifiche delle chat salvate e quelle delle domande mai partite. */
   @Test fun deleteAllClearsNotifications() = withEngine { h ->
     val ids = List(2) { h.savedChat() }
@@ -1150,11 +1169,14 @@ class ParallelRuntimeTest {
     runtime.submit(AssistantRequest(null, "prova", AskMode.TEXT))
     val key = checkNotNull(runtime.liveTrack.value.pageKey)
     runtime.selectConversation(ids.first())
+    runtime.selectSessionConversation(ids.last())
     every { selection.accepts(any(), any()) } returns false
     coEvery { budgets.foreground<Unit>(any(), "preflight", any()) } throws IllegalStateException("guasto di prova")
     h.serve()
     io.mockk.clearMocks(notifications, answers = false)
-    h.engine.settingChanges.cleanup.deleteAll()
+    h.engine.settingChanges.cleanup.run { deleteAll(historyIds()) }
+    assertNull(runtime.activeConversationId.value)
+    assertNull(runtime.sessionConversationId.value)
     (ids + key).forEach { verify(atLeast = 1) { notifications.cancelResult(it) } }
   }
 
@@ -1184,7 +1206,7 @@ class ParallelRuntimeTest {
     assertEquals(4 to 2, counts())
     assertNotNull(h.serve().answer)
     assertEquals("la prima adesso è in Room", 3 to 1, counts())
-    cleanup.deleteAll()
+    cleanup.deleteAll(cleanup.historyIds())
     assertEquals(0, cleanup.unsentQuestions())
     assertTrue(runtime.liveTrack.value.newChats.any { it.title == "In un'altra chat" })
     runtime.cancelAllBeforeDelete()
@@ -1259,7 +1281,7 @@ class ParallelRuntimeTest {
       val key = runtime.liveTrack.value.newChats.single { it.failed }.key
       runtime.deliverResult(turn, ExecutionResult(-1, "prova", null, FailureKind.NETWORK, false))
       assertEquals(setOf(key), runtime.replies.unread.value)
-      h.engine.settingChanges.cleanup.deleteAll()
+      h.engine.settingChanges.cleanup.run { deleteAll(historyIds()) }
       assertTrue(runtime.liveTrack.value.newChats.isEmpty())
       assertTrue(runtime.replies.unread.value.isEmpty())
       assertNull(runtime.resolveChat(key))

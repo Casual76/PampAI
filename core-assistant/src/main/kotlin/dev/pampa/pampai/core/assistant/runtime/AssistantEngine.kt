@@ -132,7 +132,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.filterIsInstance
@@ -548,14 +547,14 @@ class AssistantEngine @Inject constructor(
 
     override fun unsentQuestions(): Int = runtime.unsentInSavedChats
 
-    override suspend fun deleteAll() {
-      runtime.selectConversation(null)
-      runtime.selectSessionConversation(null)
-      runCatching { conversations.observeConversations().first() }.getOrDefault(emptyList()).forEach { forget(it.id) }
-      runCatching { conversations.utilityChatIds() }.getOrDefault(emptyList()).forEach { forget(it) }
-      dropTemporary()
-      runtime.clearUnsent()
-      conversations.deleteAll()
+    override suspend fun historyIds() = conversations.allIds() + runtime.unsentPageKeys
+
+    override suspend fun deleteAll(chosen: Set<Long>) {
+      runtime.deselectDeleted(chosen)
+      val saved = chosen.filterTo(mutableSetOf()) { it > 0 }
+      saved.forEach { forget(it) }
+      chosen.filter { it < 0 }.forEach { runtime.forgetConversation(it) }
+      conversations.deleteAll(saved)
     }
   }
 
