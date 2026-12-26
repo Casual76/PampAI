@@ -89,7 +89,7 @@ class AzioniConfiniTest {
     val pm = shadowOf(app.packageManager)
     val component = ComponentName("com.android.deskclock", "com.android.deskclock.FakeClock")
     pm.addActivityIfNotPresent(component)
-    for (action in listOf(AlarmClock.ACTION_SET_ALARM, AlarmClock.ACTION_DISMISS_ALARM, AlarmClock.ACTION_SET_TIMER)) {
+    for (action in listOf(AlarmClock.ACTION_SET_ALARM, AlarmClock.ACTION_DISMISS_ALARM, AlarmClock.ACTION_SET_TIMER, AlarmClock.ACTION_SNOOZE_ALARM)) {
       pm.addIntentFilterForActivity(component, IntentFilter(action).apply { addCategory(Intent.CATEGORY_DEFAULT) })
     }
   }
@@ -142,6 +142,22 @@ class AzioniConfiniTest {
       coEvery { confirmSafety(any(), any(), any()) } returns null
     }
     return ctx to reminderTimes
+  }
+
+  @Test fun snoozeNeedsExplicitMinutes() = runBlocking {
+    val (ctx, _) = context()
+    val tool = SvegliaPosticipaTool()
+    clearStartedActivities()
+    val missing = tool.run(args(), ctx)
+    assertNull(shadowOf(app).nextStartedActivity)
+    assertEquals(ToolOutcome.ERROR, missing.result?.outcome)
+    assertTrue(missing.text, missing.text.contains("quanti minuti", ignoreCase = true))
+    assertEquals(JsonArray(listOf(JsonPrimitive("minuti"))), tool.parameters["required"])
+
+    tool.run(args("minuti" to 5), ctx)
+    val sent = shadowOf(app).nextStartedActivity
+    assertEquals(AlarmClock.ACTION_SNOOZE_ALARM, sent.action)
+    assertEquals(5, sent.getIntExtra(AlarmClock.EXTRA_ALARM_SNOOZE_DURATION, -1))
   }
 
   /** Punto 1: anno bisestile, 31 mesi corti, cambio ora, fine anno, giorno uguale a oggi, ora passata, spazi strani, cifre non latine, trattini lunghi, tutti gli strumenti e foglio di conferma. */

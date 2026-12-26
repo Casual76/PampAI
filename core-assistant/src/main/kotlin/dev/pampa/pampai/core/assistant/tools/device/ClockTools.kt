@@ -200,13 +200,16 @@ class SvegliaDisattivaTool : AiTool<PampaiToolContext> {
 class SvegliaPosticipaTool : AiTool<PampaiToolContext> {
   override val name = "sveglia_posticipa"
   override val group: AiToolGroup = PampaiGroup.OROLOGIO
-  override val description = "Posticipa la sveglia che sta suonando di N minuti (default 10). Solo mentre suona."
-  override val parameters = Schema.obj(mapOf("minuti" to Schema.int("di quanti minuti (default 10)", minimum = 1, maximum = 120)))
+  override val description = "Posticipa la sveglia che sta suonando. Se manca la durata, chiedi di quanti minuti."
+  override val parameters = Schema.obj(
+    mapOf("minuti" to Schema.int("di quanti minuti", minimum = 1, maximum = 120)),
+    required = listOf("minuti"),
+  )
   override val isAction = true
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     ctx.requireActions()?.let { return it }
-    val minutes = args.int("minuti") ?: 10
+    val minutes = args.int("minuti")?.takeIf { it in 1..120 } ?: return badArguments("Di quanti minuti vuoi posticipare la sveglia?")
     val intent = Intent(AlarmClock.ACTION_SNOOZE_ALARM).putExtra(AlarmClock.EXTRA_ALARM_SNOOZE_DURATION, minutes).putExtra(AlarmClock.EXTRA_SKIP_UI, true)
     if (!Device.launch(ctx, intent)) return ToolOutput.error("l'app Orologio non accetta il posticipo da fuori")
     return ToolText.output { line("richiesta inviata", "posticipo di $minutes minuti; effetto non verificabile") }
