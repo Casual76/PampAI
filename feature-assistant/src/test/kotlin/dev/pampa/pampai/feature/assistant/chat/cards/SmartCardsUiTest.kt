@@ -19,6 +19,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -189,6 +190,33 @@ class SmartCardsUiTest {
   private fun assertHasText(expected: String) {
     val texts = allTexts()
     assertTrue("atteso «$expected» nei testi resi: $texts", texts.any { expected in it })
+  }
+
+  @Test
+  fun compactWeatherReadsEachHourWithItsOwnConditionAndTemperature() {
+    fun hours(first: String, second: String) = selected(
+      SmartCard.WeatherHours("Torino", listOf(
+        SmartCard.WeatherHours.Hour("10:00", first, 15.0),
+        SmartCard.WeatherHours.Hour("11:00", second, 15.0),
+      )),
+      appPackage = "dev.pampa.fluidweather", appLabel = "Fluid Weather",
+    )
+    val current = mutableStateOf(hours("clear", "thunderstorm"))
+    host { SmartCardView(current.value, compact = true) }
+    fun checkHour(time: String, condition: String) {
+      val label = "$time, $condition, 15°"
+      val node = rule.onNodeWithContentDescription(label).fetchSemanticsNode()
+      assertEquals(listOf(label), node.config.getOrNull(SemanticsProperties.ContentDescription))
+      assertTrue(node.config.getOrNull(SemanticsProperties.Text).isNullOrEmpty())
+    }
+    checkHour("10:00", "Sereno")
+    checkHour("11:00", "Temporale")
+    rule.runOnIdle { current.value = hours("thunderstorm", "clear") }
+    checkHour("10:00", "Temporale")
+    checkHour("11:00", "Sereno")
+    rule.onNodeWithContentDescription("11:00, Temporale, 15°").assertDoesNotExist()
+    rule.onNodeWithTag(SMART_CARD_TAG).performClick()
+    rule.waitUntil(5_000) { opener.apps.size == 1 }
   }
 
   @Test

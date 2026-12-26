@@ -32,6 +32,9 @@ import kotlinx.coroutines.sync.withLock
 
 private const val TAG = "RemoteCatalogs"
 
+/** Il ponte non distingue un elenco mancante da uno scritto in una versione che non sa leggere. */
+enum class CatalogIssue { UNREADABLE, EMPTY, CONFLICT, INVALID }
+
 /** Un'app Pampa vista dal bridge: c'e', risponde, quanti tool porta. */
 data class ConnectedApp(
   val packageName: String,
@@ -41,7 +44,10 @@ data class ConnectedApp(
   val availability: RemoteAvailability,
   val toolCount: Int,
   val hint: String?,
-)
+  val catalogIssue: CatalogIssue? = null,
+) {
+  val readyForAria: Boolean get() = availability == RemoteAvailability.INSTALLED_OK && toolCount > 0
+}
 
 /**
  * Le app collegate: all'avvio (e a ogni app installata, aggiornata o rimossa) si cercano i
@@ -103,19 +109,22 @@ class RemoteCatalogs @Inject constructor(
     refreshing.value = true
     try {
       val hosts = client.discover().filter { it.packageName != context.packageName }
-      val sets = mutableListOf<RemoteToolSet<PampaiToolContext>>()
-      val assistCallers = mutableListOf<RemoteToolSet<PampaiToolContext>>()
-      val apps = hosts.map { host ->
+      val prepared = hosts.map { host ->
         val availability = client.availability(host)
         val catalog = if (availability == RemoteAvailability.NO_PERMISSION || availability == RemoteAvailability.NOT_INSTALLED) null else client.catalog(host)
         val agreement = catalog?.let { client.negotiation(it.authority) } ?: BridgeNegotiation()
-        val prepared = prepareHost(host.packageName, host.label, availability, catalog, agreement, client, this.host, variant)
-        prepared.mounted?.let { sets += it }
-        prepared.assistCaller?.let { assistCallers += it }
-        prepared.app
+        prepareHost(host.packageName, host.label, availability, catalog, agreement, client, this.host, variant)
       }
-      registryHolder.setRemote(sets, assistCallers)
-      stateFlow.value = apps.sortedBy { it.label }
+      val conflicts = mutableSetOf<RemoteToolSet<PampaiToolContext>>()
+      registryHolder.setRemote(prepared.mapNotNull { it.mounted }, prepared.mapNotNull { it.assistCaller }) { conflicts += it }
+      // Conta il set accettato, non il pacchetto: una stessa app può avere più provider.
+      val mounted = registryHolder.catalog.value.rawSets.toSet()
+      stateFlow.value = prepared.map { (set, app) ->
+        if (set == null || set in mounted || set.tools.isEmpty()) app
+        else if (app.availability != RemoteAvailability.INSTALLED_OK) app.copy(toolCount = 0)
+        else app.copy(availability = RemoteAvailability.NOT_READY, toolCount = 0,
+          catalogIssue = if (set in conflicts) CatalogIssue.CONFLICT else CatalogIssue.INVALID)
+      }.sortedBy { it.label }
     } finally {
       refreshing.value = false
     }
@@ -154,14 +163,21 @@ internal fun <C> prepareHost(
     // F12.pampai.4d: le altre app (Pampa Mail) riusano il ponte del set montato, sotto PA-24.
     else -> assistAppSet(calls, gated, catalog, host, variant)
   }
+  val issue = when {
+    availability != RemoteAvailability.INSTALLED_OK -> null
+    mounted == null -> CatalogIssue.UNREADABLE
+    mounted.tools.isEmpty() -> CatalogIssue.EMPTY
+    else -> null
+  }
   val app = ConnectedApp(
     packageName = packageName,
     label = catalog?.appLabel ?: label,
     domain = catalog?.domain ?: packageName.substringAfterLast('.'),
     version = catalog?.appVersion ?: "",
-    availability = availability,
+    availability = if (issue == null) availability else RemoteAvailability.NOT_READY,
     toolCount = mounted?.tools?.size ?: 0,
     hint = catalog?.hint,
+    catalogIssue = issue,
   )
   return PreparedHost(mounted, app, assistCaller)
 }

@@ -346,7 +346,11 @@ private fun ExchangeBody(
     // I chip arrivano con il messaggio finale: sfumano dentro invece di comparire di colpo. "Zitta"
     // non sta qui: e' il tasto tondo della barra, uno solo.
     // F12.pampai.7a · Come in chat, in forma compatta: la cartolina (piu' bassa) → le ricevute → le fonti.
-    AnswerEvidence(answer?.receipts.orEmpty(), exchange.run?.sources ?: AnswerSourceSet.EMPTY, compact = true, locked = locked)
+    // Il registro prenota anche prima del sì. Dopo uno stop, invece, l'esito mancante va mostrato.
+    val receipts = if (busy && answer != null && (answer.status == MessageStatus.PENDING || answer.status == MessageStatus.STREAMING)) {
+      answer.receipts.filter { it.settled || (it.messageId != null && it.messageId != answer.id) }
+    } else answer?.receipts.orEmpty()
+    AnswerEvidence(receipts, exchange.run?.sources ?: AnswerSourceSet.EMPTY, compact = true, locked = locked)
     // F12.pampai.20a (B1, DC-9/10): nel pop-up sbloccato `aggiorna_personalita` mostra subito la card con Annulla e fonte.
     val personalityNotices = answer?.memoryNotices.orEmpty().filter { it.isPersonality }
     if (answer != null && personalityNotices.isNotEmpty()) {

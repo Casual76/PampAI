@@ -12,6 +12,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -324,10 +327,18 @@ internal fun WeatherHoursCardBody(
       ) {
         shown.forEach { hour ->
           val hTone = tones[weatherConditionTone(hour.conditionCode)]
-          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+          val temperature = formatTemperature(hour.temperatureC)
+          Row(
+            // Una voce per ora anche quando la scheda intera si può aprire.
+            modifier = Modifier.semantics(mergeDescendants = true) {
+              contentDescription = "${hour.time}, ${weatherConditionLabel(hour.conditionCode)}, $temperature"
+            },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
             FluidIcon(weatherConditionIcon(hour.conditionCode), contentDescription = null, size = 16.dp, tint = hTone.color)
-            Text(hour.time, style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(formatTemperature(hour.temperatureC), style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.onSurface)
+            Text(hour.time, modifier = Modifier.clearAndSetSemantics {}, style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(temperature, modifier = Modifier.clearAndSetSemantics {}, style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.onSurface)
           }
         }
       }

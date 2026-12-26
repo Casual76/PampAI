@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.fluidengine.ai.bridge.RemoteAvailability
 import dev.antigravity.fluidengine.ui.fluid.FluidSectionHeader
+import dev.pampa.pampai.core.assistant.bridge.CatalogIssue
 import dev.pampa.pampai.core.assistant.bridge.ConnectedApp
 import dev.antigravity.fluidengine.ui.theme.FluidListDivider
 import dev.antigravity.fluidengine.ui.theme.FluidListGroup
@@ -22,7 +23,7 @@ import dev.antigravity.fluidengine.ui.theme.FluidListRow
 fun ConnectedAppsSection(viewModel: AssistantSettingsViewModel) {
   val apps by viewModel.connected.collectAsStateWithLifecycle()
   val refreshing by viewModel.connectedRefreshing.collectAsStateWithLifecycle()
-  val (ready, other) = apps.partition { it.availability == RemoteAvailability.INSTALLED_OK }
+  val (ready, other) = apps.partition { it.readyForAria }
   Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
     if (ready.isNotEmpty()) ConnectedAppGroup("Disponibili per Aria", ready)
     if (other.isNotEmpty()) ConnectedAppGroup("Da controllare", other)
@@ -57,14 +58,22 @@ private fun ConnectedAppGroup(title: String, apps: List<ConnectedApp>) {
   }
 }
 
-internal fun connectedAppDetail(app: ConnectedApp): String = when (app.availability) {
-  RemoteAvailability.INSTALLED_OK -> listOfNotNull(
-    if (app.toolCount == 1) "1 strumento" else "${app.toolCount} strumenti",
-    app.hint?.takeIf { it.isNotBlank() },
-    app.version.takeIf { it.isNotBlank() }?.let { "v$it" },
-  ).joinToString(" · ")
-  RemoteAvailability.NOT_READY -> "Apri l’app e completa l’accesso, poi ripeti la ricerca."
-  RemoteAvailability.NEEDS_UPDATE -> "Aggiorna l’app dal Pampa Store per collegarla ad Aria."
-  RemoteAvailability.NO_PERMISSION -> "Accesso negato. Per collegarsi, le app devono avere la stessa firma e il permesso di comunicare. Verifica gli aggiornamenti nel Pampa Store."
-  RemoteAvailability.NOT_INSTALLED -> "L’app non è installata."
+private const val NO_TOOLS = "Nessuno strumento utilizzabile da Aria."
+
+internal fun connectedAppDetail(app: ConnectedApp): String = when (app.catalogIssue) {
+  CatalogIssue.UNREADABLE -> "L’elenco degli strumenti manca o non è compatibile con PampAI."
+  CatalogIssue.EMPTY -> NO_TOOLS
+  CatalogIssue.CONFLICT -> "Aria usa già strumenti con gli stessi nomi."
+  CatalogIssue.INVALID -> "L’elenco degli strumenti contiene dati non validi."
+  null -> when (app.availability) {
+    RemoteAvailability.INSTALLED_OK -> if (!app.readyForAria) NO_TOOLS else listOfNotNull(
+      if (app.toolCount == 1) "1 strumento" else "${app.toolCount} strumenti",
+      app.hint?.takeIf { it.isNotBlank() },
+      app.version.takeIf { it.isNotBlank() }?.let { "v$it" },
+    ).joinToString(" · ")
+    RemoteAvailability.NOT_READY -> "Apri l’app e completa l’accesso, poi ripeti la ricerca."
+    RemoteAvailability.NEEDS_UPDATE -> "Aggiorna l’app dal Pampa Store per collegarla ad Aria."
+    RemoteAvailability.NO_PERMISSION -> "Accesso negato. Per collegarsi, le app devono avere la stessa firma e il permesso di comunicare. Verifica gli aggiornamenti nel Pampa Store."
+    RemoteAvailability.NOT_INSTALLED -> "L’app non è installata."
+  }
 }
