@@ -397,7 +397,8 @@ class PampaiToolContext private constructor(
   suspend fun confirmSafety(tool: String, title: String, detail: String?): ToolOutput? = ask(tool, title, detail, touch = false)
 
   /** Come [confirmSafety], ma vale solo il tocco sullo schermo: né le azioni fidate né un sì a voce lo sostituiscono. */
-  suspend fun confirmTouch(tool: String, title: String, detail: String?): ToolOutput? = ask(tool, title, detail, touch = true)
+  suspend fun confirmTouch(tool: String, title: String, detail: String?, beforeShow: suspend () -> Unit = {}): ToolOutput? =
+    ask(tool, title, detail, touch = true, beforeShow = beforeShow)
 
   /** Per chi chiede solo in certi casi: se c'e' un [RepeatNotice] non ancora mostrato, si chiede adesso. */
   suspend fun confirmRepeat(): ToolOutput? {
@@ -406,20 +407,25 @@ class PampaiToolContext private constructor(
     return confirmSafety(PampaiConfirmationGate.REPEAT, notice.title, notice.detail)
   }
 
-  private suspend fun ask(tool: String, title: String, detail: String?, touch: Boolean, trustable: Boolean = false): ToolOutput? {
+  private suspend fun ask(
+    tool: String, title: String, detail: String?, touch: Boolean, trustable: Boolean = false, beforeShow: suspend () -> Unit = {},
+  ): ToolOutput? {
     // Con l'avviso di una ripetizione si chiede sempre, anche per un'azione fidata.
     currentCoroutineContext()[RepeatNotice]?.takeUnless { it.shown }?.let { notice ->
       notice.shown = true
-      return ask(PampaiConfirmationGate.REPEAT, title, listOfNotNull(detail, notice.line).joinToString("\n"), touch)
+      return ask(PampaiConfirmationGate.REPEAT, title, listOfNotNull(detail, notice.line).joinToString("\n"), touch, beforeShow = beforeShow)
     }
     // F12.pampai.4d (N-7/N2): con [confirmOverride] il sì si chiede li', mai al cancello della chat (e mai con le azioni
     // fidate). Su [Surface.ASSIST] senza override fallisce comunque chiuso (mai ricaduta su PampaiConfirmationGate).
     val override = confirmOverride
     val outcome = when {
-      override != null -> override(tool, title, detail)
+      override != null -> {
+        beforeShow()
+        override(tool, title, detail)
+      }
       surface == Surface.ASSIST -> ConfirmationOutcome.REJECTED
       touch && trustable -> gate.askOnScreen(tool, title, detail)
-      touch -> gate.askTouch(title, detail)
+      touch -> gate.askTouch(title, detail, beforeShow)
       else -> gate.ask(tool, title, detail)
     }
     return when (outcome) {
@@ -440,6 +446,12 @@ class PampaiToolContext private constructor(
       error = dev.antigravity.fluidengine.ai.tools.ToolError("actions_disabled", "Operazione non eseguita: azioni disattivate"))) else null
 
   companion object {
+    /** Funzionano anche con «Azioni» spente, ma una domanda che li usa non deve ripartire da sola. */
+    val CHANGES_WITHOUT_ACTIONS = setOf(
+      dev.pampa.pampai.core.assistant.tools.aria.ImpostaTool.NAME,
+      dev.pampa.pampai.core.assistant.tools.aria.AggiornaPersonalitaTool.NAME,
+    )
+
     /**
      * F12.pampai.7b · Contesto di sola lettura per «Oggi» (`TodayBriefing`): azioni spente, conferme sempre rifiutate,
      * nessuna dipendenza da Room, provider o memoria.

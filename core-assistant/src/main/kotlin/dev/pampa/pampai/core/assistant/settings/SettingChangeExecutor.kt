@@ -34,7 +34,9 @@ import kotlinx.coroutines.sync.withLock
 interface ConversationCleanup {
   suspend fun deleteConversation(id: Long)
 
-  suspend fun deleteAll()
+  suspend fun historyIds(): Set<Long>
+
+  suspend fun deleteAll(chosen: Set<Long>)
 
   /** Le domande in coda o non inviate che [deleteAll] porta via: la conferma le dice. */
   fun unsentQuestions(): Int = 0
@@ -83,7 +85,9 @@ class SettingChangeExecutor(
   @Volatile var cleanup: ConversationCleanup = object : ConversationCleanup {
     override suspend fun deleteConversation(id: Long) = conversations.delete(id)
 
-    override suspend fun deleteAll() = conversations.deleteAll()
+    override suspend fun historyIds() = conversations.allIds()
+
+    override suspend fun deleteAll(chosen: Set<Long>) = conversations.deleteAll(chosen)
   }
 
   suspend fun plan(request: SettingRequest): SettingPlanResult = planner.plan(request)
@@ -100,7 +104,7 @@ class SettingChangeExecutor(
       when (val op = plan.op) {
         null -> applyComponents(plan, request, now)
         is SettingOp.Personality -> applyPersonality(plan, op, request, now)
-        else -> applyOp(plan, op, request, now, defer)
+        else -> applyOp(plan, request, now, defer)
       }
     }
 
@@ -146,7 +150,7 @@ class SettingChangeExecutor(
   private suspend fun openPage(plan: SettingPlan, request: SettingRequest): SettingApplyResult? {
     val op = plan.op
     if (op !is SettingOp.OpenPage && op !is SettingOp.OpenSystem) return null
-    if (!runOp(op, request) { }) {
+    if (!runOp(plan, request) { }) {
       val hint = if (op is SettingOp.OpenSystem) " L'utente la apre da [[impostazioni:permessi]]." else ""
       return SettingApplyResult.Failed("non sono riuscita ad aprire «${plan.entry.title}».$hint")
     }
@@ -155,14 +159,13 @@ class SettingChangeExecutor(
 
   private suspend fun applyOp(
     plan: SettingPlan,
-    op: SettingOp,
     request: SettingRequest,
     now: Long,
     defer: (suspend () -> Unit) -> Unit,
   ): SettingApplyResult {
     val record = record(plan, request, now, null, null, reversible = false)
     if (!changes.add(record)) return SettingApplyResult.Failed(NOT_RECORDABLE)
-    val done = runOp(op, request, defer)
+    val done = runOp(plan, request, defer)
     if (!done) {
       changes.update(record.id) { it.copy(statusNote = NOT_DONE) }
       return SettingApplyResult.Failed("non sono riuscita: «${plan.entry.title}» non è cambiato.")
@@ -170,15 +173,8 @@ class SettingChangeExecutor(
     return applied(record, plan)
   }
 
-  /** Tutta la cronologia, come la pagina «Conversazioni»; se dopo il si' e' nata una chat nuova, solo le chat [chosen]. */
-  private suspend fun deleteChats(chosen: Set<Long>) {
-    if ((conversations.allIds() - chosen).isEmpty()) return cleanup.deleteAll()
-    chosen.forEach { cleanup.deleteConversation(it) }
-    conversations.clearLeftovers()
-  }
-
-  private suspend fun runOp(op: SettingOp, request: SettingRequest, defer: (suspend () -> Unit) -> Unit): Boolean = try {
-    when (op) {
+  private suspend fun runOp(plan: SettingPlan, request: SettingRequest, defer: (suspend () -> Unit) -> Unit): Boolean = try {
+    when (val op = plan.op) {
       is SettingOp.OpenPage -> ports.openSettingsPage(op.page, request.surface).let { true }
       is SettingOp.OpenSystem -> ports.openSystemPage(op.permission, request.surface)
       is SettingOp.DeleteChat -> if (op.current) {
@@ -188,15 +184,13 @@ class SettingChangeExecutor(
         cleanup.deleteConversation(op.conversationId).let { true }
       }
       SettingOp.DeleteAllChats -> {
-        // 2.0.2 · G2: si cancella a risposta chiusa, ma il si' valeva per le chat di adesso.
-        val chosen = conversations.allIds()
-        defer { deleteChats(chosen) }
+        defer { cleanup.deleteAll(plan.chatsToDelete) }
         true
       }
       SettingOp.ForgetMemories -> ports.forgetAllMemories()
       is SettingOp.ClearAssist -> ports.clearAssistHistory(op.packageName)
       is SettingOp.ForgetApp -> ports.forgetApp(op.packageName)
-      is SettingOp.Personality -> false
+      is SettingOp.Personality, null -> false
     }
   } catch (e: CancellationException) {
     throw e
@@ -226,9 +220,7 @@ class SettingChangeExecutor(
    * tocco sulla card ([undoneForSameQuestion]).
    */
   suspend fun undo(changeId: String, question: Long? = null, byMessage: Long? = null): SettingUndoResult = mutex.withLock {
-    val result = undoLocked(changeId)
-    if (result !is SettingUndoResult.Undone || question == null) return@withLock result
-    SettingUndoResult.Undone(changes.update(changeId) { it.copy(undoneFor = question, undoneBy = byMessage) } ?: result.record)
+    undoLocked(changeId, question, byMessage)
   }
 
   /** La domanda a cui risponde il messaggio [messageId]: la stessa per una risposta e per i suoi «Riprova». */
@@ -242,7 +234,7 @@ class SettingChangeExecutor(
   suspend fun undoneForSameQuestion(question: Long, byMessage: Long?): SettingChangeRecord? =
     changes.all().firstOrNull { it.undone && it.undoneFor == question && it.undoneBy != byMessage }
 
-  private suspend fun undoLocked(changeId: String): SettingUndoResult {
+  private suspend fun undoLocked(changeId: String, question: Long?, byMessage: Long?): SettingUndoResult {
     val record = changes.get(changeId)
       ?: return changes.problem()?.let { SettingUndoResult.Failed(it) } ?: SettingUndoResult.NotFound
     when {
@@ -251,27 +243,29 @@ class SettingChangeExecutor(
       record.stale -> return SettingUndoResult.Stale(record.statusNote ?: STALE)
     }
     val after = SettingValues.decode(record.afterPayload)
-    after[PERSONALITY]?.let { return undoPersonality(record, it) }
+    after[PERSONALITY]?.let { return undoPersonality(record, it, question, byMessage) }
     if (after.isEmpty()) return SettingUndoResult.NotReversible
     for ((id, value) in after) if (components.read(id) != value) return markStale(record, STALE)
     for ((id, value) in SettingValues.decode(record.beforePayload)) {
       if (!components.write(id, value)) return SettingUndoResult.Failed("non sono riuscita a rimettere «${record.title}» com'era.")
     }
-    return markUndone(record)
+    return markUndone(record, question, byMessage)
   }
 
-  private suspend fun undoPersonality(record: SettingChangeRecord, versionId: String): SettingUndoResult =
+  private suspend fun undoPersonality(record: SettingChangeRecord, versionId: String, question: Long?, byMessage: Long?): SettingUndoResult =
     when (val result = personality.undoChange(versionId, clock())) {
-      is PersonalityUndoResult.Undone, PersonalityUndoResult.AlreadyUndone -> markUndone(record)
+      is PersonalityUndoResult.Undone, PersonalityUndoResult.AlreadyUndone -> markUndone(record, question, byMessage)
       is PersonalityUndoResult.Stale -> markStale(record, result.message)
       PersonalityUndoResult.NotFound -> markStale(record, STALE)
       is PersonalityUndoResult.Refused -> SettingUndoResult.Failed(result.message)
     }
 
-  private suspend fun markUndone(record: SettingChangeRecord): SettingUndoResult {
+  private suspend fun markUndone(record: SettingChangeRecord, question: Long?, byMessage: Long?): SettingUndoResult {
     val now = clock()
-    val next = changes.update(record.id) { it.copy(undone = true, undoneAtMillis = now, statusNote = null) }
-      ?: record.copy(undone = true, undoneAtMillis = now, statusNote = null)
+    // Anche dopo un riavvio «Riprova» deve ritrovare la domanda insieme all'annullamento.
+    val next = changes.update(record.id) {
+      it.copy(undone = true, undoneAtMillis = now, undoneFor = question, undoneBy = byMessage, statusNote = null)
+    } ?: return SettingUndoResult.Failed("Ho annullato il cambio, ma non sono riuscita a registrarlo.")
     syncCard(next)
     return SettingUndoResult.Undone(next)
   }
@@ -412,14 +406,12 @@ class SettingChangeExecutor(
    * il modello. Prima si annullava comunque l'ultimo cambio della chat. [question] e' il messaggio con cui l'ha chiesto (G6).
    */
   suspend fun voiceUndo(conversationId: Long, lastAssistantMessageId: Long?, question: Long? = null): VoiceUndoOutcome? {
-    if (changes.problem() != null) return null
+    if (lastAssistantMessageId == null || changes.problem() != null) return null
     val now = clock()
-    val recent = changes.all().filter {
-      it.conversationId == conversationId && it.canUndo && (now - it.atMillis) in 0..VOICE_WINDOW_MILLIS
+    val rawBatch = changes.all().filter {
+      it.conversationId == conversationId && it.messageId == lastAssistantMessageId &&
+        it.canUndo && (now - it.atMillis) in 0..VOICE_WINDOW_MILLIS
     }
-    if (recent.isEmpty()) return null
-    val last = lastAssistantMessageId ?: recent.first().messageId
-    val rawBatch = recent.filter { it.messageId == last }
     val batch = rawBatch.filter { undoConfirmation(it) == null }
     if (batch.isEmpty()) return null
     var done = 0

@@ -287,7 +287,8 @@ class AssistantRuntime @Inject constructor(
     modelSelection.activeAttempt.value = turn?.request?.modelPolicy.takeIf { current.isBusy }
     lastModeFlow.value = if (speakingHere) AskMode.VOICE else turn?.request?.mode ?: AskMode.TEXT
     liveTrackFlow.value = LiveTrack(app, session, owner, current, turns.pending(appKey),
-      turn?.takeIf { it.waited }?.token, turn?.token, appKey, turns.newChats(), turns.unsent(appKey), turn?.originalKey, turns.outsideRoom)
+      turn?.takeIf { it.waited }?.token, turn?.token, appKey, turns.newChats(), turns.unsent(appKey), turn?.originalKey, turns.outsideRoom,
+      blocksAutoRetry = turn?.blocksAutoRetry == true)
     // Dopo la traccia: chi vede l'id nuovo deve poter già sapere di quale pagina è.
     activeConversation.value = app
     sessionConversation.value = session
@@ -493,6 +494,11 @@ class AssistantRuntime @Inject constructor(
 
   internal fun takePendingRequest(): QueuedRequest? = synchronized(lock) { turns.take() }
 
+  /** Resta con il turno fino alla pubblicazione dell'errore, anche se la persona cambia pagina. */
+  internal fun blockAutoRetry(token: Long) = synchronized(lock) {
+    turns.active(token)?.blocksAutoRetry = true
+  }
+
   internal fun publish(token: Long, state: AssistantState): Boolean = synchronized(lock) {
     if (token == voiceToken && token >= 0) {
       if (state.isVoice()) voiceState = state else endListening(state)
@@ -693,6 +699,16 @@ class AssistantRuntime @Inject constructor(
 
   /** Le domande in coda o non inviate che se ne vanno se Aria cancella la cronologia. */
   internal val unsentInSavedChats: Int get() = synchronized(lock) { turns.outsideRoomInSavedChats }
+
+  /** Le pagine non inviate senza un id di Room hanno una chiave negativa. */
+  internal val unsentPageKeys: Set<Long> get() = synchronized(lock) { turns.unsentKeys.filterTo(mutableSetOf()) { it < 0 } }
+
+  internal fun deselectDeleted(chosen: Set<Long>) {
+    synchronized(lock) {
+      if (appKey in chosen) selectConversation(null)
+      if (sessionKey in chosen) selectSessionConversation(null)
+    }
+  }
 
   internal fun clearUnsent() = synchronized(lock) {
     turns.unsentKeys.forEach(::chatOpened)
@@ -1112,6 +1128,8 @@ data class LiveTrack(
   val bornAs: Long? = null,
   /** Le domande di qualunque chat che non sono ancora in Room: «Elimina tutto» porta via anche queste. */
   val outsideRoom: Int = 0,
+  /** In questo turno e' partito uno strumento che puo' modificare dati. */
+  val blocksAutoRetry: Boolean = false,
 ) {
   val page get() = PageId(pageKey, bornAs)
 }

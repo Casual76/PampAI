@@ -138,6 +138,7 @@ internal class HistoryHarness(
   init {
     val appSettings = mockk<PampaiSettingsStore>()
     coEvery { appSettings.current() } answers { pampai }
+    coEvery { appSettings.setFollowUps(any()) } answers { pampai = pampai.copy(followUps = firstArg<Boolean>()) }
     every { appSettings.settings } answers { MutableStateFlow(pampai) }
     val gate = PampaiConfirmationGate(confirmations, appSettings)
     val runtime = liveRuntime ?: mockk<AssistantRuntime>(relaxed = true).also { rt ->

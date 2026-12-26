@@ -47,6 +47,7 @@ internal class TurnQueue(private val gone: (Long) -> Unit = {}) {
     /** Di questo turno non resta traccia alla chiusura: la domanda è cancellata, o è già nel campo o in una bolla. */
     var discarded = false
     var waited = false
+    var blocksAutoRetry = false
     var confirmation: PendingConfirmation? = null
     /** [confirmation] vuole un tocco: a voce non si chiede. */
     var touchOnly = false

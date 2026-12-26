@@ -169,6 +169,8 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
       launch(kotlinx.coroutines.Dispatchers.IO) {
         runCatching { dev.pampa.pampai.core.assistant.chat.ChatLeftovers(this@PampaiApplication).retryPending() }
         runCatching { dev.pampa.pampai.core.assistant.chat.ChatShareFiles(this@PampaiApplication).cleanOld() }
+        // Le altre esportazioni, fra cui soul.md, scadono dopo un giorno.
+        runCatching { dev.antigravity.fluidengine.ui.fluid.share.FluidShareFiles.clean(this@PampaiApplication) }
         runCatching { dev.pampa.pampai.core.assistant.chat.ChatShareCleanupWorker.schedule(this@PampaiApplication) }
       }
       // G4: le sveglie dei promemoria che Android ha tolto (arresto forzato, ibernazione, permesso revocato), a ogni avvio.

@@ -14,7 +14,10 @@ import dev.pampa.pampai.core.assistant.chat.AriaFailure
 import dev.pampa.pampai.core.assistant.chat.AriaFailureCase
 import dev.pampa.pampai.core.assistant.db.Anchor
 import dev.pampa.pampai.core.assistant.db.MessageStatus
+import dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice
 import dev.pampa.pampai.core.assistant.receipts.ToolReceipt
+import io.mockk.every
+import io.mockk.spyk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
@@ -54,6 +57,13 @@ class AutoRetryTest {
   }
 
   private fun working() = AssistantState.Working("Domanda di prova", 1, 6, "thinking", 0, ProviderId.GROQ, ModelTier.CHAT)
+
+  // In R39.4 soltanto l'orchestratore puo' costruire lo stato con il nome dello strumento.
+  private fun usingTool(visibleName: String): AssistantState.Working {
+    val state = spyk(AssistantState.Working("Domanda di prova", 1, 6, "tool", 0, ProviderId.GROQ))
+    every { state.toolName } returns visibleName
+    return state
+  }
 
   /** Una chat con la domanda 10 e la risposta 11 fallita; la VM e' davanti. */
   private fun fixture(receipts: Boolean = false): ChatVmFixture {
@@ -155,10 +165,42 @@ class AutoRetryTest {
   fun noRetryAfterASettingChange() {
     for (tool in listOf("imposta", "aggiorna_personalita")) {
       val f = fixture()
-      f.runtimeState.value = AssistantState.Working("Domanda di prova", 1, 6, "tool", 0, ProviderId.GROQ, ModelTier.CHAT, tool)
+      f.runtimeState.value = usingTool(tool)
       f.runtimeState.value = limit(75)
       assertNull(tool, f.vm.autoRetry.value)
     }
+  }
+
+  @Test
+  fun theReadAloneStillAllowsRetry() {
+    val f = fixture()
+    f.runtimeState.value = usingTool("impostazioni_pampai")
+    f.runtimeState.value = limit(75)
+    assertEquals(AutoRetryCountdown(11, 75, 10), f.vm.autoRetry.value)
+    f.vm.cancelAutoRetry()
+  }
+
+  @Test
+  fun noRetryWhenOnlyTheReadWasVisibleButTheChangeHasACard() {
+    val f = fixture()
+    val card = PersistedMemoryNotice("cambio", PersistedMemoryNotice.KIND_SETTING_CHANGED, text = "Suggerimenti spenti", atMillis = 1L)
+    f.messages.value = f.messages.value.map { if (it.id == 11L) it.copy(memoryNotices = listOf(card)) else it }
+    f.runtimeState.value = usingTool("impostazioni_pampai")
+    f.runtimeState.value = limit(75)
+    assertNull(f.vm.autoRetry.value)
+    tick(75)
+    assertTrue(f.submitted.isEmpty())
+  }
+
+  @Test
+  fun noRetryWhenTheSecondToolChangedSomethingWithoutACard() {
+    val f = fixture()
+    f.runtimeState.value = usingTool("impostazioni_pampai")
+    f.track.value = f.track.value.copy(blocksAutoRetry = true)
+    f.runtimeState.value = limit(75)
+    assertNull(f.vm.autoRetry.value)
+    tick(75)
+    assertTrue(f.submitted.isEmpty())
   }
 
   @Test

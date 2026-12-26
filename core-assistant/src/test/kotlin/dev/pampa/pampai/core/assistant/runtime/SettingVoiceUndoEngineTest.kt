@@ -18,6 +18,7 @@ import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ai.provider.ReadyProvider
 import dev.antigravity.fluidengine.ai.tools.ToolRegistry
 import dev.antigravity.fluidengine.storage.EngineSettingsStore
+import dev.pampa.pampai.core.assistant.db.Anchor
 import dev.pampa.pampai.core.assistant.db.ConversationsRepository
 import dev.pampa.pampai.core.assistant.db.MemoryRepository
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
@@ -154,6 +155,23 @@ class SettingVoiceUndoEngineTest {
     }
   }
 
+  @Test fun editingTheFirstQuestionDoesNotUndoAnotherBranch() = runBlocking {
+    val before = PampaiSettingsStore(context).current().followUps
+    Fixture(if (before) "off" else "on").use { f ->
+      val chat = f.repo.createConversation("prova", 1)
+      f.engine.execute(AssistantRequest(chat, "cambia i suggerimenti", AskMode.TEXT), 1)
+      assertEquals(!before, f.pampai.current().followUps)
+      val first = f.db.messages().listByConversation(chat).first().id
+      f.engine.execute(AssistantRequest(chat, "raccontami una storia", AskMode.TEXT), 2)
+      val calls = f.requests.size
+      val edited = f.engine.execute(AssistantRequest(chat, "annulla", AskMode.TEXT, anchor = Anchor.Edit(first)), 3)
+      assertTrue("il ramo nuovo passa dal modello", f.requests.size > calls)
+      assertFalse(edited.answer == "Fatto, ho annullato il cambio.")
+      assertEquals(!before, f.pampai.current().followUps)
+      assertFalse(f.executor.changes.all().single().undone)
+    }
+  }
+
   @Test fun plainAnnullaWithoutChangesAsksModel() = runBlocking {
     Fixture(null).use { f ->
       val chat = f.repo.createConversation("prova", 1)
@@ -201,8 +219,8 @@ class SettingVoiceUndoEngineTest {
       assertEquals(null, f.repo.conversation(chat))
 
       val other = f.repo.createConversation("altra", 2)
-      f.executor.cleanup.deleteAll()
-      io.mockk.verify(atLeast = 2) { runtime.selectSessionConversation(null) }
+      f.executor.cleanup.deleteAll(setOf(other))
+      io.mockk.verify { runtime.deselectDeleted(setOf(other)) }
       assertEquals(null, f.repo.conversation(other))
     }
   }

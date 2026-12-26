@@ -142,8 +142,13 @@ class ImpostaTool : AiTool<PampaiToolContext> {
     request: SettingRequest,
     countPersonality: Boolean = false,
   ): ToolOutput {
-    plan.confirm?.let { confirm -> ask(ctx, confirm, request, forever = plan.op?.forever == true)?.let { return it } }
-    return when (val result = executor.apply(plan, request) { step -> ctx.runAfterTurn(step) }) {
+    var confirmed = plan
+    plan.confirm?.let { confirm ->
+      ask(ctx, confirm, request, forever = plan.op?.forever == true) {
+        if (plan.op == SettingOp.DeleteAllChats) confirmed = plan.copy(chatsToDelete = executor.cleanup.historyIds())
+      }?.let { return it }
+    }
+    return when (val result = executor.apply(confirmed, request) { step -> ctx.runAfterTurn(step) }) {
       is SettingApplyResult.Failed -> refused(result.message)
       is SettingApplyResult.Unchanged -> ToolText.output { line("già così", result.message) }
       is SettingApplyResult.Opened -> {
@@ -173,12 +178,14 @@ class ImpostaTool : AiTool<PampaiToolContext> {
   }
 
   /** Il foglio di conferma, con la fonte letta; per i cambi di DC-20 e le cancellazioni totali ([forever]) vale solo il tocco. Null se si può procedere. */
-  private suspend fun ask(ctx: PampaiToolContext, confirm: SettingConfirm, request: SettingRequest, forever: Boolean = false): ToolOutput? {
+  private suspend fun ask(
+    ctx: PampaiToolContext, confirm: SettingConfirm, request: SettingRequest, forever: Boolean = false, beforeShow: suspend () -> Unit = {},
+  ): ToolOutput? {
     val attachedNow = ctx.attachedContent && !ctx.earlier.attached
     val source = request.sourceLabel ?: if (!confirm.touchOnly) null else ATTACHMENT.takeIf { attachedNow } ?: earlierOthersText(ctx) ?: ATTACHMENT
     val before = if (request.sourceLabel != null) request.sourceBefore else !attachedNow
     val detail = confirm.detail + (source?.let { if (before) "\nPrima avevo letto $it." else "\nDopo aver letto $it." } ?: "")
-    return if (confirm.touchOnly || forever) ctx.confirmTouch(NAME, confirm.title, detail) else ctx.confirmSafety(NAME, confirm.title, detail)
+    return if (confirm.touchOnly || forever) ctx.confirmTouch(NAME, confirm.title, detail, beforeShow) else ctx.confirmSafety(NAME, confirm.title, detail)
   }
 
   private suspend fun undo(
@@ -191,6 +198,7 @@ class ImpostaTool : AiTool<PampaiToolContext> {
   ): ToolOutput {
     val sourceLabel = request.sourceLabel
     val question = executor.questionOf(ctx.messageId)
+    if (ctx.messageId != null && question == null) return refused("non trovo la domanda per questo annullamento.")
     question?.let { executor.undoneForSameQuestion(it, ctx.messageId) }?.let { done ->
       return ToolText.output { line("già fatto", "per questa domanda avevo già annullato: ${done.summary}") }
     }

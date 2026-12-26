@@ -20,7 +20,11 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.keys.AiSettings
+import dev.antigravity.fluidengine.ai.net.AiError
+import dev.antigravity.fluidengine.ai.net.RateLimitInfo
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
+import dev.antigravity.fluidengine.ai.provider.ChatDelta
+import dev.antigravity.fluidengine.ai.provider.FinishReason
 import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
 import dev.antigravity.fluidengine.ai.orchestrator.MicLevel
 import dev.pampa.pampai.core.assistant.tools.Surface
@@ -637,6 +641,32 @@ class ParallelRuntimeTest {
     assertEquals(listOf("Prima", "Fatto"), h.texts(id))
   }
 
+  @Test fun secondToolInTheGroupBlocksOnlyThisTurnsRetry() = withEngine { h ->
+    val id = h.savedChat()
+    runtime.selectConversation(id)
+    h.pampai = h.pampai.copy(followUps = true)
+    h.streamHandler = {
+      if (h.streamRequests.size > 1) throw AiError.RateLimited(75.0, RateLimitInfo.EMPTY, message = "Rate limit on requests per minute")
+      listOf(
+        ChatDelta.ToolCallPart(0, "leggi", "impostazioni_pampai", """{"sezione":"chat"}"""),
+        ChatDelta.ToolCallPart(1, "cambia", "imposta", """{"chiave":"suggerimenti","valore":"off"}"""),
+        ChatDelta.Finish(FinishReason.TOOL_CALLS, null, RateLimitInfo.EMPTY),
+      )
+    }
+    runtime.submit(AssistantRequest(id, "Leggi le impostazioni e spegni i suggerimenti", AskMode.TEXT))
+    val result = h.serve()
+    assertEquals(FailureKind.RATE_LIMITED, result.failure)
+    assertEquals(dev.pampa.pampai.core.assistant.chat.AriaFailureCase.LIMIT_SHORT, result.failureCase)
+    assertEquals(75, result.retryAfterSec)
+    assertFalse(h.pampai.followUps)
+    assertTrue(h.conversations.observeMessages(id).first().last().memoryNotices.any { it.isSettingChange })
+    assertTrue(runtime.liveTrack.value.live is AssistantState.Failed)
+    assertTrue(runtime.liveTrack.value.blocksAutoRetry)
+    runtime.submit(AssistantRequest(id, "Altra domanda", AskMode.TEXT))
+    assertFalse(runtime.liveTrack.value.blocksAutoRetry)
+    runtime.cancel()
+  }
+
   @Test fun failedWriteKeepsQuestion() = diskFailure("messages")
   @Test fun failedBudgetKeepsQuestion() = diskFailure("aria_foreground")
 
@@ -1143,6 +1173,25 @@ class ParallelRuntimeTest {
     verify(exactly = 0) { notifications.cancelResult(8) }
   }
 
+  @Test fun delayedCleanupLeavesNewSelectionsAndUnsentQuestions() = withEngine { h ->
+    val old = h.savedChat()
+    val cleanup = h.engine.settingChanges.cleanup
+    val chosen = cleanup.historyIds()
+    val born = h.savedChat()
+    runtime.selectConversation(born)
+    runtime.selectSessionConversation(born)
+    runtime.submit(AssistantRequest(born, "Nuova domanda", AskMode.TEXT))
+    runtime.cancel()
+    assertEquals(listOf("Nuova domanda"), unsent)
+    cleanup.deleteAll(chosen)
+    assertNull(h.conversations.conversation(old))
+    assertEquals(born, runtime.activeConversationId.value)
+    assertEquals(born, runtime.sessionConversationId.value)
+    assertEquals(listOf("Nuova domanda"), unsent)
+    assertEquals(listOf("Prima", "Fatto"), h.texts(born))
+    verify(exactly = 0) { selection.forget(born) }
+  }
+
   /** «Elimina tutte»: spariscono le notifiche delle chat salvate e quelle delle domande mai partite. */
   @Test fun deleteAllClearsNotifications() = withEngine { h ->
     val ids = List(2) { h.savedChat() }
@@ -1150,11 +1199,14 @@ class ParallelRuntimeTest {
     runtime.submit(AssistantRequest(null, "prova", AskMode.TEXT))
     val key = checkNotNull(runtime.liveTrack.value.pageKey)
     runtime.selectConversation(ids.first())
+    runtime.selectSessionConversation(ids.last())
     every { selection.accepts(any(), any()) } returns false
     coEvery { budgets.foreground<Unit>(any(), "preflight", any()) } throws IllegalStateException("guasto di prova")
     h.serve()
     io.mockk.clearMocks(notifications, answers = false)
-    h.engine.settingChanges.cleanup.deleteAll()
+    h.engine.settingChanges.cleanup.run { deleteAll(historyIds()) }
+    assertNull(runtime.activeConversationId.value)
+    assertNull(runtime.sessionConversationId.value)
     (ids + key).forEach { verify(atLeast = 1) { notifications.cancelResult(it) } }
   }
 
@@ -1184,7 +1236,7 @@ class ParallelRuntimeTest {
     assertEquals(4 to 2, counts())
     assertNotNull(h.serve().answer)
     assertEquals("la prima adesso è in Room", 3 to 1, counts())
-    cleanup.deleteAll()
+    cleanup.deleteAll(cleanup.historyIds())
     assertEquals(0, cleanup.unsentQuestions())
     assertTrue(runtime.liveTrack.value.newChats.any { it.title == "In un'altra chat" })
     runtime.cancelAllBeforeDelete()
@@ -1259,7 +1311,7 @@ class ParallelRuntimeTest {
       val key = runtime.liveTrack.value.newChats.single { it.failed }.key
       runtime.deliverResult(turn, ExecutionResult(-1, "prova", null, FailureKind.NETWORK, false))
       assertEquals(setOf(key), runtime.replies.unread.value)
-      h.engine.settingChanges.cleanup.deleteAll()
+      h.engine.settingChanges.cleanup.run { deleteAll(historyIds()) }
       assertTrue(runtime.liveTrack.value.newChats.isEmpty())
       assertTrue(runtime.replies.unread.value.isEmpty())
       assertNull(runtime.resolveChat(key))

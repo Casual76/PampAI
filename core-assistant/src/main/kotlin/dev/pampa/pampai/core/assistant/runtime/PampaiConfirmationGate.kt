@@ -8,11 +8,14 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
 /** Anche i turni vocali possono sovrapporsi. Ciascuno mostra solo le proprie conferme. */
 internal class TurnGate(val gate: AiConfirmationGate) : AbstractCoroutineContextElement(Key) {
+  val presentation = Mutex()
   private val touch = java.util.concurrent.ConcurrentHashMap.newKeySet<Pair<String, String?>>()
 
   fun requireTouch(title: String, detail: String?) {
@@ -37,6 +40,17 @@ class PampaiConfirmationGate @Inject constructor(
 ) {
 
   val current: StateFlow<PendingConfirmation?> = gate.current
+  private val presentation = Mutex()
+
+  /** Anche la scelta delle chat da cancellare aspetta il suo turno, se c'e' gia' una conferma davanti. */
+  private suspend fun present(title: String, detail: String?, touch: Boolean, beforeShow: suspend () -> Unit = {}): ConfirmationOutcome {
+    val turn = currentCoroutineContext()[TurnGate]
+    return (turn?.presentation ?: presentation).withLock {
+      beforeShow()
+      if (touch) turn?.requireTouch(title, detail)
+      (turn?.gate ?: gate).ask(title, detail)
+    }
+  }
 
   /**
    * Chiede conferma per [tool], a meno che sia fidato. Torna l'esito come lo vuole il testo del
@@ -44,7 +58,7 @@ class PampaiConfirmationGate @Inject constructor(
    */
   suspend fun ask(tool: String, title: String, detail: String?): ConfirmationOutcome {
     if (canTrust(tool) && settings.current().trustedActions.contains(tool)) return ConfirmationOutcome.CONFIRMED
-    return (currentCoroutineContext()[TurnGate]?.gate ?: gate).ask(title, detail)
+    return present(title, detail, touch = false)
   }
 
   /**
@@ -57,11 +71,8 @@ class PampaiConfirmationGate @Inject constructor(
   }
 
   /** Chiede sempre, e solo con un tocco: le azioni fidate non contano e a voce non si risponde ([TurnGate.touchOnly]). */
-  suspend fun askTouch(title: String, detail: String?): ConfirmationOutcome {
-    val turn = currentCoroutineContext()[TurnGate]
-    turn?.requireTouch(title, detail)
-    return (turn?.gate ?: gate).ask(title, detail)
-  }
+  suspend fun askTouch(title: String, detail: String?, beforeShow: suspend () -> Unit = {}): ConfirmationOutcome =
+    present(title, detail, touch = true, beforeShow = beforeShow)
 
   internal fun forTurn() = TurnGate(AiConfirmationGate(gate.timeoutMillis))
 

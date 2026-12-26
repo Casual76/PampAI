@@ -78,6 +78,18 @@ class SeenPlacesTest {
   }
 
   @Test
+  fun singleChatReportsAStuckPostcard() = runBlocking {
+    val with = chat(place = true)
+    seen()
+    repo.leftovers = ChatLeftovers(context) { it != postcard && it.delete() }
+    repo.delete(with)
+    assertTrue(postcard.exists())
+    assertTrue(repo.cleanupNotice.value.orEmpty().contains("La chat"))
+    assertTrue(ChatLeftovers(context).retryPending())
+    assertFalse(postcard.exists())
+  }
+
+  @Test
   fun deletedChatWithPlaceTakesTheMaps() = runBlocking {
     val without = chat(place = false)
     val with = chat(place = true)

@@ -15,10 +15,15 @@ import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.db.archiveStateFile
 import dev.pampa.pampai.core.assistant.db.lastSetAsideMillis
 import dev.pampa.pampai.core.assistant.db.startFreshArchive
+import dev.pampa.pampai.core.assistant.search.PampaiSearchEngine
+import io.mockk.coEvery
+import io.mockk.mockk
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -110,11 +115,25 @@ class ArchivioMessoDaParteTest {
   }
 
   @Test
-  fun `senza un archivio messo da parte cancellare tutto toglie ogni allegato`() = runBlocking {
+  fun `elimina tutto non tocca file in attesa di entrare in Room`() = runBlocking {
     val allegati = File(context.filesDir, "attachments")
-    val vecchio = file(allegati, "vecchio.jpg", System.currentTimeMillis() - 50 * ora)
-    val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(), json, db).deleteAll()
+    val inAttesa = file(allegati, "in-attesa.jpg", System.currentTimeMillis())
+    val vecchio = chatConFoto()
+    conversazioni().deleteAll()
+    assertTrue(inAttesa.exists())
     assertFalse(vecchio.exists())
+  }
+
+  @Test
+  fun `elimina tutto lascia la foto scritta fra la transazione e la pulizia`() = runBlocking {
+    val vecchio = chatConFoto()
+    val indice = mockk<PampaiSearchEngine>(relaxed = true)
+    lateinit var nuova: File
+    coEvery { indice.clearConversations() } coAnswers { nuova = chatConFoto() }
+    val repo = ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(), Json, db, { indice })
+    repo.deleteAll()
+    assertFalse(vecchio.exists())
+    assertEquals(nuova.absolutePath, db.attachments().allPaths().single())
+    assertArrayEquals(byteArrayOf(1, 2, 3), nuova.readBytes())
   }
 }

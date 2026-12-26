@@ -132,7 +132,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.filterIsInstance
@@ -438,6 +437,7 @@ class AssistantEngine @Inject constructor(
 
   /** L'inizio di una domanda ([beginTurn]): la conversazione su disco, il turno, la sessione e le ricevute. */
   private class BegunTurn(
+    val token: Long,
     val conversationId: Long,
     /** C9: la generazione della sessione quando il turno parte (una chiusura durante lo stream la fa crescere). */
     val sessionGeneration: Long,
@@ -548,14 +548,14 @@ class AssistantEngine @Inject constructor(
 
     override fun unsentQuestions(): Int = runtime.unsentInSavedChats
 
-    override suspend fun deleteAll() {
-      runtime.selectConversation(null)
-      runtime.selectSessionConversation(null)
-      runCatching { conversations.observeConversations().first() }.getOrDefault(emptyList()).forEach { forget(it.id) }
-      runCatching { conversations.utilityChatIds() }.getOrDefault(emptyList()).forEach { forget(it) }
-      dropTemporary()
-      runtime.clearUnsent()
-      conversations.deleteAll()
+    override suspend fun historyIds() = conversations.allIds() + runtime.unsentPageKeys
+
+    override suspend fun deleteAll(chosen: Set<Long>) {
+      runtime.deselectDeleted(chosen)
+      val saved = chosen.filterTo(mutableSetOf()) { it > 0 }
+      saved.forEach { forget(it) }
+      chosen.filter { it < 0 }.forEach { runtime.forgetConversation(it) }
+      conversations.deleteAll(saved)
     }
   }
 
@@ -712,7 +712,7 @@ class AssistantEngine @Inject constructor(
     val toolAttempt = operationLedger.attempt(started.conversationId, started.questionId.toString(), started.assistantId, isWrite = { SourceBridgePolicy.actionFor(it, registry.find(it)?.isAction == true) }, interrupted = interrupted, reconcile = receiptActions::reconcile)
     // A voce, da bloccato o da un'altra app il foglio di una ripetizione non si puo' mostrare.
     val canAsk = request.mode != AskMode.VOICE && !run.locked && !request.fromExternalApp && request.surface != Surface.ASSIST
-    return BegunTurn(conversationId, sessionGeneration, started, shared, toolAttempt, RepeatGuard(toolAttempt, canAsk))
+    return BegunTurn(token, conversationId, sessionGeneration, started, shared, toolAttempt, RepeatGuard(toolAttempt, canAsk))
   }
 
   /**
@@ -1118,7 +1118,11 @@ class AssistantEngine @Inject constructor(
       // quando l'utente l'ha scelto lui per questa domanda ("rigenera con...").
       pinProvider = pinProvider,
       prepareToolExecution = { call ->
-        if (SourceBridgePolicy.actionFor(call.name, registry.find(call.name)?.isAction == true)) begun.guard.prepare(call, registry.find(call.name), tools.toolContext)
+        val tool = registry.find(call.name)
+        val action = SourceBridgePolicy.actionFor(call.name, tool?.isAction == true)
+        // Lo stato visibile dice solo il primo nome del gruppo. Qui passa ogni chiamata, anche se poi va in timeout.
+        if (action || call.name in PampaiToolContext.CHANGES_WITHOUT_ACTIONS) runtime.blockAutoRetry(begun.token)
+        if (action) begun.guard.prepare(call, tool, tools.toolContext)
         else ToolExecution(java.util.UUID.randomUUID().toString())
       },
       onToolOutput = { call, execution, output ->
