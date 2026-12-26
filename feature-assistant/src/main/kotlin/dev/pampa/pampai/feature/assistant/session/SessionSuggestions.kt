@@ -42,7 +42,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
-import dev.antigravity.fluidengine.ai.bridge.RemoteAvailability
 import dev.antigravity.fluidengine.ui.fluid.FluidCapsuleShape
 import dev.antigravity.fluidengine.ui.fluid.fluidPressable
 import dev.pampa.pampai.core.assistant.bridge.ConnectedApp
@@ -70,7 +69,7 @@ data class SessionSuggestion(
  * L'ordine:
  * 1. lo schermo, se il sistema l'ha dato (screenshot o testo delle finestre): una bolla per l'app in primo piano se è
  *    collegata, e «Riassumi lo schermo»;
- * 2. le app collegate pronte (`INSTALLED_OK`), una per dominio, in ordine stabile;
+ * 2. le app collegate pronte con strumenti montati, una per dominio, in ordine stabile;
  * 3. se restano meno di tre bolle, al più due suggerimenti di sistema fino a tre.
  *
  * **Sul telefono bloccato nessuna bolla**: niente app collegate e niente schermo davanti a chi prende il telefono.
@@ -91,7 +90,7 @@ object SessionSuggestions {
   ): List<SessionSuggestion> {
     if (locked || screen.lockscreen || maxCount <= 0) return emptyList()
     val ready = connected
-      .filter { it.availability == RemoteAvailability.INSTALLED_OK }
+      .filter { it.readyForAria }
       .sortedWith(compareBy({ it.label.lowercase() }, { it.packageName }))
       // N-4: deduplica per categoria semantica (es. "meteo" e "weather"), non solo sulla stringa grezza del dominio.
       .distinctBy { kindOf(it.domain)?.name ?: it.domain.trim().lowercase() }

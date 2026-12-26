@@ -141,17 +141,21 @@ internal fun <C> declaredGroups(tools: List<AiTool<C>>, sets: List<RemoteToolSet
  * e, come ultima rete, per qualunque altra regola del registry che il suo catalogo rompesse: una
  * app storta resta fuori da sola, non si porta dietro le altre.
  */
-internal fun <C> mountable(local: List<AiTool<C>>, sets: List<RemoteToolSet<C>>, warn: (String) -> Unit = {}): List<RemoteToolSet<C>> {
+internal fun <C> mountable(local: List<AiTool<C>>, sets: List<RemoteToolSet<C>>,
+  onConflict: (RemoteToolSet<C>) -> Unit = {}, warn: (String) -> Unit = {}): List<RemoteToolSet<C>> {
   val names = local.mapTo(HashSet()) { it.name }
   val groupIds = PampaiGroup.entries.mapTo(HashSet()) { it.id }
   val kept = mutableListOf<RemoteToolSet<C>>()
   val byPreference = sets.sortedWith(compareBy<RemoteToolSet<C>>({ isDebugBuild(it.catalog.packageName) }, { it.catalog.packageName }))
   for (set in byPreference) {
+    // Un'app rimasta senza strumenti dopo i filtri non deve occupare i nomi dei gruppi.
+    if (set.tools.isEmpty()) continue
     val app = set.catalog.packageName
     val setNames = set.tools.map { it.name }
     val setGroups = set.groups.map { it.id }
     val taken = (setNames.filter { it in names } + setGroups.filter { it in groupIds }).distinct()
     if (taken.isNotEmpty()) {
+      onConflict(set)
       warn("$app resta fuori: ${taken.take(5).joinToString(", ")} ci sono gia' (un'altra build della stessa app?)")
       continue
     }
@@ -201,18 +205,20 @@ class RegistryHolder @Inject constructor(
   val catalog: StateFlow<MountedCatalog> = current
 
   /** Le app collegate montano e smontano i loro tool da qui. */
-  fun setRemote(sets: List<RemoteToolSet<PampaiToolContext>>, assistCallers: List<RemoteToolSet<PampaiToolContext>> = emptyList()) {
-    current.value = build(sets, assistCallers)
+  fun setRemote(sets: List<RemoteToolSet<PampaiToolContext>>, assistCallers: List<RemoteToolSet<PampaiToolContext>> = emptyList(),
+    onConflict: (RemoteToolSet<PampaiToolContext>) -> Unit = {}) {
+    current.value = build(sets, assistCallers, onConflict)
   }
 
   private fun build(
     offered: List<RemoteToolSet<PampaiToolContext>>,
     assistCallers: List<RemoteToolSet<PampaiToolContext>> = emptyList(),
+    onConflict: (RemoteToolSet<PampaiToolContext>) -> Unit = {},
   ): MountedCatalog {
     val local: List<AiTool<PampaiToolContext>> = ariaTools() + calcTools() + webTools() + screenTools() +
       clockTools() + reminderTools() + calendarTools() + contactTools() + notificationTools() + systemTools() + openTools() + infoTools(::provaPlace) + musicTools(variant)
     // Due build della stessa app non devono far sparire tutte le app collegate: ne resta una.
-    val sets = mountable(local, offered) { message -> runCatching { Log.w(TAG, message) } }
+    val sets = mountable(local, offered, onConflict) { message -> runCatching { Log.w(TAG, message) } }
     val guarded = local.map { guardLegacySourceRead(it) }
     val tools = guarded.map {
       TracedTool(it, provaReceipt = if (variant.testBuild && !it.isAction) provaReceipts[it.name] else null)
