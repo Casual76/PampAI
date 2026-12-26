@@ -2,6 +2,7 @@ package dev.pampa.pampai.assist
 
 import android.app.Application
 import android.app.KeyguardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Looper
@@ -114,6 +115,13 @@ class SessionLockTest {
     keyguard(false)
     assertFalse(screenEvent(Intent.ACTION_USER_PRESENT))
     assertTrue(lockCloses(session))
+  }
+
+  /** Lo sblocco lo annuncia SystemUI, che non e' il sistema: a un ricevitore chiuso agli altri non arriverebbe mai. */
+  @Test fun theUnlockNoticeIsAllowedIn() {
+    show(PampaiSession(app), locked = true)
+    val mine = shadowOf(app).registeredReceivers.single { it.intentFilter.hasAction(Intent.ACTION_USER_PRESENT) }
+    assertTrue(mine.flags and Context.RECEIVER_EXPORTED != 0)
   }
 
   /** Un telefono che non manda l'avviso del blocco: la chiude lo schermo, quando si spegne o si riaccende bloccato. */

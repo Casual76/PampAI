@@ -128,7 +128,9 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
     watchingScreen = on
     if (!on) return context.unregisterReceiver(screenEvents)
     val events = IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_USER_PRESENT) }
-    ContextCompat.registerReceiver(context, screenEvents, events, ContextCompat.RECEIVER_NOT_EXPORTED)
+    // Aperto agli altri: lo sblocco lo annuncia SystemUI, che non e' il sistema, e a un ricevitore chiuso non arriva (visto dal
+    // vivo). Sono annunci protetti: nessun'altra app li puo' mandare.
+    ContextCompat.registerReceiver(context, screenEvents, events, ContextCompat.RECEIVER_EXPORTED)
   }
 
   override fun onCreate() {
