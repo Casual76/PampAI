@@ -1977,7 +1977,11 @@ class ChatViewModel @Inject constructor(
     // Cambiando chat [open] svuota il campo prima di aprire. Se la chat è già questa, quello che c'è scritto resta.
     if (target == null) newConversation() else open(target)
     pendingAttachments.value = pendingAttachments.value + value.attachments
-    handoffDraft.value = value.text
+    // Un secondo «Apri» può arrivare prima che il campo abbia letto la prima consegna.
+    if (value.text.isNotBlank()) {
+      handoffDraft.value = handoffDraft.value?.let { it.trimEnd() + "\n\n" + value.text } ?: value.text
+    }
+    value.onAccepted?.invoke()
     value.policy?.let { policy ->
       handoffPolicy = target to policy
       val epoch = composerEpoch.value

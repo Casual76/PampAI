@@ -8,7 +8,8 @@ import java.util.UUID
  * (in particular temporary conversations). Only an explicit Intent token can claim a draft.
  * Bytes are owned here; clearing ScreenContextStore cannot invalidate them. */
 data class DraftHandoff(val conversationId: Long?, val text: String,
-  val attachments: List<PendingAttachment>, val policy: ModelPolicy?)
+  val attachments: List<PendingAttachment>, val policy: ModelPolicy?,
+  internal val onAccepted: (() -> Unit)? = null)
 
 object DraftHandoffs {
   const val SETTINGS_EXTRA = "dev.pampa.pampai.extra.SETTINGS_SECTION"

@@ -30,6 +30,7 @@ import dev.pampa.pampai.core.assistant.runtime.VoiceEvent
 import dev.pampa.pampai.core.assistant.screen.ScreenContextStore
 import dev.pampa.pampai.core.assistant.tools.Surface
 import dev.pampa.pampai.core.assistant.voice.LiveDictationFormatter
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -78,6 +79,7 @@ class SessionController(
   private val voicePreparation = dev.pampa.pampai.feature.assistant.chat.VoicePreparation(scope)
   val preparingVoice = voicePreparation.preparing
   val draft = MutableStateFlow("")
+  private var textRevision = 0L
   @Volatile private var draftGeneration = 0L
   /** C-2: serializza bozza, token ed esito della dettatura fra `Dispatchers.Default` (STT) e il filo principale. */
   private val dictationLock = Any()
@@ -86,10 +88,38 @@ class SessionController(
   /** B-4: gancio sincrono dell'overlay per mandare `idle` alla tastiera prima di `host.pause()` / `unbindField`. */
   internal var onHiding: (() -> Unit)? = null
 
+  /** Anche riscrivere le stesse parole crea una bozza nuova. Nascondere il pop-up invece la conserva. */
+  internal fun editDraft(text: String) {
+    synchronized(dictationLock) {
+      if (text == draft.value) return
+      textRevision++
+      draft.value = text
+    }
+  }
+
   fun handoff(id: Long?): String {
     voicePreparation.cancel()
-    draftGeneration++ // invalidate a slow preflight; expansion never dispatches it
-    return DraftHandoffs.put(DraftHandoff(id, draft.value, attachmentsFlow.value, modelSelection.state.value.selected(id)))
+    val policy = modelSelection.state.value.selected(id)
+    val value = synchronized(dictationLock) {
+      draftGeneration++
+      val text = draft.value
+      val revision = textRevision
+      val files = attachmentsFlow.value
+      // Il token può sopravvivere alla sessione. Gli bastano i byte copiati da DraftHandoffs.
+      val source = WeakReference(this)
+      val originals = WeakReference(files)
+      DraftHandoff(id, text, files, policy) {
+        source.get()?.finishHandoff(revision, text, originals.get())
+      }
+    }
+    return DraftHandoffs.put(value)
+  }
+
+  private fun finishHandoff(revision: Long, text: String, files: List<PendingAttachment>?) {
+    synchronized(dictationLock) {
+      if (revision == textRevision) draft.compareAndSet(text, "")
+      if (files != null) attachmentsFlow.compareAndSet(files, emptyList())
+    }
   }
 
   val modelSelection get() = runtime.modelSelection
@@ -261,7 +291,7 @@ class SessionController(
     if (runtime.sessionState.value.isBusy) runtime.cancelSession()
     else runtime.cancelListening(Surface.SESSION)
     runtime.selectSessionConversation(null)
-    draft.value = ""
+    editDraft("")
     attachmentsFlow.value = emptyList()
     lastSent = null
     notice.value = null
@@ -298,7 +328,7 @@ class SessionController(
     val continues = !locked && recent
     if (!continues) runtime.selectSessionConversation(null)
     synchronized(dictationLock) { draftGeneration++ }
-    if (!continues) { draft.value = ""; attachmentsFlow.value = emptyList(); lastSent = null }
+    if (!continues) { editDraft(""); attachmentsFlow.value = emptyList(); lastSent = null }
     notice.value = null
     selecting.value = false
     // Provvisorio: [begin] lo corregge con l'impostazione "parti in testo". Durante l'orb la barra
@@ -605,7 +635,7 @@ class SessionController(
   private fun onDictationResult(token: Long, generation: Long, text: String) {
     synchronized(dictationLock) {
       if (visible && token == dictationToken && generation == draftGeneration) {
-        draft.value = LiveDictationFormatter.append(draft.value, text)
+        editDraft(LiveDictationFormatter.append(draft.value, text))
         textMode.value = true
         dictationIncognito = false
         finishDictationLocked(null)
@@ -657,7 +687,7 @@ class SessionController(
       dictationIncognito = false
       voicePreparation.cancel()
       runtime.takeDictation(Surface.SESSION)
-      draft.value = LiveDictationFormatter.append(draft.value, liveText)
+      editDraft(LiveDictationFormatter.append(draft.value, liveText))
       textMode.value = true
       true
     }

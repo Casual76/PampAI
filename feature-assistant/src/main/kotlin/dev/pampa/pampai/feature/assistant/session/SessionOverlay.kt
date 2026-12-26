@@ -488,7 +488,7 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
             if (attachments.isNotEmpty()) SessionAttachments(attachments, controller::removeAttachment)
             Box(Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
               SessionBar(preparingVoice = controller.preparingVoice.collectAsStateWithLifecycle().value, text = draft,
-                currentText = { controller.draft.value }, onTextChange = { controller.draft.value = it }, stamp = shownStamp,
+                currentText = { controller.draft.value }, onTextChange = controller::editDraft, stamp = shownStamp,
                 state = state, textMode = textMode, speaking = speaking, hasAttachments = attachments.isNotEmpty(),
                 backdrop = backdrop, micLevel = controller.micLevel, onAsk = controller::askPrepared,
                 onVoice = controller::startVoice, onStopVoice = controller::stopVoice, onStop = { controller.cancel(shown) },

@@ -45,6 +45,7 @@ import dev.antigravity.fluidengine.ai.orchestrator.questionOrNull
 import dev.pampa.pampai.core.assistant.db.Anchor
 import dev.pampa.pampai.core.assistant.tools.Surface
 import dev.pampa.pampai.core.assistant.screen.ScreenContextStore
+import dev.pampa.pampai.feature.assistant.session.DraftHandoffs
 import dev.pampa.pampai.feature.assistant.session.PampaiSessionOverlay
 import dev.pampa.pampai.feature.assistant.session.SessionActions
 import dev.pampa.pampai.feature.assistant.session.SessionController
@@ -1253,6 +1254,84 @@ class EmptyPageTest {
   private fun oldPage(runtime: AssistantRuntime, repo: ConversationsRepository, id: Long): OldPage {
     runtime.selectConversation(id)
     return OldPage(runtime, ChatVmFixture(context, conversationId = id, queueRuntime = runtime, queueRepository = repo, verifiedForLayout = true))
+  }
+
+  @Test fun popupDraftMovesOnlyOnce() = openPopupTwice(waitForField = true)
+  @Test fun secondOpenBeforeFirstFrameKeepsTheDraft() = openPopupTwice(waitForField = false)
+
+  private fun openPopupTwice(waitForField: Boolean) = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val id = savedChat(repo)
+    savedPage(runtime, repo, id) { vm, tick ->
+      val capture = ScreenContextStore()
+      val popup = SessionController(runtime, repo, capture, runtime.scope)
+      popup.onShow(startVoice = false)
+      runtime.selectSessionConversation(id)
+      val text = "Che cosa si vede?"
+      popup.draft.value = text
+      capture.setScreenshot(android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888))
+      assertTrue(popup.attachScreen())
+      val original = popup.attachments.value.single()
+
+      // Il lancio fallisce, come nel ramo di errore di PampaiSession.openApp.
+      val failed = popup.handoff(id)
+      DraftHandoffs.discard(failed)
+      assertFalse(vm.acceptHandoff(failed, id))
+      assertEquals(text, popup.draft.value)
+      assertEquals(original, popup.attachments.value.single())
+
+      val first = popup.handoff(id)
+      popup.onHide()
+      capture.clear()
+      assertFalse(vm.acceptHandoff(first, id + 1))
+      assertEquals(text, popup.draft.value)
+      assertEquals(original, popup.attachments.value.single())
+      assertTrue(vm.acceptHandoff(first, id))
+      if (waitForField) {
+        tick(20)
+        assertEquals(text, fieldText())
+        assertEquals(1, vm.state.value.attachments.size)
+      }
+      popup.onShow(startVoice = false)
+      assertEquals(id, popup.conversationId.value)
+      val second = popup.handoff(id)
+      assertTrue(first != second)
+      popup.onHide()
+      assertTrue(vm.acceptHandoff(second, id))
+      tick(20)
+      assertEquals(text, fieldText())
+      val received = vm.state.value.attachments.single()
+      assertTrue(received.bytes.contentEquals(original.bytes))
+      assertEquals("", popup.draft.value)
+      assertTrue(popup.attachments.value.isEmpty())
+      assertEquals(0, runtime.runningCount.value)
+    }
+  }
+
+  @Test fun popupKeepsChangesMadeBeforeTheChatAccepts() = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val id = savedChat(repo)
+    savedPage(runtime, repo, id) { vm, tick ->
+      val capture = ScreenContextStore()
+      val popup = SessionController(runtime, repo, capture, runtime.scope)
+      popup.onShow(startVoice = false)
+      runtime.selectSessionConversation(id)
+      popup.draft.value = "Prima"
+      capture.setScreenshot(android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888))
+      assertTrue(popup.attachScreen())
+      val token = popup.handoff(id)
+      popup.onHide()
+      popup.onShow(startVoice = false)
+      popup.draft.value = "Dopo"
+      assertTrue(popup.attachCrop(android.graphics.Rect(0, 0, 8, 8)))
+      capture.clear()
+      assertTrue(vm.acceptHandoff(token, id))
+      tick(20)
+      assertEquals("Prima", fieldText())
+      assertEquals("schermo.jpg", vm.state.value.attachments.single().name)
+      assertEquals("Dopo", popup.draft.value)
+      assertEquals("schermo-ritaglio.jpg", popup.attachments.value.single().name)
+    }
   }
 
   /** «Continua in PampAI» verso una chat con una domanda non partita: nel campo c'è solo la bozza del pop-up, e la bolla resta. */
