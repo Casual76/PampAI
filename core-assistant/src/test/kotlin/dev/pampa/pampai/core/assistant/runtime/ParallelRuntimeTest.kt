@@ -1759,11 +1759,13 @@ class ParallelRuntimeTest {
 
   /** La chat mostrata prima non è più quella del pop-up: il suo «Ferma» non tocca l'altra risposta. */
   @Test fun popupStopIgnoresAnotherTurn() {
+    send(2)
+    val other = next(2)
     send(1, surface = Surface.SESSION)
     next(1)
     val shown = runtime.sessionTrack.value
-    send(2, surface = Surface.SESSION)
-    val other = next(2)
+    runtime.selectSessionConversation(2)
+    assertEquals(other.first.token, runtime.sessionTrack.value.token)
     assertFalse(runtime.stopSessionTurn(shown))
     assertFalse(other.second.isCancelled)
   }

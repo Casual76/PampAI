@@ -52,6 +52,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -79,6 +82,8 @@ class AnswerFailureBranchesTest {
   /** Cosa risponde il servizio: [stream] decide il flusso della risposta, [status] e' il codice HTTP che si vede. */
   private class Service(val status: Int, val stream: () -> Flow<String>) {
     val urls = Collections.synchronizedList(mutableListOf<String>())
+    /** L'ultima richiesta in streaming: dice quali strumenti sono stati offerti al modello. */
+    @Volatile var sent: JsonObject? = null
     val http: AiHttp = mockk<AiHttp>().also { http ->
       coEvery { http.postJson(any(), any(), any(), any(), any()) } coAnswers {
         urls += arg<String>(0)
@@ -88,6 +93,7 @@ class AnswerFailureBranchesTest {
       }
       every { http.postJsonStream(any(), any(), any(), any(), any(), any()) } answers {
         urls += arg<String>(0)
+        sent = arg<JsonObject>(2)
         arg<(Int, Map<String, String>) -> Unit>(5).invoke(status, emptyMap())
         stream()
       }
@@ -101,6 +107,7 @@ class AnswerFailureBranchesTest {
           )
         } answers {
           urls += arg<String>(0)
+          sent = arg<JsonObject>(2)
           arg<(Int, Map<String, String>) -> Unit>(5).invoke(status, emptyMap())
           stream()
         }
@@ -353,13 +360,14 @@ class AnswerFailureBranchesTest {
   }
 
   /**
-   * 2.0.2 (R39.5) · Una risposta incompleta non e' una risposta: [attempts] chiamate al servizio, l'errore atteso, niente testo.
+   * 2.0.2 (R39.5) · Un'azione arrivata in una risposta incompleta non parte, e non resta il testo che l'annunciava (una risposta
+   * di solo testo tagliata resta invece la risposta, come prima): [attempts] chiamate al servizio, l'errore atteso, niente testo.
    * [text] si ferma un secondo, cosi' le parole sono gia' su disco; [end] arriva tutto insieme e il flusso si chiude subito.
    * E' il caso stretto: fra `Working` e l'errore non passa niente, e chi raccoglie lo stato ha ancora in mano `Answering`.
    * Passa solo se il motore legge `live.value` al momento dell'errore.
    */
-  private fun incomplete(text: String?, end: List<String>, attempts: Int, kind: FailureKind, reason: SwitchReason?) = runBlocking {
-    World(Service(200) { flow { text?.let { emit(chunk(it)); delay(1_000) }; end.forEach { emit(it) } } }.also { service = it }).use { w ->
+  private fun incomplete(text: String?, end: () -> List<String>, attempts: Int, kind: FailureKind, reason: SwitchReason?) = runBlocking {
+    World(Service(200) { flow { text?.let { emit(chunk(it)); delay(1_000) }; end().forEach { emit(it) } } }.also { service = it }).use { w ->
       val cid = w.conversation()
       val result = withTimeout(60_000) { w.engine().execute(w.request(cid), 1) }
       if (text != null) assertTrue("le parole si erano viste", w.states.any { it is AssistantState.Answering && text in it.partial })
@@ -377,18 +385,22 @@ class AnswerFailureBranchesTest {
     }
   }
 
-  @Test fun `tagliata due volte - errore del servizio e niente testo`() =
-    incomplete("Ho messo la sveglia alle", listOf(finish("length")), 2, FailureKind.PROVIDER, SwitchReason.EMPTY_ANSWER)
+  @Test fun `chiamata tagliata due volte - via anche il testo prima della chiamata`() =
+    incomplete("Metto la sveglia alle", { listOf(TOOL_CALL, finish("length")) }, 2, FailureKind.PROVIDER, SwitchReason.EMPTY_ANSWER)
 
   @Test fun `chiamata tagliata due volte - lo strumento non parte`() =
-    incomplete(null, listOf(TOOL_CALL, finish("length")), 2, FailureKind.PROVIDER, SwitchReason.EMPTY_ANSWER)
+    incomplete(null, { listOf(TOOL_CALL, finish("length")) }, 2, FailureKind.PROVIDER, SwitchReason.EMPTY_ANSWER)
 
-  @Test fun `bloccata a meta - nessuna riprova e niente testo`() =
-    incomplete("Ecco come si fa:", listOf(finish("content_filter")), 1, FailureKind.BLOCKED, null)
+  @Test fun `chiamata bloccata - nessuna riprova e niente testo`() =
+    incomplete("Ecco come si fa:", { listOf(TOOL_CALL, finish("content_filter")) }, 1, FailureKind.BLOCKED, null)
 
-  /** `sveglia_crea` ha dei parametri e il suo `arguments` non arriva mai: niente sveglia, niente riprova. */
+  /** Lo strumento offerto ha dei parametri e il suo `arguments` non arriva mai: niente azione, niente riprova. */
   @Test fun `flusso chiuso dopo il nome dello strumento - nessuna riprova`() =
-    incomplete("Controllo subito quello che mi hai chiesto.", listOf(call("sveglia_crea", null)), 1, FailureKind.PROVIDER, SwitchReason.PARSE)
+    incomplete("Controllo subito quello che mi hai chiesto.", { listOf(call(offeredTool(), null)) }, 1, FailureKind.PROVIDER, SwitchReason.PARSE)
+
+  /** Il primo strumento con dei parametri fra quelli mandati al modello in questa richiesta: l'engine controlla solo quelli. */
+  private fun offeredTool(): String = service.sent!!.getValue("tools").jsonArray.map { it.jsonObject.getValue("function").jsonObject }
+    .first { it["parameters"]?.jsonObject?.get("properties")?.jsonObject.orEmpty().isNotEmpty() }.getValue("name").jsonPrimitive.content
 
   /** Il caso che non deve cambiare: gli argomenti ci sono tutti, manca solo la conferma. Lo strumento parte e la risposta arriva. */
   @Test fun `flusso chiuso con gli argomenti completi - lo strumento parte`() = runBlocking {

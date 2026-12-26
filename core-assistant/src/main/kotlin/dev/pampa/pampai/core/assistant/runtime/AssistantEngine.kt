@@ -8,6 +8,7 @@ import dev.antigravity.fluidengine.ai.memory.AiMemoryPromptBudget
 import dev.antigravity.fluidengine.ai.memory.AiMemorySignals
 import dev.antigravity.fluidengine.ai.memory.AiMemoryTurn
 import dev.antigravity.fluidengine.ai.orchestrator.ProviderSwitch
+import dev.antigravity.fluidengine.ai.orchestrator.SwitchReason
 import dev.pampa.pampai.core.assistant.bridge.SourceBridgePolicy
 import dev.pampa.pampai.core.assistant.db.RunImageInterpretation
 import dev.pampa.pampai.core.assistant.db.EarlierReadings
@@ -1455,10 +1456,11 @@ class AssistantEngine @Inject constructor(
     if (fencedFail) run.savedConversationId?.let { memoryConversations.remove(it) }
     // 2.0.2: su disco resta solo il testo che c'e' ancora a schermo. Il salvataggio ogni 300 ms si ferma qui sotto, e un testo
     // ritirato un attimo prima (un preambolo, una risposta tagliata) restava nella chat accanto all'errore. Una risposta vuota,
-    // incompleta o bloccata non ha un testo da tenere (engine R39.5). Vuoto = si toglie, null = non si tocca (turno riservato).
+    // incompleta o bloccata non ha un testo da tenere (engine R39.5): nemmeno il preambolo di un'azione arrivata a meta' (PARSE),
+    // che e' ancora a schermo quando il flusso si chiude. Vuoto = si toglie, null = non si tocca (turno riservato).
     val partial = when {
       fencedFail -> null
-      e.reason == dev.antigravity.fluidengine.ai.orchestrator.SwitchReason.EMPTY_ANSWER || e.kind == FailureKind.BLOCKED -> ""
+      e.reason == SwitchReason.EMPTY_ANSWER || e.reason == SwitchReason.PARSE || e.kind == FailureKind.BLOCKED -> ""
       else -> (run.live.value as? AssistantState.Answering)?.partial.orEmpty()
     }
     withContext(NonCancellable) { run.persister?.cancelAndJoin() }
