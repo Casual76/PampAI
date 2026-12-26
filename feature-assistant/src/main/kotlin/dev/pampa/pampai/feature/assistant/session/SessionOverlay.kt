@@ -210,7 +210,8 @@ internal object SessionOverlayTags {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions, testWindow: SessionWindowGeometry? = null) {
-  val state by controller.state.collectAsStateWithLifecycle()
+  val shown = controller.track.collectAsStateWithLifecycle().value
+  val state = shown.state
   val screen by controller.screenState.collectAsStateWithLifecycle()
   val partial by controller.partial.collectAsStateWithLifecycle()
   val pending by controller.pendingConfirmation.collectAsStateWithLifecycle()
@@ -257,7 +258,7 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
   val imeLink = rememberFluidImeLink(look = AriaKeyboardLook.lookFor(darkTheme, locked), voice = voiceLink, noPersonalizedLearning = temporary)
   LaunchedEffect(bridge, voiceLink) {
     bridge.link = voiceLink
-    combine(controller.state, controller.dictationActive) { s, d -> s to d }.collect { (s, d) -> bridge.sync(s, d) }
+    combine(controller.track, controller.dictationActive) { s, d -> s.state to d }.collect { (s, d) -> bridge.sync(s, d) }
   }
   LaunchedEffect(bridge, voiceLink) { controller.dictationOutcome.collect { bridge.consumeOutcome() } }
   val listening = state is AssistantState.Listening
@@ -490,7 +491,7 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
                 currentText = { controller.draft.value }, onTextChange = { controller.draft.value = it }, stamp = shownStamp,
                 state = state, textMode = textMode, speaking = speaking, hasAttachments = attachments.isNotEmpty(),
                 backdrop = backdrop, micLevel = controller.micLevel, onAsk = controller::askPrepared,
-                onVoice = controller::startVoice, onStopVoice = controller::stopVoice, onStop = controller::cancel,
+                onVoice = controller::startVoice, onStopVoice = controller::stopVoice, onStop = { controller.cancel(shown) },
                 onStopSpeaking = controller::stopSpeaking, onAttachScreen = { controller.attachScreen() },
                 imeLink = imeLink, onDictate = { bridge.dictateFromField() }, keyboardOpen = imeVisible,
                 maxLines = sheetFieldLines(availableHeight * SheetHeightShare, attachments.isNotEmpty()))

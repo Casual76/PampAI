@@ -241,6 +241,8 @@ class AssistantRuntime @Inject constructor(
   private var voiceSurface = Surface.APP
   private var voiceState: AssistantState = AssistantState.Idle
   private val sessionFlow = MutableStateFlow<AssistantState>(AssistantState.Idle)
+  private val sessionTrackFlow = MutableStateFlow(SessionTrack(sessionKey, null, AssistantState.Idle))
+  val sessionTrack: StateFlow<SessionTrack> = sessionTrackFlow
   private val popupModel = MutableStateFlow<ModelPolicy?>(null)
   val sessionAttempt: StateFlow<ModelPolicy?> = popupModel
   val sessionState: StateFlow<AssistantState> = sessionFlow
@@ -278,8 +280,8 @@ class AssistantRuntime @Inject constructor(
     val current = if (speakingHere) voiceState else turn?.shown ?: AssistantState.Idle
     val owner = LiveOwner(if (speakingHere) Surface.APP else turn?.request?.surface ?: Surface.APP, app)
     val popup = turns.visible(sessionKey)
-    val sessionLive = if (voiceKey == sessionKey && voiceSurface == Surface.SESSION && voiceState != AssistantState.Idle)
-      voiceState else popup?.shown ?: AssistantState.Idle
+    val sessionVoice = voiceKey == sessionKey && voiceSurface == Surface.SESSION && voiceState != AssistantState.Idle
+    val sessionLive = if (sessionVoice) voiceState else popup?.shown ?: AssistantState.Idle
     activeCount.value = turns.count
     modelSelection.activeAttempt.value = turn?.request?.modelPolicy.takeIf { current.isBusy }
     lastModeFlow.value = if (speakingHere) AskMode.VOICE else turn?.request?.mode ?: AskMode.TEXT
@@ -290,6 +292,7 @@ class AssistantRuntime @Inject constructor(
     sessionConversation.value = session
     stateFlow.value = current
     popupModel.value = popup?.request?.modelPolicy.takeIf { sessionLive.isBusy }
+    sessionTrackFlow.value = SessionTrack(sessionKey, if (sessionVoice) voiceToken else popup?.token, sessionLive)
     sessionFlow.value = sessionLive
     pendingFlow.value = (current as? AssistantState.AwaitingConfirmation)?.confirmation
     sessionPending.value = (sessionLive as? AssistantState.AwaitingConfirmation)?.confirmation
@@ -646,6 +649,18 @@ class AssistantRuntime @Inject constructor(
 
   fun cancel() = stop(Surface.APP)
   fun cancelSession() = stop(Surface.SESSION)
+
+  /** Solo il tocco su «Ferma» può fermare una risposta dell'app visibile anche nel pop-up. */
+  fun stopSessionTurn(shown: SessionTrack): Boolean = synchronized(lock) {
+    val current = sessionTrackFlow.value
+    if (shown.key != sessionKey || shown.token == null || shown.token != current.token || !current.state.isBusy) return false
+    if (current.state.isVoice()) cancelListening(Surface.SESSION)
+    else {
+      bump(Surface.SESSION)
+      cancelConversation(sessionKey, clearQueue = false)
+    }
+    true
+  }
 
   private fun stop(surface: Surface) {
     val target = synchronized(lock) {
@@ -1061,6 +1076,9 @@ class AssistantRuntime @Inject constructor(
 
 /** Chi possiede lo stato vivo del runtime: la superficie della domanda e la sua conversazione. */
 data class LiveOwner(val surface: Surface, val conversationId: Long?)
+
+/** Lo stato disegnato nel pop-up e il turno a cui appartiene, anche prima dell'id di Room. */
+data class SessionTrack(val key: Long, val token: Long?, val state: AssistantState)
 
 /**
  * Un'istantanea coerente di chi segue cosa: la conversazione della chat dell'app, quella

@@ -76,7 +76,7 @@ internal class SessionVoiceBridge(private val controller: SessionController) : F
     }
   }
 
-  /** Lo stato del pop-up ([state], quello di [SessionController.state]) verso la tastiera. */
+  /** Lo stato del pop-up ([state], quello di [SessionController.track]) verso la tastiera. */
   fun sync(state: AssistantState, dictationActive: Boolean) {
     val link = link ?: return
     when {

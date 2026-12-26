@@ -27,6 +27,7 @@ import dev.pampa.pampai.core.assistant.runtime.ModelOption
 import dev.pampa.pampai.core.assistant.runtime.ModelPickerState
 import dev.pampa.pampai.core.assistant.runtime.ModelPolicy
 import dev.pampa.pampai.core.assistant.runtime.ModelSelection
+import dev.pampa.pampai.core.assistant.runtime.SessionTrack
 import dev.pampa.pampai.core.assistant.screen.ScreenContextStore
 import dev.pampa.pampai.core.assistant.tools.Surface
 import io.mockk.every
@@ -34,7 +35,10 @@ import io.mockk.mockk
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
@@ -100,6 +104,9 @@ internal class SessionRig(
     every { selection.activeAttempt } returns MutableStateFlow(null)
     every { selection.loaded } returns MutableStateFlow(true)
     every { runtime.sessionState } returns state
+    every { runtime.sessionTrack } returns combine(conversation, state) { id, live ->
+      SessionTrack(id ?: -2L, 1L, live)
+    }.stateIn(scope, SharingStarted.Eagerly, SessionTrack(-2L, 1L, state.value))
     every { runtime.sessionAttempt } returns MutableStateFlow(null)
     every { runtime.liveOwner } returns owner
     every { runtime.sessionConversationId } returns conversation
@@ -148,6 +155,7 @@ internal class SessionRig(
       if (clearPartialOnCancel) partial.value = null
       onCancelled?.invoke()
     }
+    every { runtime.stopSessionTurn(any()) } answers { runtime.cancelSession(); true }
     val endListening = {
       cancels += 1
       if (state.value is AssistantState.Listening || state.value == AssistantState.Transcribing) state.value = AssistantState.Idle

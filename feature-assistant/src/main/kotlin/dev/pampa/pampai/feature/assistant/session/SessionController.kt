@@ -25,6 +25,7 @@ import dev.pampa.pampai.core.assistant.settings.SettingChangeExecutor
 import dev.pampa.pampai.core.assistant.settings.SettingUndoResult
 import dev.pampa.pampai.core.assistant.runtime.AssistantRequest
 import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
+import dev.pampa.pampai.core.assistant.runtime.SessionTrack
 import dev.pampa.pampai.core.assistant.runtime.VoiceEvent
 import dev.pampa.pampai.core.assistant.screen.ScreenContextStore
 import dev.pampa.pampai.core.assistant.tools.Surface
@@ -117,12 +118,12 @@ class SessionController(
    * un `Answering` nuovo, e ognuno ricomporrebbe la card e rianalizzerebbe il Markdown. Gli altri
    * stati passano subito, `Done` compreso.
    */
-  val state: StateFlow<AssistantState> = runtime.sessionState
-    .transform { s ->
-      emit(s)
-      if (s is AssistantState.Answering) delay(AnsweringThrottleMillis)
-    }
-    .stateIn(scope, SharingStarted.Eagerly, runtime.sessionState.value)
+  internal val track: StateFlow<SessionTrack> by lazy {
+    runtime.sessionTrack.transform { shown ->
+      emit(shown)
+      if (shown.state is AssistantState.Answering) delay(AnsweringThrottleMillis)
+    }.stateIn(scope, SharingStarted.Eagerly, runtime.sessionTrack.value)
+  }
 
   val micLevel = runtime.micLevel
   val partial = runtime.partialTranscript
@@ -363,6 +364,7 @@ class SessionController(
 
   /** R10: chiamato da `PampaiSession.onDestroy()` per chiudere sempre lo snapshot D4 prima della chiusura. */
   fun onDestroy() {
+    visible = false
     conversationId.value?.let { runCatching { onSessionClosed(it) } }
   }
 
@@ -539,7 +541,7 @@ class SessionController(
       notice.value = dev.pampa.pampai.feature.assistant.chat.Microphone.DENIED_SESSION
       return DictationStartResult.MicDenied
     }
-    // Lo stato di adesso, non quello di [state] (che arriva un giro dopo): un `listen` subito dopo il microfono del campo
+    // Lo stato di adesso, non quello di [track] (che arriva un giro dopo): un `listen` subito dopo il microfono del campo
     // deve trovare l'ascolto gia' aperto.
     val now = liveState()
     if (now == AssistantState.Transcribing) {
@@ -661,7 +663,7 @@ class SessionController(
     }
   }
 
-  /** Lo stato vivo della sessione **adesso** (quello di [state] arriva un giro di dispatcher dopo). */
+  /** Lo stato vivo della sessione **adesso** (quello di [track] arriva un giro di dispatcher dopo). */
   fun liveState(): AssistantState = runtime.sessionState.value
 
   /** `cancel` della tastiera (la ✕): si butta l'ascolto, la bozza resta com'era. */
@@ -685,8 +687,9 @@ class SessionController(
     -> FluidVoiceError.Unavailable
   }
 
-  fun cancel() {
-    val preparing = preparingVoice.value
+  fun cancel(shown: SessionTrack = track.value) {
+    if (!visible) return
+    if (!preparingVoice.value && shown.state.isBusy && !runtime.stopSessionTurn(shown)) return
     voicePreparation.cancel()
     synchronized(dictationLock) {
       dictationToken++
@@ -694,7 +697,6 @@ class SessionController(
       dictationFlow.value = false
       dictationIncognito = false
     }
-    if (!preparing) runtime.cancelSession()
   }
 
   fun stopSpeaking() = runtime.stopSpeaking()

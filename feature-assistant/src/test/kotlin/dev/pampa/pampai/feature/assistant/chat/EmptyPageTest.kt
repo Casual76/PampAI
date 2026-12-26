@@ -44,6 +44,10 @@ import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.questionOrNull
 import dev.pampa.pampai.core.assistant.db.Anchor
 import dev.pampa.pampai.core.assistant.tools.Surface
+import dev.pampa.pampai.core.assistant.screen.ScreenContextStore
+import dev.pampa.pampai.feature.assistant.session.PampaiSessionOverlay
+import dev.pampa.pampai.feature.assistant.session.SessionActions
+import dev.pampa.pampai.feature.assistant.session.SessionController
 import dev.pampa.pampai.feature.assistant.session.SessionModalRoot
 import dev.pampa.pampai.core.assistant.db.Conversation
 import dev.pampa.pampai.core.assistant.db.Memory
@@ -902,6 +906,70 @@ class EmptyPageTest {
 
   @Test fun stopBeforeSaveLeavesBubble() = stopOnPage(saving = false)
   @Test fun stopWhileSavingLeavesFieldEmpty() = stopOnPage(saving = true)
+
+  /** «Ferma» sulla risposta dell'app. Prima del ridisegno il secondo tocco è ancora per quel turno. */
+  @Suppress("INVISIBLE_REFERENCE")
+  @Test fun popupStopsOnlyTheDisplayedAppTurn() = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val id = savedChat(repo)
+    val other = savedChat(repo)
+    val selection = runtime.modelSelection
+    every { selection.catalogues } returns MutableStateFlow(emptyMap())
+    val popup = SessionController(runtime, repo, ScreenContextStore(), runtime.scope)
+    popup.onShow(startVoice = false)
+    runtime.selectSessionConversation(id)
+    popup.onHide()
+
+    runtime.submit(AssistantRequest(other, "Altro", AskMode.TEXT))
+    val parallel = checkNotNull(runtime.takePendingRequest())
+    val otherJob = kotlinx.coroutines.Job()
+    assertTrue(runtime.attach(parallel.token, otherJob))
+    val request = AssistantRequest(id, "Ancora", AskMode.TEXT)
+    runtime.submit(request)
+    val first = checkNotNull(runtime.takePendingRequest())
+    val job = kotlinx.coroutines.Job()
+    assertTrue(runtime.attach(first.token, job))
+    repo.startTurn(id, Anchor.Continue, request.question, AskMode.TEXT, emptyList(), 3)
+    runtime.questionSaved(first.token)
+    val live = AssistantState.Answering(request.question, "Inizio", dev.antigravity.fluidengine.ai.provider.ProviderId.GROQ)
+    assertTrue(runtime.publish(first.token, live))
+    runtime.submit(request)
+    val queued = runtime.liveTrack.value.queued.single().token
+    popup.onShow(startVoice = false)
+    assertEquals(live, runtime.state.value)
+    assertEquals(live, runtime.sessionState.value)
+    popup.onHide()
+    assertTrue(job.isActive)
+    popup.onShow(startVoice = false)
+    rule.mainClock.autoAdvance = false
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        SessionModalRoot(popup.shownStamp) { PampaiSessionOverlay(popup, SessionActions({}, {}, {}, {})) }
+      }
+    }
+    rule.waitUntil(5_000) {
+      rule.mainClock.advanceTimeByFrame()
+      rule.onAllNodes(hasContentDescription("Ferma")).fetchSemanticsNodes().isNotEmpty()
+    }
+    val stop = checkNotNull(rule.onNodeWithTag("aria-final-action", useUnmergedTree = true)
+      .fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+    rule.runOnUiThread {
+      assertTrue(runtime.publish(first.token, live.copy(partial = "Inizio della risposta")))
+      stop()
+      assertTrue(job.isCancelled)
+      assertFalse(runtime.publish(first.token, live))
+      runtime.detach(job)
+      assertEquals(queued, checkNotNull(runtime.takePendingRequest()).token)
+      assertTrue(runtime.publish(queued, live))
+      stop()
+      assertTrue(runtime.publish(queued, live))
+      runtime.selectSessionConversation(other)
+      stop()
+      popup.onShow(startVoice = false, locked = true)
+      assertTrue(otherJob.isActive)
+      assertTrue(runtime.publish(parallel.token, AssistantState.Idle))
+    }
+  }
 
   @Suppress("INVISIBLE_REFERENCE")
   private fun stopOnPage(saving: Boolean) = withRuntime { runtime, repo, _ ->
