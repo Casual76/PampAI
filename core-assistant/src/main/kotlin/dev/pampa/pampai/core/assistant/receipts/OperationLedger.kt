@@ -221,7 +221,9 @@ data class ToolReceipt(val operationId: String, val toolName: String, val text: 
    * orologio di parete). Il «Si'» del foglio senza candidate si lega solo a una scrittura nata prima del tocco. 0 nelle prove
    * vecchie: vale come «nata prima».
    */
-  val createdAtMillis: Long = 0L)
+  val createdAtMillis: Long = 0L,
+  /** La risposta che ha prenotato l'operazione. Rigenerando, si rivedono anche le scritture delle risposte precedenti. */
+  val messageId: Long? = null)
 
 fun OperationEntity.toReceipt(): ToolReceipt {
   val details = resultJson?.let { runCatching { ReceiptCodec.decode(Json.parseToJsonElement(it) as? JsonObject) }.getOrNull() }
@@ -229,5 +231,5 @@ fun OperationEntity.toReceipt(): ToolReceipt {
   // Anche le ricevute già salvate possono avere ancora l'invito del ponte a riprovare.
   val lost = if (isWrite) SourceBridgePolicy.lostWriteReply(details) else null
   return ToolReceipt(operationId, toolName, lost?.error?.message ?: outputText.orEmpty(), lost ?: details, updatedAtMillis, isWrite = isWrite, settled = resultJson != null,
-    createdAtMillis = createdAtMillis)
+    createdAtMillis = createdAtMillis, messageId = messageId)
 }
