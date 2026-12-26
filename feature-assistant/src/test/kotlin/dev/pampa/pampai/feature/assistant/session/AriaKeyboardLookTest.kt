@@ -83,6 +83,28 @@ class AriaKeyboardLookTest {
     }
   }
 
+  /**
+   * 2.0.2 · La nebbia sotto la barra della tastiera: la pagina (nera o bianca), la tinta, e sopra le luci di `under` una
+   * sull'altra alla loro forza piena. In nessun ordine le parole suggerite scendono sotto il minimo.
+   */
+  @Test fun hazeKeepsTheBarReadable() {
+    for (dark in listOf(false, true)) {
+      val under = if (dark) AriaKeyboardLook.UnderDark else AriaKeyboardLook.UnderLight
+      val ink = if (dark) AriaKeyboardLook.InkDark else AriaKeyboardLook.InkLight
+      val strength = if (dark) BlobDark else BlobLight
+      for (page in listOf(0xFF000000, 0xFFFFFFFF)) {
+        val base = AriaKeyboardLook.composite(under[0], HazeTint, page)
+        val lights = under.drop(1)
+        val piles = lights.map { listOf(it) } + lights.flatMap { a -> lights.map { b -> listOf(a, b) } } + lights.flatMap { a -> lights.flatMap { b -> lights.map { c -> listOf(a, b, c) } } }
+        for (pile in piles) {
+          val seen = pile.fold(base) { below, light -> AriaKeyboardLook.composite(light, strength, below) }
+          val ratio = AriaKeyboardLook.contrast(ink, seen)
+          assertTrue("${if (dark) "scuro" else "chiaro"} sopra ${hex(page)} con ${pile.map(::hex)}: $ratio", ratio >= AriaKeyboardLook.MinContrast)
+        }
+      }
+    }
+  }
+
   @Test fun sheetColorsComeFromUnderZero() {
     assertEquals(Color(0xFFE4DFF4), AriaKeyboardLook.sheetColor(darkTheme = false))
     assertEquals(Color(0xFF16141F), AriaKeyboardLook.sheetColor(darkTheme = true))

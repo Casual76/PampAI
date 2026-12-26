@@ -90,10 +90,11 @@ internal fun SessionNotice(
         .padding(bottom = 8.dp)
         .background(
           MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-          ContinuousCornerShape(FluidRadius.Control),
+          // 2.0.2 · Sta da sola sulla pagina, sopra il campo: angoli morbidi come i suoi vicini.
+          ContinuousCornerShape(FluidRadius.Group),
         )
         // Il testo che si tocca e' gia' alto quanto un dito.
-        .padding(horizontal = 12.dp, vertical = if (notice == null) 8.dp else 0.dp),
+        .padding(horizontal = 16.dp, vertical = if (notice == null) 10.dp else 0.dp),
     ) {
       Column(Modifier.weight(1f)) {
         Text(

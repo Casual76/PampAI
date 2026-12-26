@@ -181,7 +181,7 @@ class SessionNarrowPopupTest {
     rule.runOnUiThread { row.config[SemanticsActions.ScrollToIndex].action!!(4) }
     settle()
     val fifth = rule.onNode(hasTestTag(ATTACHMENT_TAG) and hasAnyDescendant(hasContentDescription("Togli ${photos[4].name}"))).fetchSemanticsNode()
-    assertEquals(with(rule.density) { 12.dp.toPx() }, fifth.positionInRoot.x - row.positionInRoot.x, 1f)
+    assertEquals(with(rule.density) { 16.dp.toPx() }, fifth.positionInRoot.x - row.positionInRoot.x, 1f)
   }
 
   /** Una foto da 48 megapixel diventa una miniatura della misura del riquadro. */
@@ -223,16 +223,15 @@ class SessionNarrowPopupTest {
     assertTrue("sopra la tastiera: $field $action, tasti da $keys", maxOf(field.bottom, action.bottom) <= keys + 1f)
   }
 
-  /** D4 · Telefono girato, tastiera, testo al 200 % e schermo allegato: cede l'intestazione, non il campo. */
+  /** D4 · Telefono girato, tastiera, testo al 200 % e schermo allegato: la foto va in riga col testo, il campo resta. */
   @Test
   @Config(qualifiers = "it-rIT-w800dp-h360dp-land-xhdpi")
   fun attachedScreenNeverPushesTheFieldOut() {
     val rig = mount(AssistantState.Idle, attachments = listOf(screenshot), keyboardDp = 200)
     assertBarIsWhole(200, 2f)
-    for (name in listOf("Continua nell'app", "Chiudi Aria")) {
-      val button = rule.onNodeWithContentDescription(name).apply { assertWholeOnScreen() }.fetchSemanticsNode()
-      assertEquals(name, 48f, dp(button.size.height.toFloat()), 0.5f)
-    }
+    val pearl = rule.onNodeWithTag(SessionOverlayTags.Menu).apply { assertWholeOnScreen() }.fetchSemanticsNode()
+    assertEquals("la Perla col suo menu", 48f, dp(pearl.size.height.toFloat()), 0.5f)
+    rule.onNodeWithContentDescription("Togli schermo.jpg").assertWholeOnScreen()
     rule.runOnUiThread { rig.controller.draft.value = (1..8).joinToString("\n") { "Riga $it" } }
     settle()
     assertBarIsWhole(200, 2f)
@@ -281,45 +280,56 @@ class SessionNarrowPopupTest {
     rule.onNodeWithText("Impostazioni assistente").assertIsDisplayed()
   }
 
-  /** A testo normale, quando c'è posto, le misure sono quelle di sempre: intestazione, fila degli allegati, barra. */
+  private fun field() = rule.onNodeWithTag(SESSION_FIELD_TAG).fetchSemanticsNode().boundsInRoot
+
+  /** Il campo: una capsula da 56 dp; con una foto cresce sopra il testo, e la foto sta dentro a 16 dp dai suoi bordi. */
   @Test
   @Config(qualifiers = "it-rIT-w800dp-h360dp-land-xhdpi")
-  fun normalTextKeepsItsMeasures() {
+  fun thePhotoSitsInsideTheField() {
     val rig = mount(AssistantState.Idle, attachments = listOf(screenshot), scale = 1f, keyboardDp = 0)
-    fun top() = rule.onNodeWithTag(SessionOverlayTags.Sheet).fetchSemanticsNode().boundsInRoot.top
-    fun fromTop(px: Float) = dp(px - top())
+    val withPhoto = field()
     val tile = rule.onNodeWithTag(ATTACHMENT_TAG).fetchSemanticsNode()
-    assertEquals("la fila sta sotto l'intestazione", 52f + 16f, fromTop(tile.boundsInRoot.top), 1f)
+    assertEquals(56f + 82f, dp(withPhoto.height), 1f)
+    assertEquals("16 dp sopra la foto", 16f, dp(tile.boundsInRoot.top - withPhoto.top), 1f)
+    assertEquals("e di lato", 16f, dp(tile.boundsInRoot.left - withPhoto.left), 1f)
     assertEquals(64f, dp(tile.size.height.toFloat()), 0.5f)
-    assertEquals(4f, fromTop(rule.onNodeWithContentDescription("Chiudi Aria").fetchSemanticsNode().boundsInRoot.top), 1f)
-    assertEquals(52f + 80f + 64f, dp(rule.onNodeWithTag(SessionOverlayTags.Sheet).fetchSemanticsNode().size.height.toFloat()), 1.5f)
-    rule.onNodeWithText("Aria").assertIsDisplayed()
 
     rule.runOnUiThread { (rig.controller.attachments as MutableStateFlow).value = emptyList() }
     settle()
-    assertEquals("intestazione, suggerimenti, barra", 52f + 56f + 64f, dp(rule.onNodeWithTag(SessionOverlayTags.Sheet).fetchSemanticsNode().size.height.toFloat()), 1.5f)
+    assertEquals(56f, dp(field().height), 1f)
+    assertEquals("il bordo basso non si muove", withPhoto.bottom, field().bottom, 1f)
   }
 
-  /** I suggerimenti non tolgono mai il posto al campo: se non ci stanno interi aspettano. */
+  /** I suggerimenti non tolgono mai il posto al campo: dove ne sta una riga sola stanno in fila sopra di lui. */
   @Test
   @Config(qualifiers = "it-rIT-w800dp-h360dp-land-xhdpi")
   fun suggestionsNeverPushTheFieldOut() {
     mount(AssistantState.Idle, scale = 1f, keyboardDp = 200)
     assertBarIsWhole(200, 1f)
+    val row = rule.onNodeWithTag(SessionSuggestionTags.Row).fetchSemanticsNode().boundsInRoot
+    assertTrue("in fila: ${dp(row.height)} dp", dp(row.height) < 60f)
+    assertTrue("sopra il campo e dentro lo schermo: $row ${field()}", row.bottom <= field().top && row.top >= 0f)
+  }
+
+  /** Testo doppio e tastiera girata: se non ci sta una bolla intera non ce n'è nessuna. */
+  @Test
+  @Config(qualifiers = "it-rIT-w640dp-h360dp-land-xhdpi")
+  fun noHalfBubbles() {
+    mount(AssistantState.Idle, scale = 2f, keyboardDp = 230)
+    assertBarIsWhole(230, 2f)
     rule.onNodeWithTag(SessionSuggestionTags.Row).assertDoesNotExist()
   }
 
-  /** Con la tastiera, una bozza e nessun allegato, a testo normale ci sta già tutto: niente cambia. */
+  /** Con la tastiera, una bozza e nessun allegato il campo è la capsula di sempre, 8 dp sopra i tasti. */
   @Test
   @Config(qualifiers = "it-rIT-w800dp-h360dp-land-xhdpi")
   fun normalTextWithTheKeyboardKeepsItsMeasures() {
     val rig = mount(AssistantState.Idle, scale = 1f, keyboardDp = 200)
     rule.runOnUiThread { rig.controller.draft.value = "Ciao" }
     settle()
-    val sheet = rule.onNodeWithTag(SessionOverlayTags.Sheet).fetchSemanticsNode()
-    assertEquals(52f + 64f, dp(sheet.size.height.toFloat()), 1.5f)
-    assertEquals(4f, dp(rule.onNodeWithContentDescription("Chiudi Aria").fetchSemanticsNode().boundsInRoot.top - sheet.boundsInRoot.top), 1f)
-    rule.onNodeWithText("Aria").assertIsDisplayed()
+    assertEquals(56f, dp(field().height), 1f)
+    assertEquals(8f, 360f - 200f - dp(field().bottom), 1f)
+    rule.onNodeWithTag(SessionSuggestionTags.Row).assertDoesNotExist()
     assertBarIsWhole(200, 1f)
   }
 

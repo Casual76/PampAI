@@ -6,16 +6,27 @@ import android.os.Build
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -23,17 +34,19 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -45,11 +58,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Screenshot
-import dev.antigravity.fluidengine.aiui.chat.FluidComposerPill
-import dev.antigravity.fluidengine.aiui.chat.FluidGlassRoundButton
+import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,59 +73,78 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsPropertyKey
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.fluidengine.ai.orchestrator.AnswerChip
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.aiui.voice.FluidDictationGlow
-import dev.antigravity.fluidengine.aiui.voice.FluidDictationGlowDefaults
 import dev.antigravity.fluidengine.aiui.voice.FluidDictationGlowEdge
 import dev.antigravity.fluidengine.aiui.voice.FluidDictationGlowLayer
 import dev.antigravity.fluidengine.imelink.FluidVoiceCanvas
 import dev.antigravity.fluidengine.imelink.rememberFluidImeLink
 import dev.antigravity.fluidengine.imelink.rememberFluidVoiceLink
-import dev.antigravity.fluidengine.ui.fluid.fluidReadingWidth
 import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
+import dev.antigravity.fluidengine.ui.fluid.FluidCapsuleShape
+import dev.antigravity.fluidengine.ui.fluid.FluidCompactAdaptation
+import dev.antigravity.fluidengine.ui.fluid.FluidGlassModalPortal
+import dev.antigravity.fluidengine.ui.fluid.FluidGlassModalPresentation
 import dev.antigravity.fluidengine.ui.fluid.FluidLiveDictationText
 import dev.antigravity.fluidengine.ui.fluid.FluidMotion
-import dev.antigravity.fluidengine.ui.fluid.FluidRadius
+import dev.antigravity.fluidengine.ui.fluid.FluidOutsideTouch
+import dev.antigravity.fluidengine.ui.fluid.FluidPresentationMode
 import dev.antigravity.fluidengine.ui.fluid.FluidSystemContrast
 import dev.antigravity.fluidengine.ui.fluid.GlassBackdropState
 import dev.antigravity.fluidengine.ui.fluid.GlassDefaults
@@ -121,21 +153,28 @@ import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidSystemContrast
 import dev.antigravity.fluidengine.ui.fluid.currentFluidReduceTransparency
 import dev.antigravity.fluidengine.ui.fluid.fluidPressable
+import dev.antigravity.fluidengine.ui.fluid.fluidReadingWidth
 import dev.antigravity.fluidengine.ui.fluid.glassBackdropSource
 import dev.antigravity.fluidengine.ui.fluid.glassSurface
 import dev.antigravity.fluidengine.ui.fluid.rememberGlassBackdrop
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
-import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.core.assistant.prompt.AriaChips
 import dev.pampa.pampai.feature.assistant.chat.ATTACHMENT_TAG
 import dev.pampa.pampai.feature.assistant.chat.AriaSessionMark
 import dev.pampa.pampai.feature.assistant.chat.AttachmentTile
 import dev.pampa.pampai.feature.assistant.chat.FIELD_VERTICAL_PADDING
+import dev.pampa.pampai.feature.assistant.chat.MenuDivider
+import dev.pampa.pampai.feature.assistant.chat.MenuRow
 import dev.pampa.pampai.feature.assistant.chat.ScreenAwake
 import dev.pampa.pampai.feature.assistant.chat.fieldLinesBelowVeil
+import dev.pampa.pampai.feature.assistant.chat.modelName
+import dev.pampa.pampai.feature.assistant.chat.rememberAttachmentPhoto
+import dev.pampa.pampai.feature.assistant.theme.ModelMark
 import kotlin.math.ceil
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 
 /** Cosa l'overlay chiede alla sessione: chiudersi, aprirsi nell'app, aprire le impostazioni dell'assistente, un chip. */
 class SessionActions(
@@ -189,12 +228,15 @@ data class SessionWindowGeometry(
 
 /** I segni del pop-up per le prove. */
 internal object SessionOverlayTags {
+  /** La pila dei pezzi sopra la tastiera: bolle o scheda, nota, parole dal vivo, campo. */
   const val Sheet = "aria-session-sheet"
+  const val Card = "aria-session-card"
   const val ImeBacking = "aria-session-ime-backing"
   const val Glow = "aria-session-glow"
   const val WordsKeyboard = "aria-live-words-keyboard"
   const val WordsField = "aria-live-words-field"
   const val Open = "aria-session-open"
+  const val Menu = "aria-session-menu"
 
   /** Dove sta il fascio acceso, e il suo tetto (P7). */
   val GlowPlaceKey = SemanticsPropertyKey<GlowPlace>("AriaGlowPlace")
@@ -202,27 +244,43 @@ internal object SessionOverlayTags {
 }
 
 /**
- * Il pop-up di Aria (F12.pampai.8a, «Il pop-up di Aria, rifatto»). La finestra è a tutta altezza e **non si
- * ridimensiona** con la tastiera (`SOFT_INPUT_ADJUST_NOTHING`): copre anche la zona dei tasti, così la Fluid Keyboard in
- * «modo Aria» può lasciarla a PampAI (P-80, K-14). Gli strati, dal fondo:
+ * Il pop-up di Aria (F12.pampai.8a), **come «Scrivi a Siri»** dalla 2.0.2 (il riferimento di Alessio, D-112 e DC-25). Non c'è
+ * un foglio: c'è la pagina, e davanti a lei pochi pezzi sciolti. La finestra è a tutta altezza e **non si ridimensiona** con la
+ * tastiera (`SOFT_INPUT_ADJUST_NOTHING`): copre anche la zona dei tasti, così la Fluid Keyboard in «modo Aria» può lasciarla
+ * a PampAI (P-80, K-14). Gli strati, dal fondo:
  *
- * 1. lo sfondo: screenshot, velo, ritaglio col dito (tocco fuori chiude);
- * 2. il foglio che continua sotto la tastiera (`top:0;seam:none`): `under[0]` al 92 % (Samsung), pieno con «Riduci
- *    trasparenza» o contrasto alto;
+ * 1. la pagina: lo screenshot, il ritaglio col dito (il tocco chiude), e in basso la nebbia che la sfoca e la colora
+ *    ([hazeBase], [hazeColours]) e continua sotto i tasti senza cucitura;
+ * 2. la zona della tastiera, che trattiene i tocchi;
  * 3. il fascio della voce (P-78): sotto la tastiera trasparente, spento fino al `top` della zona dei tasti (P7); con la
- *    tastiera coprente nessun fascio di PampAI (P4); a tastiera chiusa dal fondo, anche mentre Aria elabora;
- * 4. il foglio del pop-up: la Perla viva, «Aria», il modello, «Apri», chiudi; la risposta; la nota; le parole dal vivo
- *    (ripiego P4) o le bolle dei suggerimenti; gli allegati; il campo collegato alla tastiera;
- * 5. le parole dal vivo nella zona dei tasti (K-14), quando la tastiera la lascia a PampAI.
+ *    tastiera coprente nessun fascio di PampAI (P4); a tastiera chiusa dal fondo dello schermo, anche mentre Aria elabora;
+ * 4. i pezzi sopra la tastiera: le bolle dei suggerimenti o la scheda della risposta; la nota; le parole dal vivo (ripiego
+ *    P4); il campo acceso, con la Perla che apre il menu e la foto allegata dentro;
+ * 5. le parole dal vivo nella zona dei tasti (K-14), quando la tastiera la lascia a PampAI;
+ * 6. la pagina che vola nel campo quando la si allega.
  *
- * Expansion only transfers the current conversation ID. The screenshot/crop background stays outside the panel; only
- * the answer scrolls internally.
+ * Si chiude toccando la pagina, trascinando giù il campo o la scheda, col tasto indietro e dal menu della Perla.
  *
  * @param testWindow solo per le prove: la finestra e la tastiera al posto di quelle vere.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions, testWindow: SessionWindowGeometry? = null) {
+  val scheme = MaterialTheme.colorScheme
+  val dark = scheme.surface.luminance() < 0.5f
+  // La luce del pop-up è quella di Aria, uguale sotto i tasti della Fluid Keyboard: un accento preso dallo sfondo del telefono
+  // (verde, arancio) ci starebbe sopra come un corpo estraneo. Il resto della tavolozza resta quello del tema.
+  val aria = remember(scheme, dark) {
+    if (dark) scheme.copy(primary = Color(0xFFC9BCFF), onPrimary = Color(0xFF22174F)) else scheme.copy(primary = Color(0xFF5B3FE8), onPrimary = Color.White)
+  }
+  val indication = LocalIndication.current
+  MaterialTheme(colorScheme = aria, shapes = MaterialTheme.shapes, typography = MaterialTheme.typography) {
+    CompositionLocalProvider(LocalIndication provides indication) { SessionPieces(controller, actions, dark, testWindow) }
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SessionPieces(controller: SessionController, actions: SessionActions, darkTheme: Boolean, testWindow: SessionWindowGeometry?) {
   val shown = controller.track.collectAsStateWithLifecycle().value
   val state = shown.state
   val screen by controller.screenState.collectAsStateWithLifecycle()
@@ -240,16 +298,18 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
   val temporary by controller.temporaryChat.collectAsStateWithLifecycle()
   val connected by controller.connectedApps.collectAsStateWithLifecycle()
   val draft by controller.draft.collectAsStateWithLifecycle()
+  val preparingVoice by controller.preparingVoice.collectAsStateWithLifecycle()
   // Stati di snapshot, non flussi: al primo fotogramma sono gia' quelli dell'apparizione corrente.
   val openKeys: () -> Unit = { actions.chip(AnswerChip(AriaChips.SETTINGS, "chiavi")) }
   val shownStamp = controller.shownStamp
   val freshStamp = controller.freshStamp
   val reducedMotion = LocalFluidMotionPolicy.current.reducedMotion
-  val darkTheme = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-  // Samsung (niente sfocatura fra finestre): il foglio al 92 %; pieno con «Riduci trasparenza» o contrasto alto.
+  // «Riduci trasparenza» o contrasto alto: niente pagina sfocata, tinte piene.
   val dense = currentFluidReduceTransparency() || LocalFluidSystemContrast.current >= FluidSystemContrast.High
   val density = LocalDensity.current
   val view = LocalView.current
+  val keyboard = LocalSoftwareKeyboardController.current
+  val scope = rememberCoroutineScope()
 
   // --- «Modo Aria»: il campo dichiarato alla Fluid Keyboard e la dettatura unica (P-80) ---
   var rawCanvas by remember { mutableStateOf(FluidVoiceCanvas.Unavailable) }
@@ -284,6 +344,7 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
   val geometry = testWindow ?: measured
   val testIme = testWindow?.imeBottom
   val imeInsets = WindowInsets.ime
+  val barInsets = WindowInsets.navigationBars
   val imeHasHeight by remember(imeInsets, density) { derivedStateOf { imeInsets.getBottom(density) > 0 } }
   val imeVisible = if (testIme != null) testIme > 0 else (WindowInsets.isImeVisible || imeHasHeight)
   // N-2: in incognito, bloccato o chat temporanea la zona non e' mai di PampAI (§ 6.1): parole nel pop-up e fascio tastiera.
@@ -294,17 +355,89 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
     geometry.left, geometry.top, geometry.right, geometry.bottom, geometry.screenWidth, geometry.screenHeight, imeBottomPx,
   )
   val plan = SessionVoicePlan.of(state, imeVisible, canvasZone != null, !partial.isNullOrBlank())
+  val wordsAbove = plan.words == WordsPlace.AboveField
+
+  // --- La luce ---
+  val thinking = plan.processing || preparingVoice || 
+    (state.isBusy && !listening && state !is AssistantState.Answering && state !is AssistantState.AwaitingConfirmation)
+  val light = rememberSessionLight(
+    speed = when { thinking -> SessionLight.ThinkingSpeed; listening -> SessionLight.VoiceSpeed; else -> SessionLight.CalmSpeed },
+    still = reducedMotion,
+  )
+  val glowing = animateFloatAsState(
+    when { thinking -> 1f; listening -> 0.85f; else -> 0.70f }, if (reducedMotion) snap() else FluidMotion.gentle(), label = "Alone del campo",
+  )
+
+  // --- Come entra e come se ne va ---
+  // Una seconda pressione a pop-up aperto non è un'apertura nuova ([SessionController.freshStamp]): niente rientra da capo.
+  val fresh = shownStamp == freshStamp
+  val enter = remember { Animatable(if (reducedMotion || !fresh) 1f else 0f) }
+  val flash = remember { Animatable(if (reducedMotion || !fresh) 0f else 1f) }
+  val leave = remember { Animatable(0f) }
+  LaunchedEffect(enter) { if (enter.value < 1f) enter.animateTo(1f, FluidMotion.fluid()) }
+  LaunchedEffect(flash) { if (flash.value > 0f) flash.animateTo(0f, tween(FlashMillis)) }
+  var pull by remember { mutableFloatStateOf(0f) }
+  var settling by remember { mutableStateOf<Job?>(null) }
+  val dismiss: () -> Unit = {
+    if (reducedMotion) actions.hide()
+    else if (leave.value == 0f && !leave.isRunning) {
+      keyboard?.hide()
+      scope.launch {
+        leave.animateTo(1f, tween(LeaveMillis, easing = FastOutLinearInEasing))
+        // Se intanto il pop-up è stato riaperto, questa chiusura non è più la sua.
+        if (controller.shownStamp == shownStamp) actions.hide()
+      }
+    }
+  }
+  // Il campo e la scheda si trascinano giù per chiudere. Il testo che scorre dentro ha la precedenza.
+  val dragDown = rememberDraggableState { delta ->
+    pull = if (pull + delta < 0f) ((pull + delta) * 0.35f).coerceAtLeast(-with(density) { 18.dp.toPx() }) else pull + delta
+  }
+  val holdable = Modifier.draggable(
+    dragDown, Orientation.Vertical, enabled = !selecting,
+    onDragStarted = { settling?.cancel() },
+    onDragStopped = { velocity ->
+      val far = with(density) { pull.toDp() }
+      val fast = with(density) { velocity.toDp() }
+      settling = if (far > 90.dp || (far > 14.dp && fast > 900.dp)) {
+        dismiss()
+        null
+      } else {
+        scope.launch { animate(pull, 0f, velocity, FluidMotion.snappy()) { value, _ -> pull = value } }
+      }
+    },
+  )
+
+  // --- Dove comincia la nebbia: il bordo alto del campo, letto nel disegno (segue la tastiera senza ricomporre niente) ---
+  var fieldHeight by remember { mutableIntStateOf(0) }
+  var wordsHeight by remember { mutableIntStateOf(0) }
+  val lift = animateFloatAsState(if (wordsAbove) wordsHeight.toFloat() else 0f, if (reducedMotion) snap() else FluidMotion.snappy(), label = "Nebbia sotto le parole")
+  val margin = with(density) { PopupMargin.toPx() }
+  val fade = with(density) { HazeFade.toPx() }
+  val restingOn: () -> Int = { maxOf(testIme ?: imeInsets.getBottom(density), barInsets.getBottom(density)) }
+  val hazeTop: (Float) -> Float = { height ->
+    val field = height - restingOn() - margin - fieldHeight - lift.value
+    // Entra salendo da sotto lo schermo, ed esce scendendo.
+    val away = (1f - enter.value).coerceIn(0f, 1f) + leave.value
+    field + away * (height - field + fade) + pull
+  }
 
   val backdrop = rememberGlassBackdrop()
-  // Lo scrim riparte da zero a ogni apparizione partita da nascosta (e' questo il suo "reset alla
-  // chiusura": mentre e' nascosta la composizione e' ferma e non vedrebbe niente). Una seconda
-  // pressione a overlay aperto non cambia [freshStamp], e lo sfondo non lampeggia. Si legge solo
-  // nel disegno: la sua dissolvenza non ricompone l'overlay.
-  val scrim = remember(freshStamp) { Animatable(0f) }
-  LaunchedEffect(scrim) {
-    if (reducedMotion) scrim.snapTo(ScrimAlpha) else scrim.animateTo(ScrimAlpha, FluidMotion.smooth())
-  }
+  val soft = rememberSoftPage(screen.screenshot, enabled = !dense)
+  val under = remember(darkTheme) { (if (darkTheme) AriaKeyboardLook.UnderDark else AriaKeyboardLook.UnderLight).map { Color(it) } }
+  // Lo si legge solo nel disegno: la sua dissolvenza non ricompone l'overlay.
+  val scrim = remember { Animatable(0f) }
+  val scrimTarget = when { selecting -> SelectingScrim; darkTheme -> RestScrimDark; else -> 0f }
+  LaunchedEffect(scrim, scrimTarget) { if (reducedMotion) scrim.snapTo(scrimTarget) else scrim.animateTo(scrimTarget, FluidMotion.smooth()) }
   var selection by remember { mutableStateOf<Rect?>(null) }
+  var cropped by remember { mutableStateOf<Rect?>(null) }
+
+  // L'ultimo schermo allegato: arriva volando dalla pagina, o dalla porzione scelta.
+  val shot = attachments.lastOrNull { it.name.startsWith("schermo") }
+  val flight = rememberPageFlight(shot, from = cropped.takeIf { shot?.name == CropName }, enabled = !reducedMotion && screen.screenshot != null)
+
+  var menu by remember { mutableStateOf(false) }
+  var pearlAt by remember { mutableStateOf<Rect?>(null) }
 
   Box(
     Modifier
@@ -315,18 +448,23 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
       .graphicsLayer { }
       .drawWithContent { if (shownStamp >= controller.freshStamp) drawContent() },
   ) {
-    // 1. Lo sfondo: cio' che il vetro guarda. Lo screenshot e' identico a cio' che c'e' sotto la
-    //    finestra, ma solo cosi' la barra ha qualcosa da rifrangere; senza, il vetro e' una tinta.
+    // 1. La pagina: cio' che il vetro guarda. Lo screenshot e' identico a cio' che c'e' sotto la finestra, ma solo cosi' il
+    //    vetro ha qualcosa da rifrangere e la nebbia qualcosa da sfocare; senza, restano le tinte.
     Box(
       Modifier
         .fillMaxSize()
         // Mai congelato. Una registrazione sola per apparizione partiva prima che lo screenshot fosse
-        // disegnato, e il vetro non aveva niente da sfocare: dietro la card si leggevano le etichette
-        // delle icone della home. Il costo e' piccolo: questo nodo si ridisegna solo quando cambiano
-        // screenshot, scrim o selezione, non quando si muovono la barra o la card.
+        // disegnato, e il vetro non aveva niente da sfocare. Il costo e' piccolo: questo nodo si ridisegna solo quando
+        // cambiano screenshot, velo, selezione o il posto del campo, non quando si muove la luce.
         .glassBackdropSource(backdrop)
+        // Per chi usa TalkBack la pagina e' il tasto che chiude; per tutti gli altri basta toccarla.
+        .semantics {
+          contentDescription = "Chiudi Aria"
+          role = Role.Button
+          onClick { dismiss(); true }
+        }
         .pointerInput(screen.screenshot != null) {
-          detectTapGestures(onTap = { if (!controller.selecting.value) actions.hide() else controller.selecting.value = false })
+          detectTapGestures(onTap = { if (!controller.selecting.value) dismiss() else controller.selecting.value = false })
         }
         .pointerInput(screen.screenshot != null) {
           if (screen.screenshot == null) return@pointerInput
@@ -344,7 +482,10 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
               val rect = selection?.normalized()
               selection = null
               controller.selecting.value = false
-              if (rect != null) controller.attachCrop(android.graphics.Rect(rect.left.toInt(), rect.top.toInt(), rect.right.toInt(), rect.bottom.toInt()))
+              if (rect != null) {
+                cropped = rect
+                controller.attachCrop(android.graphics.Rect(rect.left.toInt(), rect.top.toInt(), rect.right.toInt(), rect.bottom.toInt()))
+              }
             },
             onDragCancel = {
               selection = null
@@ -354,175 +495,150 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
         },
     ) {
       screen.screenshot?.let { ScreenImage(it) }
-      Box(
-        Modifier
-          .fillMaxSize()
-          .drawBehind {
-            val amount = scrim.value
-            // A zero non si registra niente: la seconda trappola del vetro in movimento.
-            if (amount > 0.004f) drawRect(Color.Black, alpha = amount)
-          },
-      )
-      selection?.normalized()?.let { rect -> SelectionMarquee(rect, MaterialTheme.colorScheme.primary) }
+      if (!selecting) Spacer(Modifier.fillMaxSize().hazeBase(soft, AriaKeyboardLook.sheetColor(darkTheme), dense, hazeTop))
+      Spacer(Modifier.fillMaxSize().pageScrim(selection?.normalized(), PageScrimRadius) { scrim.value * (1f - leave.value) })
+      selection?.normalized()?.let { rect -> SelectionMarquee(rect) }
+    }
+    if (!selecting && !dense) {
+      Spacer(Modifier.fillMaxSize().hazeColours(light, under, if (darkTheme) BlobDark else BlobLight, hazeTop))
     }
 
-    // 2. Il foglio che continua sotto la tastiera, senza cucitura: sotto la tastiera trasparente c'e' sempre `under[0]`,
-    //    anche sui Samsung senza sfocatura fra finestre. Prende i tocchi che la tastiera lascia passare (la zona dei
-    //    tasti in dettatura): non devono chiudere il pop-up. C-3: sul dispositivo vero resta montato su `WindowInsets.ime`
-    //    (altezza 0 a tastiera chiusa) cosi' segue dolcemente anche la discesa della tastiera senza sparire di colpo.
+    // 2. La zona della tastiera: prende i tocchi che la tastiera lascia passare (la zona dei tasti in dettatura), che non
+    //    devono chiudere il pop-up. Il colore lo mette la nebbia. C-3: sul dispositivo vero resta montata su `WindowInsets.ime`
+    //    (altezza 0 a tastiera chiusa) cosi' segue anche la discesa della tastiera.
     if (!selecting && (testIme == null || testIme > 0)) {
       val height = if (testIme != null) Modifier.height(with(density) { testIme.toDp() }) else Modifier.windowInsetsBottomHeight(WindowInsets.ime)
       Box(
         Modifier.align(Alignment.BottomCenter).fillMaxWidth().then(height)
-          .background(AriaKeyboardLook.sheetBackingColor(darkTheme, opaque = dense))
           .pointerInput(Unit) { detectTapGestures { } }
           .then(if (imeVisible) Modifier.testTag(SessionOverlayTags.ImeBacking) else Modifier),
       )
     }
 
-    // 3. Il fascio della voce di Aria sotto la tastiera trasparente (P-78, P7): spento fino al `top` della zona dei tasti.
-    //    A tastiera chiusa (`GlowPlace.Sheet`) il fascio sta invece dentro il foglio (Strato 4, B-3) sopra lo sfondo al 92 %.
-    if (!selecting) {
-      val keyboardGlow = plan.glow == GlowPlace.Keyboard && canvasZone != null
-      val ceiling = if (keyboardGlow) with(density) { canvasZone!!.topPx.toDp() } else Dp.Unspecified
-      FluidDictationGlow(
-        level = { controller.micLevel.value.level },
-        modifier = Modifier.fillMaxSize().then(
-          if (keyboardGlow) Modifier.testTag(SessionOverlayTags.Glow).semantics {
-            this[SessionOverlayTags.GlowPlaceKey] = GlowPlace.Keyboard
-            this[SessionOverlayTags.GlowCeilingKey] = ceiling
-          } else Modifier,
-        ),
-        processing = keyboardGlow && plan.processing,
-        active = keyboardGlow,
-        edge = FluidDictationGlowEdge.Bottom,
-        layer = FluidDictationGlowLayer.Under,
-        darkTheme = darkTheme,
-        reducedMotion = reducedMotion,
-        ceiling = ceiling,
-      )
-    }
+    // 3. Il fascio della voce di Aria (P-78). Sotto la tastiera trasparente e' spento fino al `top` della zona dei tasti (P7); a
+    //    tastiera chiusa sale dal fondo dello schermo, dietro al campo.
+    if (!selecting) SessionBeam(plan, controller, darkTheme, reducedMotion,
+      ceiling = if (plan.glow == GlowPlace.Keyboard && canvasZone != null) with(density) { canvasZone.topPx.toDp() } else Dp.Unspecified)
 
-    // 4. Il foglio del pop-up: sopra la tastiera, fuso con lei (angoli bassi a zero, nessun margine) quando e' aperta.
-    //    C-3: sul dispositivo vero usa sempre `ime union navigationBars`, cosi' accompagna senza salti anche la chiusura.
+    // 4. I pezzi sopra la tastiera. C-3: sul dispositivo vero usano sempre `ime union navigationBars`, cosi' accompagnano senza
+    //    salti anche la chiusura.
     val anchor = when {
       testIme != null && testIme > 0 -> Modifier.padding(bottom = with(density) { testIme.toDp() })
-      testIme != null -> Modifier.navigationBarsPadding().padding(horizontal = 12.dp, vertical = 10.dp)
-      imeVisible -> Modifier.windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-      else -> Modifier.windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)).padding(horizontal = 12.dp, vertical = 10.dp)
+      testIme != null -> Modifier.navigationBarsPadding()
+      else -> Modifier.windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
     }
-    BoxWithConstraints(Modifier.align(Alignment.BottomCenter).fillMaxWidth().then(anchor)) {
+    BoxWithConstraints(
+      Modifier.align(Alignment.BottomCenter).fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
+        .then(anchor).padding(start = PopupSide, end = PopupSide, top = PopupMargin, bottom = PopupMargin),
+    ) {
       val availableHeight = maxHeight
       val live = state.takeIf { it != AssistantState.Idle }
       val shownMessages = remember(messages, conversationId) { messages.filter { it.conversationId == conversationId } }
       val shownRuns = remember(runs, conversationId) { runs.filter { it.conversationId == conversationId } }
       val exchange = remember(shownMessages, shownRuns, live) { currentExchange(shownMessages, shownRuns, live) }
       val suggestions = remember(screen, connected, locked) { SessionSuggestions.build(screen, connected, locked) }
-      val sheetShape = if (imeVisible) {
-        ContinuousCornerShape(topStart = FluidRadius.Sheet, topEnd = FluidRadius.Sheet)
-      } else {
-        ContinuousCornerShape(FluidRadius.Sheet)
-      }
-      val sheetGlow = !selecting && plan.glow == GlowPlace.Sheet
-      val sheetGlowStyle = remember(imeVisible) {
-        FluidDictationGlowDefaults.Style.copy(cornerRadius = if (imeVisible) 0.dp else FluidRadius.Sheet)
-      }
       // N-3: evita doppioni con `ExchangeHeader` (ora liveRegion) e garantisce annunci anche dal secondo turno.
       val cardShowsStatus = exchange != null && live?.forCard() != null &&
         (live.isBusy || live is AssistantState.Failed || live is AssistantState.Cancelled)
-      // D4 · Poco posto (telefono girato, tastiera, testo grande): prima il campo con un rigo e i suoi tasti, poi il resto. Se
-      // intestazione e allegati non ci stanno sopra, si stringono in una riga sola.
-      val sheetHeight = availableHeight * SheetHeightShare
-      val barHeight = sheetBarHeight()
-      val headerHeight = sheetHeaderHeight()
-      val attachmentsHeight = if (attachments.isEmpty()) 0.dp else SheetAttachmentsHeight
-      val tight = headerHeight + attachmentsHeight + barHeight > sheetHeight
-      val aboveBar = Modifier.leaving(barHeight + if (tight) 0.dp else attachmentsHeight)
-      Box(
-        Modifier.align(Alignment.BottomCenter).fluidReadingWidth(max = 640.dp).fillMaxWidth().heightIn(max = maxOf(sheetHeight, SheetTightHeaderHeight + barHeight))
+      // D4 · Prima il campo con un rigo e i suoi tasti, poi il resto. Con poco posto (telefono girato, tastiera, testo grande) la
+      // foto allegata non sta sopra il testo ma in riga con lui.
+      val barHeight = SessionFieldInset * 2 + maxOf(48.dp, lineHeight(MaterialTheme.typography.bodyLarge) + FIELD_VERTICAL_PADDING)
+      val tight = barHeight + TrayHeight > availableHeight * 0.62f
+      val tray = attachments.isNotEmpty() && !tight
+      val fieldNeeds = barHeight + if (tray) TrayHeight else 0.dp
+      val aboveBar = Modifier.leaving(fieldNeeds)
+      Column(
+        Modifier.align(Alignment.BottomCenter).fluidReadingWidth(max = 640.dp).fillMaxWidth()
           .testTag(SessionOverlayTags.Sheet)
-          .graphicsLayer { alpha = if (selecting) 0f else 1f }
-          .pointerInput(selecting) {
-            if (selecting) awaitPointerEventScope {
-              while (true) awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial).changes.forEach { it.consume() }
-            }
+          .graphicsLayer {
+            val here = enter.value
+            alpha = if (selecting) 0f else here.coerceIn(0f, 1f) * (1f - leave.value)
+            translationY = (1f - here) * 72.dp.toPx() + leave.value * 96.dp.toPx() + pull
+            val size = 0.94f + 0.06f * here - 0.04f * leave.value
+            scaleX = size
+            scaleY = size
+            transformOrigin = TransformOrigin(0.5f, 1f)
+            // L'alone e le ombre escono dai pezzi: un livello a parte li taglierebbe.
+            compositingStrategy = CompositingStrategy.ModulateAlpha
           }
-          .glassSurface(state = backdrop, tint = GlassDefaults.modalTint(), shape = sheetShape, role = GlassRole.Floating)
-          .background(AriaKeyboardLook.sheetBackingColor(darkTheme, opaque = dense), sheetShape)
-          .clip(sheetShape),
-      ) {
-        // B-3: a tastiera chiusa il fascio P-78 sta sopra lo sfondo 92–100 % del foglio e sotto il suo contenuto.
-        FluidDictationGlow(
-          level = { controller.micLevel.value.level },
-          modifier = Modifier.fillMaxWidth().then(
-            if (sheetGlow) Modifier.testTag(SessionOverlayTags.Glow).semantics {
-              this[SessionOverlayTags.GlowPlaceKey] = GlowPlace.Sheet
-              this[SessionOverlayTags.GlowCeilingKey] = Dp.Unspecified
+          .then(
+            if (selecting) Modifier.pointerInput(Unit) {
+              awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() } }
             } else Modifier,
           ),
-          processing = sheetGlow && plan.processing,
-          active = sheetGlow,
-          edge = FluidDictationGlowEdge.Bottom,
-          layer = FluidDictationGlowLayer.Under,
-          style = sheetGlowStyle,
-          darkTheme = darkTheme,
-          reducedMotion = reducedMotion,
-        ) {
-          Column(Modifier.fillMaxWidth()) {
-            SessionHeader(controller, actions, openKeys, backdrop, state, conversationId, announce = !cardShowsStatus,
-              modifier = aboveBar, tight = tight, attachments = if (tight) attachments else emptyList())
-            if (exchange != null) {
-              Box(Modifier.weight(1f, fill = false)) {
-                SessionCard(exchange, live, pending, orb = false, maxHeight = availableHeight,
-                  backdrop = backdrop, onResolve = controller::resolve, onChip = actions.chip,
-                  onExpand = { actions.expand(controller.conversationId.value) },
-                  onUndoPersonality = { messageId, noticeId -> controller.undoPersonalityNotice(messageId, noticeId) },
-                  onOpenPersonality = { actions.chip(AnswerChip(AriaChips.SETTINGS, "personalita")) },
-                  settingActions = remember(controller, actions) {
-                    SessionSettingActions(
-                      onUndo = { messageId, noticeId -> controller.undoSettingNotice(messageId, noticeId) },
-                      onDismiss = { messageId, noticeId -> controller.dismissSettingNotice(messageId, noticeId) },
-                      onOpenHistory = { actions.chip(AnswerChip(AriaChips.SETTINGS, "cambi")) },
-                    )
-                  },
-                  // F12.pampai.7a · L'icona vera nei passi, solo dalle app del ponte verificate; da bloccato niente app/luogo.
-                  appPackage = remember(connected) { { label: String -> connected.firstOrNull { it.label == label }?.packageName } },
-                  locked = locked,
-                  remedies = SessionRemedies(onRetry = controller::retry, onOpenKeys = openKeys))
-              }
-            }
-            SessionNotice(notice, live.takeUnless { exchange.alreadySays(it) }, controller::dismissNotice, actions.openAssistSettings,
-              // Se non ci sta tutta scorre: il suo tasto si raggiunge lo stesso.
-              aboveBar.verticalScroll(rememberScrollState()).padding(horizontal = 12.dp), openKeys)
-            when {
-              // P4 · Le parole dal vivo nel pop-up, sopra il campo: tastiera coprente, incognito, vecchia o chiusa.
-              plan.words == WordsPlace.AboveField -> FluidLiveDictationText(
-                text = partial.orEmpty(),
-                haloColor = AriaKeyboardLook.sheetColor(darkTheme),
-                onCommit = { bridge.commit() },
-                modifier = aboveBar.then(if (tight) Modifier.clipToBounds() else Modifier)
-                  .fillMaxWidth().padding(horizontal = 12.dp).testTag(SessionOverlayTags.WordsField),
-                colors = AriaKeyboardLook.liveDictationColors(darkTheme),
-                enabled = !partial.isNullOrBlank(),
-                reducedMotion = reducedMotion,
-              )
-              // Sotto un errore no: su uno schermo basso spingerebbero fuori il campo. E nemmeno se non ci stanno intere.
-              !locked && exchange == null && !state.isBusy && live !is AssistantState.Failed && draft.isBlank() && attachments.isEmpty() && suggestions.isNotEmpty() &&
-                headerHeight + SheetSuggestionsHeight + barHeight <= sheetHeight ->
-                SessionSuggestionsRow(suggestions, onAsk = { prompt -> controller.ask(prompt) }, modifier = aboveBar.padding(horizontal = 8.dp, vertical = 4.dp))
-            }
-            if (attachments.isNotEmpty() && !tight) SessionAttachments(attachments, controller::removeAttachment, Modifier.leaving(barHeight))
-            Box(Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
-              SessionBar(preparingVoice = controller.preparingVoice.collectAsStateWithLifecycle().value, text = draft,
-                currentText = { controller.draft.value }, onTextChange = controller::editDraft, stamp = shownStamp,
-                state = state, textMode = textMode, speaking = speaking, hasAttachments = attachments.isNotEmpty(),
-                backdrop = backdrop, micLevel = controller.micLevel, onAsk = controller::askPrepared,
-                onVoice = controller::startVoice, onStopVoice = controller::stopVoice, onStop = { controller.cancel(shown) },
-                onStopSpeaking = controller::stopSpeaking, onAttachScreen = { controller.attachScreen() },
-                imeLink = imeLink, onDictate = { bridge.dictateFromField() }, keyboardOpen = imeVisible,
-                maxLines = sheetFieldLines(sheetHeight, attachments.isNotEmpty()), preparingLine = !tight)
+      ) {
+        if (exchange != null) {
+          AnswerPiece(backdrop, darkTheme, dense, reducedMotion, Modifier.weight(1f, fill = false).padding(bottom = PieceGap).then(holdable)) {
+            SessionCard(exchange, live, pending, orb = false, maxHeight = availableHeight,
+              backdrop = backdrop, onResolve = controller::resolve, onChip = actions.chip,
+              onExpand = { actions.expand(controller.conversationId.value) },
+              onUndoPersonality = { messageId, noticeId -> controller.undoPersonalityNotice(messageId, noticeId) },
+              onOpenPersonality = { actions.chip(AnswerChip(AriaChips.SETTINGS, "personalita")) },
+              settingActions = remember(controller, actions) {
+                SessionSettingActions(
+                  onUndo = { messageId, noticeId -> controller.undoSettingNotice(messageId, noticeId) },
+                  onDismiss = { messageId, noticeId -> controller.dismissSettingNotice(messageId, noticeId) },
+                  onOpenHistory = { actions.chip(AnswerChip(AriaChips.SETTINGS, "cambi")) },
+                )
+              },
+              // F12.pampai.7a · L'icona vera nei passi, solo dalle app del ponte verificate; da bloccato niente app/luogo.
+              appPackage = remember(connected) { { label: String -> connected.firstOrNull { it.label == label }?.packageName } },
+              locked = locked,
+              remedies = SessionRemedies(onRetry = controller::retry, onOpenKeys = openKeys), endRoom = 38.dp)
+            SessionFieldButton("Continua nell'app", { actions.expand(controller.conversationId.value) },
+              Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 6.dp).testTag(SessionOverlayTags.Open)) {
+              Icon(Icons.Rounded.OpenInFull, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f), modifier = Modifier.size(19.dp))
             }
           }
+        }
+        // Le bolle: finché non si scrive, non si allega e non c'è una risposta. Quante ne stanno, e in fila se ne sta una sola.
+        val invited = exchange == null && !state.isBusy && live !is AssistantState.Failed && draft.isBlank() && attachments.isEmpty() && plan.words == WordsPlace.None
+        val invitation = animateFloatAsState(if (invited) 1f else 0f, if (reducedMotion) snap() else FluidMotion.snappy(), label = "Bolle")
+        val lingering by remember { derivedStateOf { invitation.value > 0.02f } }
+        if (!locked && exchange == null && suggestions.isNotEmpty() && (invited || lingering)) {
+          val bubble = suggestionHeight()
+          val room = availableHeight - barHeight - PieceGap
+          val rows = ((room * 0.72f + SuggestionGap) / (bubble + SuggestionGap)).toInt()
+          if (room >= bubble) SessionSuggestionsRow(
+            if (rows >= 2) suggestions.take(rows) else suggestions,
+            onAsk = { prompt -> keyboard?.hide(); controller.ask(prompt) },
+            modifier = aboveBar.padding(bottom = PieceGap),
+            backdrop = backdrop, stacked = rows >= 2, shown = { invitation.value },
+          )
+        }
+        SessionNotice(notice, live.takeUnless { exchange.alreadySays(it) }, controller::dismissNotice, actions.openAssistSettings,
+          // Se non ci sta tutta scorre: il suo tasto si raggiunge lo stesso.
+          aboveBar.verticalScroll(rememberScrollState()), openKeys)
+        // P4 · Le parole dal vivo nel pop-up, sopra il campo: tastiera coprente, incognito, vecchia o chiusa. La nebbia sale con loro.
+        if (wordsAbove) FluidLiveDictationText(
+          text = partial.orEmpty(),
+          haloColor = AriaKeyboardLook.sheetColor(darkTheme),
+          onCommit = { bridge.commit() },
+          modifier = aboveBar.then(if (tight) Modifier.clipToBounds() else Modifier).onSizeChanged { wordsHeight = it.height }
+            .fillMaxWidth().padding(horizontal = 12.dp).testTag(SessionOverlayTags.WordsField),
+          colors = AriaKeyboardLook.liveDictationColors(darkTheme),
+          enabled = !partial.isNullOrBlank(),
+          reducedMotion = reducedMotion,
+        )
+        Box(Modifier.onSizeChanged { fieldHeight = it.height }.then(holdable)) {
+          SessionBar(
+            stamp = shownStamp, text = draft, currentText = { controller.draft.value }, onTextChange = controller::editDraft,
+            state = state, textMode = textMode, speaking = speaking, hasAttachments = attachments.isNotEmpty(),
+            light = light,
+            glow = { glowing.value + 0.4f * flash.value + if (listening) 0.35f * controller.micLevel.value.level else 0f },
+            micLevel = controller.micLevel, onAsk = controller::askPrepared,
+            onVoice = controller::startVoice, onStopVoice = controller::stopVoice, onStop = { controller.cancel(shown) },
+            onStopSpeaking = controller::stopSpeaking,
+            onAttachScreen = if (shot != null) null else ({ controller.attachScreen() }),
+            pearl = {
+              SessionPearl(state, level = { controller.micLevel.value.level }, announce = !cardShowsStatus, onPlaced = { pearlAt = it }) { menu = true }
+            },
+            tray = if (!tray) null else ({ SessionAttachments(attachments, controller::removeAttachment, shot, flight) }),
+            inline = if (attachments.isEmpty() || tray) null else ({ SessionMiniatures(attachments, controller::removeAttachment, shot, flight) }),
+            placeholder = if (exchange != null) SessionFollowUpPlaceholder else SessionPlaceholder,
+            preparingVoice = preparingVoice, imeLink = imeLink, onDictate = { bridge.dictateFromField() }, keyboardOpen = imeVisible,
+            maxLines = popupFieldLines(availableHeight * 0.85f, tray),
+          )
         }
       }
     }
@@ -546,77 +662,146 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
       )
     }
 
+    // 6. Lo schermo allegato, mentre va a posarsi nel campo.
+    PageInFlight(flight, screen.screenshot)
+
     if (selecting) {
       Text(
         "Trascina per scegliere la porzione di schermo",
         style = MaterialTheme.typography.labelLarge,
         color = Color.White,
-        modifier = Modifier.align(Alignment.TopCenter).padding(top = 64.dp),
+        modifier = Modifier.align(Alignment.TopCenter).padding(top = 64.dp)
+          .background(Color.Black.copy(alpha = 0.55f), FluidCapsuleShape).padding(horizontal = 16.dp, vertical = 9.dp),
       )
     }
   }
+
+  SessionMenu(
+    controller, conversationId, openKeys, visible = menu, origin = { pearlAt }, onDismiss = { menu = false },
+    onExpand = { menu = false; actions.expand(controller.conversationId.value) }, onClose = { menu = false; dismiss() },
+  )
+}
+
+/** Il fascio della voce, sotto la tastiera o dal fondo dello schermo. Spegnendosi tiene il tetto che aveva: non sale mai sulla barra. */
+@Composable
+private fun BoxScope.SessionBeam(
+  plan: SessionVoicePlan,
+  controller: SessionController,
+  darkTheme: Boolean,
+  reducedMotion: Boolean,
+  ceiling: Dp,
+) {
+  val lit = plan.glow == GlowPlace.Sheet || (plan.glow == GlowPlace.Keyboard && ceiling != Dp.Unspecified)
+  val last = remember { arrayOf(plan.glow to ceiling) }
+  if (lit) last[0] = plan.glow to ceiling
+  val (place, top) = last[0]
+  FluidDictationGlow(
+    level = { controller.micLevel.value.level },
+    modifier = Modifier.align(Alignment.BottomCenter).then(if (place == GlowPlace.Keyboard) Modifier.fillMaxSize() else Modifier.fillMaxWidth().height(BeamHeight)).then(
+      if (lit) Modifier.testTag(SessionOverlayTags.Glow).semantics {
+        this[SessionOverlayTags.GlowPlaceKey] = place
+        this[SessionOverlayTags.GlowCeilingKey] = top
+      } else Modifier,
+    ),
+    processing = lit && plan.processing,
+    active = lit,
+    edge = FluidDictationGlowEdge.Bottom,
+    layer = FluidDictationGlowLayer.Under,
+    darkTheme = darkTheme,
+    reducedMotion = reducedMotion,
+    ceiling = top,
+  )
 }
 
 /**
- * L'intestazione del foglio: **la Perla viva** (l'unica animata della finestra, dallo stato dell'assistente e col livello
- * della voce), «Aria», il modello (PA-06: «Solo modelli gratuiti» come nella chat), «Apri» nell'app e chiudi. I bersagli
- * sono di 48 dp e le parole stanno su una riga anche col testo al 200 %.
- *
- * Con poco posto ([tight]) è alta solo quei 48 dp, e gli [attachments] stanno qui, al posto della parola «Aria».
+ * La scheda della risposta: un pezzo di vetro sciolto sopra il campo, che nasce da lui. Tiene i tocchi (non chiude il pop-up) e
+ * dentro ha [SessionCard] com'è: passi, conferme, errori, rimedi.
  */
 @Composable
-private fun SessionHeader(
-  controller: SessionController,
-  actions: SessionActions,
-  onOpenKeys: () -> Unit,
+private fun AnswerPiece(
   backdrop: GlassBackdropState,
-  state: AssistantState,
-  conversationId: Long?,
-  announce: Boolean,
+  darkTheme: Boolean,
+  dense: Boolean,
+  reducedMotion: Boolean,
   modifier: Modifier,
-  tight: Boolean,
-  attachments: List<PendingAttachment>,
+  content: @Composable BoxScope.() -> Unit,
 ) {
-  Row(modifier.fillMaxWidth().then(if (tight) Modifier.heightIn(max = SheetTightHeaderHeight) else Modifier)
-    .padding(start = 16.dp, end = 8.dp, top = if (tight) 0.dp else 4.dp), verticalAlignment = Alignment.CenterVertically) {
-    AriaSessionMark(live = state, level = { controller.micLevel.value.level }, announce = announce)
-    Spacer(Modifier.width(10.dp))
-    if (attachments.isEmpty()) {
-      Text("Aria", style = MaterialTheme.typography.titleSmall, maxLines = 1)
-      Spacer(Modifier.width(8.dp))
-    }
-    // Il modello prende lo spazio che resta: «Apri» e «Chiudi» tengono i loro 48 dp anche col testo al 200 %.
-    Box(Modifier.weight(1f)) { SessionModelControl(controller, conversationId, onOpenKeys) }
-    if (attachments.isNotEmpty()) SessionAttachmentPills(attachments, controller::removeAttachment, Modifier.weight(2f))
-    // N-3: un solo nodo semantico «Continua nell'app» senza leggere due volte «Apri».
+  val born = remember { Animatable(if (reducedMotion) 1f else 0f) }
+  LaunchedEffect(born) { if (born.value < 1f) born.animateTo(1f, FluidMotion.standard()) }
+  val shape = remember { ContinuousCornerShape(CardRadius) }
+  Box(
+    modifier.fillMaxWidth().testTag(SessionOverlayTags.Card)
+      .graphicsLayer {
+        val here = born.value
+        alpha = here.coerceIn(0f, 1f)
+        scaleX = 0.94f + 0.06f * here
+        scaleY = scaleX
+        translationY = (1f - here) * 56.dp.toPx()
+        transformOrigin = TransformOrigin(0.5f, 1f)
+        compositingStrategy = CompositingStrategy.ModulateAlpha
+      }
+      .glassSurface(state = backdrop, tint = GlassDefaults.modalTint(), shape = shape, role = GlassRole.Floating)
+      .background(sessionVeil(darkTheme, dense, CardVeil), shape)
+      .clip(shape)
+      .pointerInput(Unit) { detectTapGestures { } },
+    content = content,
+  )
+}
+
+/** La Perla viva nel campo: dice lo stato, e toccata apre il menu. Due nodi separati: lo stato si annuncia, il tasto ha il suo nome. */
+@Composable
+private fun SessionPearl(state: AssistantState, level: () -> Float, announce: Boolean, onPlaced: (Rect) -> Unit, onMenu: () -> Unit) {
+  Box(Modifier.size(48.dp).onGloballyPositioned { onPlaced(it.boundsInRoot()) }, contentAlignment = Alignment.Center) {
+    AriaSessionMark(live = state, level = level, announce = announce)
     Box(
-      contentAlignment = Alignment.Center,
-      modifier = Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)
-        .testTag(SessionOverlayTags.Open)
-        .fluidPressable(onClick = { actions.expand(controller.conversationId.value) }, role = Role.Button)
-        .semantics(mergeDescendants = true) { contentDescription = "Continua nell'app" }
-        .padding(horizontal = 12.dp, vertical = if (tight) 0.dp else 14.dp),
-    ) {
-      Text(
-        "Apri",
-        style = MaterialTheme.typography.labelLarge,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.clearAndSetSemantics { },
-      )
+      Modifier.matchParentSize().testTag(SessionOverlayTags.Menu)
+        .fluidPressable(onClick = onMenu, role = Role.Button).semantics { contentDescription = "Menu di Aria" },
+    )
+  }
+}
+
+/** Il menu della Perla: quello che stava nell'intestazione. Il modello, la chat intera nell'app, chiudi. */
+@Composable
+private fun SessionMenu(
+  controller: SessionController,
+  conversationId: Long?,
+  onOpenKeys: () -> Unit,
+  visible: Boolean,
+  origin: () -> Rect?,
+  onDismiss: () -> Unit,
+  onExpand: () -> Unit,
+  onClose: () -> Unit,
+) {
+  val openModels = remember { arrayOf<() -> Unit>({}) }
+  // Sempre montato: il foglio dei modelli si apre anche da solo, quando la foto allegata chiede un modello che la legga.
+  SessionModelControl(controller, conversationId, onOpenKeys, launcher = { open -> SideEffect { openModels[0] = open } })
+  val models by controller.modelSelection.state.collectAsStateWithLifecycle()
+  val catalogues by controller.modelSelection.catalogues.collectAsStateWithLifecycle()
+  val identity = models.selected(conversationId)?.identity
+  FluidGlassModalPortal(
+    visible = visible, onDismissRequest = onDismiss, origin = origin, presentation = FluidGlassModalPresentation.Popover,
+    paneTitle = "Menu di Aria", compactAdaptation = FluidCompactAdaptation.Popover, mode = FluidPresentationMode.Parallel,
+    outsideTouch = FluidOutsideTouch.Dismiss,
+  ) {
+    Column(Modifier.width(288.dp).verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
+      MenuRow(
+        label = "Modello", detail = identity?.let { modelName(it, catalogues) } ?: "Configura un modello",
+        leading = { ModelMark(identity) }, trailing = Icons.Rounded.ChevronRight,
+      ) { onDismiss(); openModels[0]() }
+      MenuDivider()
+      MenuRow(icon = Icons.Rounded.OpenInFull, label = "Apri in PampAI", onClick = onExpand)
+      MenuRow(icon = Icons.Rounded.Close, label = "Chiudi", onClick = onClose)
     }
-    FluidGlassRoundButton(Icons.Rounded.Close, "Chiudi Aria", backdrop,
-      modifier = Modifier.size(48.dp), onClick = actions.hide)
   }
 }
 
 /**
- * Gli allegati in attesa, sopra la barra: gli stessi riquadri della chat ([AttachmentTile]). Si tolgono solo dalla X, che ha il
- * suo bersaglio di 48 dp e il suo nome per TalkBack; sporge sopra il riquadro, da qui il margine in alto.
+ * Gli allegati in attesa, dentro il campo e sopra il testo: gli stessi riquadri della chat ([AttachmentTile]). Si tolgono solo
+ * dalla X, che ha il suo bersaglio di 48 dp e il suo nome per TalkBack; sporge sopra il riquadro, da qui il margine in alto.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SessionAttachments(attachments: List<PendingAttachment>, onRemove: (Int) -> Unit, modifier: Modifier) {
+private fun SessionAttachments(attachments: List<PendingAttachment>, onRemove: (Int) -> Unit, shot: PendingAttachment?, flight: PageFlight) {
   // Un allegato si riconosce da se stesso: due con lo stesso nome restano due, anche togliendone uno.
   val keys = remember(attachments) {
     val seen = HashMap<Int, Int>()
@@ -648,30 +833,55 @@ private fun SessionAttachments(attachments: List<PendingAttachment>, onRemove: (
     LazyRow(
       state = row,
       horizontalArrangement = Arrangement.spacedBy(6.dp),
-      contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 16.dp),
-      modifier = modifier.fillMaxWidth().onFocusChanged { focused = it.hasFocus },
+      contentPadding = PaddingValues(start = TrayInset, end = TrayInset, top = TrayInset),
+      modifier = Modifier.fillMaxWidth().height(TrayHeight).onFocusChanged { focused = it.hasFocus },
     ) {
       itemsIndexed(attachments, key = { index, _ -> keys[index] }) { index, attachment ->
-        AttachmentTile(attachment, onRemove = { onRemove(index) }, onOpen = null)
+        // Accanto a una foto l'engine lascia 16 dp per la sua X: la foto vera finisce prima.
+        Box(Modifier.landing(attachment === shot, flight, trailing = 16.dp)) {
+          AttachmentTile(attachment, onRemove = { onRemove(index) }, onOpen = null)
+        }
       }
     }
   }
 }
 
-/** Gli stessi allegati quando non c'è posto per i riquadri: le pillole della chat, che si tolgono toccandole (48 dp). */
+/** La miniatura dello schermo appena allegato: dice dov'è, e si vede quando la pagina in volo ci si è posata. */
 @Composable
-private fun SessionAttachmentPills(attachments: List<PendingAttachment>, onRemove: (Int) -> Unit, modifier: Modifier) {
-  // La pillola è disegnata alta 40 dp e il suo bersaglio esce sopra e sotto: la riga che scorre deve lasciargli i suoi 48.
-  Row(modifier.heightIn(min = 48.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
-    verticalAlignment = Alignment.CenterVertically) {
+private fun Modifier.landing(arrives: Boolean, flight: PageFlight, trailing: Dp): Modifier {
+  if (!arrives) return this
+  val room = with(LocalDensity.current) { trailing.toPx() }
+  val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+  return onGloballyPositioned {
+    val at = it.boundsInRoot()
+    flight.target = if (rtl) Rect(at.left + room, at.top, at.right, at.bottom) else Rect(at.left, at.top, at.right - room, at.bottom)
+  }.graphicsLayer { alpha = if (flight.landed) 1f else 0f }
+}
+
+/** Gli stessi allegati quando non c'è posto sopra il testo: miniature in riga col campo, che si tolgono toccandole (48 dp). */
+@Composable
+private fun SessionMiniatures(attachments: List<PendingAttachment>, onRemove: (Int) -> Unit, shot: PendingAttachment?, flight: PageFlight) {
+  Row(Modifier.widthIn(max = 156.dp).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
     attachments.forEachIndexed { index, attachment ->
-      FluidComposerPill(
-        if (attachment.kind == AttachmentKind.IMAGE) Icons.Rounded.Screenshot else Icons.Rounded.Description,
-        attachment.name,
-        onClick = { onRemove(index) },
-        removeDescription = "Togli ${attachment.name}",
-        modifier = Modifier.testTag(ATTACHMENT_TAG),
-      )
+      val photo = rememberAttachmentPhoto(attachment)
+      Box(
+        Modifier.size(48.dp).testTag(ATTACHMENT_TAG).fluidPressable(onClick = { onRemove(index) }, role = Role.Button)
+          .semantics { contentDescription = "Togli ${attachment.name}" },
+        contentAlignment = Alignment.Center,
+      ) {
+        Box(
+          Modifier.landing(attachment === shot, flight, trailing = 0.dp).size(40.dp).clip(ContinuousCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant),
+          contentAlignment = Alignment.Center,
+        ) {
+          val image = photo?.image
+          if (image != null) Image(image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+          else if (photo?.readable != true) Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(20.dp))
+        }
+        Box(Modifier.align(Alignment.TopEnd).size(19.dp).background(Color(0xFF2A2D3A), FluidCapsuleShape), contentAlignment = Alignment.Center) {
+          Icon(Icons.Rounded.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
+        }
+      }
     }
   }
 }
@@ -694,37 +904,57 @@ private fun ScreenImage(bitmap: Bitmap) {
   )
 }
 
-/** Il rettangolo della selezione: un buco chiaro nello scrim e un bordo del colore primario. */
+/** Il bordo della porzione scelta: la pagina dentro resta com'è (il velo le gira attorno), con un filo bianco. */
 @Composable
-private fun SelectionMarquee(rect: Rect, colour: Color) {
+private fun SelectionMarquee(rect: Rect) {
   Canvas(Modifier.fillMaxSize()) {
-    drawRect(color = Color.White.copy(alpha = 0.18f), topLeft = rect.topLeft, size = rect.size)
-    drawRect(color = colour, topLeft = rect.topLeft, size = rect.size, style = Stroke(width = 2.dp.toPx()))
+    val corner = CornerRadius(minOf(PageScrimRadius.toPx(), minOf(rect.width, rect.height) / 2f))
+    drawRoundRect(Color.White, rect.topLeft, rect.size, corner, style = Stroke(width = 2.dp.toPx()))
   }
+}
+
+/** Il velo sulla pagina, con un buco dove si sta scegliendo ([hole]). A zero non si registra niente: la seconda trappola del vetro. */
+private fun Modifier.pageScrim(hole: Rect?, radius: Dp, amount: () -> Float): Modifier = drawBehind {
+  val alpha = amount()
+  if (alpha <= 0.004f) return@drawBehind
+  if (hole == null || hole.width < 1f || hole.height < 1f) return@drawBehind drawRect(Color.Black, alpha = alpha)
+  val corner = CornerRadius(minOf(radius.toPx(), minOf(hole.width, hole.height) / 2f))
+  drawPath(
+    Path().apply {
+      fillType = PathFillType.EvenOdd
+      addRect(Rect(Offset.Zero, size))
+      addRoundRect(RoundRect(hole, corner))
+    },
+    Color.Black, alpha = alpha,
+  )
 }
 
 private fun Rect.normalized(): Rect = Rect(minOf(left, right), minOf(top, bottom), maxOf(left, right), maxOf(top, bottom))
 
-private const val ScrimAlpha = 0.45f
+/** Il velo mentre si sceglie una porzione, e quello a riposo: nel tema scuro una pagina bianca abbaglierebbe, nel chiaro niente. */
+private const val SelectingScrim = 0.45f
+private const val RestScrimDark = 0.30f
+private val PageScrimRadius = 14.dp
 
-/** Quanto dello spazio libero può prendere il foglio. */
-private const val SheetHeightShare = 0.85f
+/** Il lampo della luce quando il pop-up si apre, e quanto ci mette ad andarsene. */
+private const val FlashMillis = 1_100
+private const val LeaveMillis = 190
 
-/** L'intestazione del foglio e la fila degli allegati, per contare le righe del campo. */
-private val SheetHeaderHeight = 56.dp
-private val SheetAttachmentsHeight = 80.dp
+/** I margini dei pezzi: dai lati, dalla tastiera (o dal fondo), e fra l'uno e l'altro. */
+private val PopupSide = 12.dp
+private val PopupMargin = 8.dp
+private val PieceGap = 10.dp
+private val CardRadius = 28.dp
 
-/** L'intestazione stretta (i suoi tasti e basta) e la fila dei suggerimenti coi suoi margini. */
-private val SheetTightHeaderHeight = 48.dp
-private val SheetSuggestionsHeight = 56.dp
+/** La fila delle foto dentro il campo: 16 dp per la X che sporge, il riquadro da 64, e 2 prima del testo. */
+private val TrayInset = 16.dp
+private val TrayHeight = TrayInset + 64.dp + 2.dp
 
-/** Quanto è alta l'intestazione quando c'è posto: «Apri» coi suoi margini, e i 4 dp sopra. */
-@Composable
-private fun sheetHeaderHeight(): Dp = 4.dp + maxOf(48.dp, lineHeight(MaterialTheme.typography.labelLarge) + 28.dp)
+/** Quanto è alta la zona del fascio a tastiera chiusa. */
+private val BeamHeight = 380.dp
 
-/** La barra col campo a un rigo, margini compresi: quello che resta sempre. */
-@Composable
-private fun sheetBarHeight(): Dp = 16.dp + maxOf(48.dp, lineHeight(MaterialTheme.typography.bodyLarge) + FIELD_VERTICAL_PADDING)
+/** Come il controller chiama la porzione scelta col dito. */
+private const val CropName = "schermo-ritaglio.jpg"
 
 /** Un rigo com'è disegnato: col testo grande Android ingrandisce l'interlinea quanto le lettere, non quanto i suoi sp. */
 @Composable
@@ -738,15 +968,15 @@ private fun Modifier.leaving(below: Dp): Modifier = layout { measurable, constra
   layout(placeable.width, placeable.height) { placeable.place(0, 0) }
 }
 
-/** Le righe del campo del pop-up: come nella chat, metà del foglio resta alla risposta. */
+/** Le righe del campo del pop-up: come nella chat, metà dello spazio resta alla risposta. */
 @Composable
-private fun sheetFieldLines(sheetHeight: Dp, attachments: Boolean): Int {
+private fun popupFieldLines(height: Dp, tray: Boolean): Int {
   val line = MaterialTheme.typography.bodyLarge.lineHeight
   return with(LocalDensity.current) {
     fieldLinesBelowVeil(
-      composerBottom = sheetHeight.toPx(),
-      veilBottom = SheetHeaderHeight.toPx(),
-      pills = if (attachments) SheetAttachmentsHeight.toPx() else 0f,
+      composerBottom = height.toPx(),
+      veilBottom = 0f,
+      pills = if (tray) TrayHeight.toPx() else 0f,
       fieldPadding = FIELD_VERTICAL_PADDING.toPx(),
       line = if (line.isSp) line.toPx() else 0f,
     )
@@ -756,10 +986,17 @@ private fun sheetFieldLines(sheetHeight: Dp, attachments: Boolean): Int {
 /**
  * Il selettore del modello nell'overlay, con i cataloghi e «Solo modelli gratuiti» come nella chat (F6b1, giro 2, punto 2).
  * Prima l'overlay non passava ne' i cataloghi ne' le impostazioni, e il catalogo completo mostrava i modelli a pagamento.
+ * Con [launcher] il tasto lo mette chi chiama (2.0.2: la riga «Modello» nel menu della Perla).
  */
 @Composable
-internal fun SessionModelControl(controller: SessionController, conversationId: Long?, onOpenKeys: (() -> Unit)? = null) {
+internal fun SessionModelControl(
+  controller: SessionController,
+  conversationId: Long?,
+  onOpenKeys: (() -> Unit)? = null,
+  launcher: (@Composable (open: () -> Unit) -> Unit)? = null,
+) {
   val settings = controller.aiSettings.collectAsStateWithLifecycle().value
   val catalogues = controller.modelSelection.catalogues.collectAsStateWithLifecycle().value
-  dev.pampa.pampai.feature.assistant.chat.ExactModelControl(controller.modelSelection, conversationId, catalogues, onOpenKeys = onOpenKeys, settings = settings, activeAttempt = controller.activeAttempt)
+  dev.pampa.pampai.feature.assistant.chat.ExactModelControl(controller.modelSelection, conversationId, catalogues, onOpenKeys = onOpenKeys, settings = settings,
+    activeAttempt = controller.activeAttempt, launcher = launcher)
 }

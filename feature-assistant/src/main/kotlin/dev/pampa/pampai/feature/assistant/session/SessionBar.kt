@@ -1,35 +1,86 @@
 package dev.pampa.pampai.feature.assistant.session
 
-import kotlinx.coroutines.launch
-
-import androidx.compose.foundation.layout.*
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Screenshot
+import androidx.compose.material.icons.rounded.CenterFocusWeak
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.MicLevel
-import dev.antigravity.fluidengine.aiui.chat.*
+import dev.antigravity.fluidengine.aiui.chat.FluidComposerAction
+import dev.antigravity.fluidengine.aiui.chat.fluidComposerAction
 import dev.antigravity.fluidengine.aiui.voice.rememberFluidDictationGlowHalo
 import dev.antigravity.fluidengine.imelink.FluidImeLink
-import dev.antigravity.fluidengine.ui.fluid.GlassBackdropState
+import dev.antigravity.fluidengine.imelink.FluidImeLinkHost
+import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
+import dev.antigravity.fluidengine.ui.fluid.FluidCapsuleShape
+import dev.antigravity.fluidengine.ui.fluid.FluidMotion
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
+import dev.antigravity.fluidengine.ui.fluid.fluidPressable
 import dev.pampa.pampai.feature.assistant.chat.AriaChatStrings
-import dev.pampa.pampai.feature.assistant.chat.AssistantComposer
 import dev.pampa.pampai.feature.assistant.chat.COMPOSER_MAX_LINES
+import dev.pampa.pampai.feature.assistant.chat.ComposerField
+import dev.pampa.pampai.feature.assistant.chat.FinalActionSymbol
+import dev.pampa.pampai.feature.assistant.chat.LINKED_FIELD_TAG
+import dev.pampa.pampai.feature.assistant.chat.LineKeyboard
+import dev.pampa.pampai.feature.assistant.chat.dictationHaloInside
+import dev.pampa.pampai.feature.assistant.chat.finalActionTarget
 import dev.pampa.pampai.feature.assistant.chat.leftAfter
+import dev.pampa.pampai.feature.assistant.chat.rememberFinalActionTap
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
-/** Il segnaposto del campo del pop-up (P-80: la proposta della tastiera, decisa nella .8a). */
+/** Il segnaposto del campo del pop-up (P-80: la proposta della tastiera, decisa nella .8a), e quello sotto una risposta. */
 internal const val SessionPlaceholder = "Scrivi ad Aria…"
+internal const val SessionFollowUpPlaceholder = "Chiedi altro…"
+
+/** Il raggio della capsula: mezza riga, così con un rigo solo le punte sono tonde; con la foto resta un riquadro morbido. */
+internal val SessionFieldRadius: Dp = 28.dp
+
+/** I margini sopra e sotto i tasti dentro la capsula: 48 dp di bersaglio in 56 di campo. */
+internal val SessionFieldInset: Dp = 4.dp
 
 /**
- * Il campo del pop-up nello stile della .6c: la capsula di vetro in linea, «Allega lo schermo» a sinistra, il disco
- * primario di Invio (34 dp in un bersaglio di 48) e microfono, stop, «zitta» a destra.
+ * 2.0.2 · Il campo del pop-up come «Scrivi a Siri»: una capsula chiara accesa dalla luce di Aria ([fieldAura]), con la Perla
+ * dentro a sinistra ([pearl]), «Allega lo schermo» e il tasto finale a destra. Con un allegato la sua miniatura sta **dentro** il
+ * campo: sopra il testo ([tray]), o in riga col testo quando c'è poco posto ([inline]).
  *
  * F12.pampai.8a:
  * - il campo si dichiara alla Fluid Keyboard ([imeLink]): aspetto «modo Aria» e dettatura in sincronia;
@@ -49,33 +100,40 @@ internal fun SessionBar(
   textMode: Boolean,
   speaking: Boolean,
   hasAttachments: Boolean,
-  backdrop: GlassBackdropState,
+  light: SessionLight,
+  glow: () -> Float,
   micLevel: StateFlow<MicLevel>,
   onAsk: suspend (String) -> Boolean,
   onVoice: () -> Unit,
   onStopVoice: () -> Unit,
   onStop: () -> Unit,
   onStopSpeaking: () -> Unit,
-  onAttachScreen: () -> Unit,
+  /** Null quando lo schermo è già allegato: il tasto lascia il posto al testo. */
+  onAttachScreen: (() -> Unit)?,
+  pearl: @Composable () -> Unit,
+  modifier: Modifier = Modifier,
+  tray: (@Composable () -> Unit)? = null,
+  inline: (@Composable RowScope.() -> Unit)? = null,
+  placeholder: String = SessionPlaceholder,
   preparingVoice: Boolean = false,
   imeLink: FluidImeLink? = null,
   onDictate: (() -> Unit)? = null,
   keyboardOpen: Boolean = WindowInsets.isImeVisible,
   /** Quante righe può prendere il campo prima di scorrere dentro: le conta il pop-up, che sa quanto posto ha. */
   maxLines: Int = COMPOSER_MAX_LINES,
-  /** Falso: niente «Preparo la richiesta…» sopra il campo, perché non ci sta. Lo dice già lo Stop. */
-  preparingLine: Boolean = true,
 ) {
   val listening = state is AssistantState.Listening
   val transcribing = state is AssistantState.Transcribing
   val focus = remember { FocusRequester() }
   val reducedMotion = LocalFluidMotionPolicy.current.reducedMotion
+  val dark = MaterialTheme.colorScheme.surface.luminance() < .5f
+  val keyboard = LocalSoftwareKeyboardController.current
   // P-78 · Il fascio sul campo: sale col livello della voce, scorre mentre trascrive, ritagliato dentro la capsula.
   val halo = rememberFluidDictationGlowHalo(
     level = { micLevel.value.level },
     processing = transcribing,
     active = listening || transcribing,
-    darkTheme = MaterialTheme.colorScheme.surface.luminance() < .5f,
+    darkTheme = dark,
     reducedMotion = reducedMotion,
   )
   LaunchedEffect(stamp, textMode, listening) {
@@ -91,38 +149,90 @@ internal fun SessionBar(
     if (state.isBusy || (captured.isBlank() && !hasAttachments)) return
     if (preparing || preparingVoice) return
     preparing = true
-    preparation = sendScope.launch { try { if (onAsk(captured)) leftAfter(captured, currentText())?.let(onTextChange) } finally { preparing = false; preparation = null } }
+    preparation = sendScope.launch {
+      try {
+        if (onAsk(captured)) {
+          // Partita: i tasti scendono e lasciano il posto alla luce. Se intanto si scriveva già altro, la tastiera resta.
+          val left = leftAfter(captured, currentText())
+          left?.let(onTextChange)
+          if (currentText().isBlank()) keyboard?.hide()
+        }
+      } finally { preparing = false; preparation = null }
+    }
   }
   // A tastiera aperta (o con qualcosa da completare) il microfono detta nel campo; a tastiera chiusa chiede ad Aria.
   val voice: () -> Unit = { if (onDictate != null && (keyboardOpen || text.isNotBlank())) onDictate() else onVoice() }
-  AssistantComposer(
-    value = text, onValueChange = onTextChange, backdrop = backdrop,
-    inlineField = true,
-    placeholder = when {
-      listening -> "Ti ascolto…"
-      transcribing -> "Scrivo…"
-      else -> SessionPlaceholder
-    },
-    action = if (preparing || preparingVoice) FluidComposerAction.Stop else fluidComposerAction(hasInput = text.isNotBlank() || hasAttachments,
-      busy = state.isBusy, listening = listening || transcribing, speaking = speaking)
-      .let { if (it == FluidComposerAction.StopAndQueue) FluidComposerAction.Stop else it },
-    preparing = preparingLine && (preparing || preparingVoice),
-    onSend = { submit() }, onStop = { if (preparing) preparation?.cancel() else onStop() }, onVoice = voice,
-    onStopListening = { if (transcribing) onStop() else onStopVoice() }, onMute = onStopSpeaking,
-    strings = AriaChatStrings, focusRequester = focus, maxLines = maxLines,
-    // Session host owns microphone permission before it starts the voice session.
-    requestMicPermission = false,
-    leading = { controlBackdrop ->
-      FluidGlassRoundButton(Icons.Rounded.Screenshot, "Allega lo schermo", controlBackdrop,
-        modifier = Modifier.size(48.dp), onClick = onAttachScreen)
-    },
-    // Il campo non lascia il posto alla riga della voce: le parole dal vivo stanno nella zona dei tasti o sopra il campo.
-    voiceLine = null,
-    voiceActive = false,
-    glow = null,
-    dictationHalo = halo,
-    imeLink = imeLink,
-  )
+  val waiting = preparing || preparingVoice
+  val action = if (waiting) FluidComposerAction.Stop else fluidComposerAction(hasInput = text.isNotBlank() || hasAttachments,
+    busy = state.isBusy, listening = listening || transcribing, speaking = speaking)
+    .let { if (it == FluidComposerAction.StopAndQueue) FluidComposerAction.Stop else it }
+  val strings = AriaChatStrings
+  // Partendo con la freccia la parola in composizione si conferma, come nella chat.
+  val confirm = remember { arrayOf({}) }
+  val finalTap = rememberFinalActionTap(action) {
+    when (action) {
+      FluidComposerAction.StopListening -> if (transcribing) onStop() else onStopVoice()
+      FluidComposerAction.Stop -> if (preparing) preparation?.cancel() else onStop()
+      FluidComposerAction.Mute -> onStopSpeaking()
+      FluidComposerAction.Voice -> voice()
+      FluidComposerAction.StopAndQueue, FluidComposerAction.Send -> { confirm[0](); submit() }
+    }
+  }
+  val shape = remember { ContinuousCornerShape(SessionFieldRadius) }
+  Column(
+    modifier
+      .fillMaxWidth()
+      .testTag(SESSION_FIELD_TAG)
+      .fieldAura(light, SessionFieldRadius, dark, glow)
+      .dictationHaloInside(halo, shape)
+      // La capsula cresce con la foto e col testo; la luce la segue perché sta fuori da questa misura.
+      .then(if (reducedMotion) Modifier else Modifier.animateContentSize(FluidMotion.snappy())),
+  ) {
+    tray?.invoke()
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp + SessionFieldInset * 2).padding(SessionFieldInset), verticalAlignment = Alignment.Bottom) {
+      pearl()
+      inline?.invoke(this)
+      Box(Modifier.weight(1f).heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+        val hint = when {
+          listening -> "Ti ascolto…"
+          transcribing -> "Scrivo…"
+          else -> placeholder
+        }
+        val input = Modifier.fillMaxWidth().focusRequester(focus)
+        // «Preparo la richiesta» lo dicono lo Stop e la luce che accelera; TalkBack lo sente da qui.
+        if (waiting) Box(Modifier.size(1.dp).semantics { liveRegion = LiveRegionMode.Polite; contentDescription = "Preparo la richiesta…" })
+        if (imeLink != null) FluidImeLinkHost(imeLink) {
+          ComposerField(text, onTextChange, hint, { submit() }, maxLines, input.testTag(LINKED_FIELD_TAG), imeLink.keyboardOptions(LineKeyboard), confirm, 0)
+        } else ComposerField(text, onTextChange, hint, { submit() }, maxLines, input, LineKeyboard, confirm, 0)
+      }
+      if (onAttachScreen != null && !waiting && !listening && !transcribing) {
+        SessionFieldButton("Allega lo schermo", onAttachScreen) {
+          Icon(Icons.Rounded.CenterFocusWeak, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f), modifier = Modifier.size(24.dp))
+        }
+      }
+      Box(Modifier.finalActionTarget(finalTap), contentAlignment = Alignment.Center) {
+        val solid = action != FluidComposerAction.Voice && action != FluidComposerAction.Mute
+        val disc by animateFloatAsState(if (solid) 1f else 0f, if (reducedMotion) snap() else FluidMotion.fluid(), label = "Disco del tasto")
+        Box(
+          Modifier.size(40.dp).graphicsLayer { scaleX = 0.4f + 0.6f * disc; scaleY = scaleX; alpha = disc.coerceIn(0f, 1f) }
+            .background(ariaAccent(dark), FluidCapsuleShape),
+        )
+        FinalActionSymbol(action, strings, tint = if (solid) Color.White else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f), size = if (solid) 21.dp else 23.dp)
+      }
+    }
+  }
 }
 
-internal const val OrbMillis = 0L
+/** Un tasto senza fondo dentro il campo: 48 dp di bersaglio e il suo nome per TalkBack. */
+@Composable
+internal fun SessionFieldButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+  Box(
+    modifier.size(48.dp).fluidPressable(onClick = onClick, role = Role.Button).semantics { contentDescription = label },
+    contentAlignment = Alignment.Center,
+  ) { content() }
+}
+
+/** Il viola di Aria nel pop-up: lo stesso `accent` che il campo chiede alla Fluid Keyboard (P-80). Il bianco ci si legge. */
+internal fun ariaAccent(dark: Boolean): Color = if (dark) Color(0xFF7E66FF) else Color(0xFF6A4DF5)
+
+internal const val SESSION_FIELD_TAG = "aria-session-field"

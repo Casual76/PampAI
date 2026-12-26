@@ -37,6 +37,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.Constraints
@@ -44,6 +45,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
@@ -261,31 +263,7 @@ private fun ChatInputRow(
 ) {
   val mic = action == FluidComposerAction.Voice
   val reduced = LocalFluidMotionPolicy.current.reducedMotion
-  // Verifica 1 (chat, rilievo 7): Invio diventa Stop nello stesso punto. Un secondo tocco abituale, entro STOP_GUARD_MS
-  // dall'invio fatto con questo tasto, non annulla la domanda appena partita.
-  val sentAt = remember { longArrayOf(Long.MIN_VALUE / 2) }
-  // F6b1, giro 2, punto 7 (verifica 2, nota 5): finche' lo Stop ignora i tocchi deve sembrare non ancora attivo. Un invio
-  // col tasto apre la finestra di STOP_GUARD_MS; lo Stop che compare al suo posto e' piu' chiaro fino alla fine.
-  var guardStamp by remember { mutableLongStateOf(0L) }
-  var guarded by remember { mutableStateOf(false) }
-  LaunchedEffect(guardStamp) {
-    if (guardStamp == 0L) return@LaunchedEffect
-    guarded = true
-    delay(STOP_GUARD_MS)
-    guarded = false
-  }
-  val currentAction by rememberUpdatedState(action)
-  val currentOnAction by rememberUpdatedState(onAction)
-  val tap: () -> Unit = {
-    val now = android.os.SystemClock.uptimeMillis()
-    when (currentAction) {
-      // F12.pampai.6b2 (D-H): lo Stop che prende il posto di Invio e' «in attesa» gia' dal primo fotogramma. Prima lo diventava
-      // solo quando l'effetto della guardia partiva, un fotogramma dopo, e si vedeva uno Stop pieno.
-      FluidComposerAction.Send, FluidComposerAction.StopAndQueue -> { sentAt[0] = now; guardStamp = now; guarded = true; currentOnAction() }
-      FluidComposerAction.Stop -> if (now - sentAt[0] >= STOP_GUARD_MS) currentOnAction()
-      else -> currentOnAction()
-    }
-  }
+  val finalTap = rememberFinalActionTap(action, onAction)
   val keyboard = WindowInsets.isImeVisible
   var dismissed by remember { mutableStateOf(false) }
   var hadKeyboard by remember { mutableStateOf(false) }
@@ -344,11 +322,8 @@ private fun ChatInputRow(
           val placeable = measurable.measure(Constraints.fixed(gap, 0))
           layout(gap, 0) { placeable.placeRelative(0, 0) }
         })
-        val waiting = guarded && action == FluidComposerAction.Stop
         Box(
-          Modifier.size(48.dp).testTag("aria-final-action").fluidPressable(onClick = tap, enabled = enabled, role = Role.Button)
-            .semantics { stopWaiting = waiting }
-            .graphicsLayer { alpha = if (waiting) STOP_WAITING_ALPHA else 1f },
+          Modifier.finalActionTarget(finalTap, enabled),
           contentAlignment = Alignment.Center,
         ) {
           Box(Modifier.size(if (mic) 48.dp else 34.dp).graphicsLayer {
@@ -357,23 +332,74 @@ private fun ChatInputRow(
           val colors = MaterialTheme.colorScheme
           // Il disco visibile lascia aria nella capsula. L'area di tocco resta 48 dp.
           if (ready) Box(Modifier.size(34.dp).testTag("aria-send-fill").background(colors.primary, FluidCapsuleShape))
-          val (icon, label, tint) = when (action) {
-            FluidComposerAction.Voice -> Triple(Icons.Rounded.Mic, strings.voiceStart, colors.onSurface)
-            FluidComposerAction.Send -> Triple(Icons.Rounded.ArrowUpward, strings.send,
-              if (enabled) colors.onPrimary else colors.onSurface.copy(alpha = .38f))
-            FluidComposerAction.StopAndQueue -> Triple(Icons.Rounded.ArrowUpward, strings.sendQueued, colors.onPrimary)
-            FluidComposerAction.Stop -> Triple(Icons.Rounded.Stop, strings.stop, colors.onSurface)
-            FluidComposerAction.StopListening -> Triple(Icons.Rounded.Stop, strings.voiceStop, colors.error)
-            FluidComposerAction.Mute -> Triple(Icons.AutoMirrored.Rounded.VolumeOff, strings.mute, colors.onSurface)
-          }
-          // Nessun doppio comando durante la sostituzione. L'etichetta segue subito la funzione.
-          val symbolSize = if (ready) 18.dp else 20.dp
-          if (reduced) Icon(icon, label, Modifier.size(symbolSize), tint = tint)
-          else FluidSymbol(icon, label, size = symbolSize, tint = tint)
+          FinalActionSymbol(action, strings, tint = when (action) {
+            FluidComposerAction.Voice, FluidComposerAction.Stop, FluidComposerAction.Mute -> colors.onSurface
+            FluidComposerAction.Send -> if (enabled) colors.onPrimary else colors.onSurface.copy(alpha = .38f)
+            FluidComposerAction.StopAndQueue -> colors.onPrimary
+            FluidComposerAction.StopListening -> colors.error
+          }, size = if (ready) 18.dp else 20.dp)
         }
       }
     }
   }
+}
+
+/** Il tocco del tasto finale: cosa fa ([tap]) e se adesso è uno Stop che ignora ancora i tocchi ([waiting]). */
+@Stable
+internal class FinalActionTap(val waiting: Boolean, val tap: () -> Unit)
+
+/**
+ * Il tasto finale del campo, uguale nella chat e nel pop-up: Invio diventa Stop nello stesso punto, e un secondo tocco
+ * abituale, entro STOP_GUARD_MS dall'invio fatto con questo tasto, non annulla la domanda appena partita (verifica 1, chat,
+ * rilievo 7).
+ */
+@Composable
+internal fun rememberFinalActionTap(action: FluidComposerAction, onAction: () -> Unit): FinalActionTap {
+  val sentAt = remember { longArrayOf(Long.MIN_VALUE / 2) }
+  // F6b1, giro 2, punto 7 (verifica 2, nota 5): finche' lo Stop ignora i tocchi deve sembrare non ancora attivo. Un invio
+  // col tasto apre la finestra di STOP_GUARD_MS; lo Stop che compare al suo posto e' piu' chiaro fino alla fine.
+  var guardStamp by remember { mutableLongStateOf(0L) }
+  var guarded by remember { mutableStateOf(false) }
+  LaunchedEffect(guardStamp) {
+    if (guardStamp == 0L) return@LaunchedEffect
+    guarded = true
+    delay(STOP_GUARD_MS)
+    guarded = false
+  }
+  val currentAction by rememberUpdatedState(action)
+  val currentOnAction by rememberUpdatedState(onAction)
+  return FinalActionTap(waiting = guarded && action == FluidComposerAction.Stop) {
+    val now = android.os.SystemClock.uptimeMillis()
+    when (currentAction) {
+      // F12.pampai.6b2 (D-H): lo Stop che prende il posto di Invio e' «in attesa» gia' dal primo fotogramma. Prima lo diventava
+      // solo quando l'effetto della guardia partiva, un fotogramma dopo, e si vedeva uno Stop pieno.
+      FluidComposerAction.Send, FluidComposerAction.StopAndQueue -> { sentAt[0] = now; guardStamp = now; guarded = true; currentOnAction() }
+      FluidComposerAction.Stop -> if (now - sentAt[0] >= STOP_GUARD_MS) currentOnAction()
+      else -> currentOnAction()
+    }
+  }
+}
+
+/** I 48 dp del tasto finale: il segno per le prove, il tocco, e più chiaro finché ignora i tocchi. */
+@Composable
+internal fun Modifier.finalActionTarget(tap: FinalActionTap, enabled: Boolean = true): Modifier =
+  size(48.dp).testTag("aria-final-action").fluidPressable(onClick = tap.tap, enabled = enabled, role = Role.Button)
+    .semantics { stopWaiting = tap.waiting }
+    .graphicsLayer { alpha = if (tap.waiting) STOP_WAITING_ALPHA else 1f }
+
+/** Il simbolo del tasto finale. Nessun doppio comando durante la sostituzione: l'etichetta segue subito la funzione. */
+@Composable
+internal fun FinalActionSymbol(action: FluidComposerAction, strings: FluidChatStrings, tint: Color, size: Dp) {
+  val (icon, label) = when (action) {
+    FluidComposerAction.Voice -> Icons.Rounded.Mic to strings.voiceStart
+    FluidComposerAction.Send -> Icons.Rounded.ArrowUpward to strings.send
+    FluidComposerAction.StopAndQueue -> Icons.Rounded.ArrowUpward to strings.sendQueued
+    FluidComposerAction.Stop -> Icons.Rounded.Stop to strings.stop
+    FluidComposerAction.StopListening -> Icons.Rounded.Stop to strings.voiceStop
+    FluidComposerAction.Mute -> Icons.AutoMirrored.Rounded.VolumeOff to strings.mute
+  }
+  if (LocalFluidMotionPolicy.current.reducedMotion) Icon(icon, label, Modifier.size(size), tint = tint)
+  else FluidSymbol(icon, label, size = size, tint = tint)
 }
 
 /**
@@ -385,7 +411,7 @@ private fun ChatInputRow(
  * collegamento ([FluidImeLink.keyboardOptions]): aspetto e `dev.pampa.voice=1` in `privateImeOptions`, mai a mano.
  */
 @Composable
-private fun ComposerField(
+internal fun ComposerField(
   value: String,
   onValueChange: (String) -> Unit,
   placeholder: String,
@@ -434,7 +460,7 @@ private fun ComposerField(
 }
 
 /** Alla tastiera sullo schermo non si chiede «Invia»: il suo Invio va a capo. */
-private val LineKeyboard = KeyboardOptions(imeAction = ImeAction.Default)
+internal val LineKeyboard = KeyboardOptions(imeAction = ImeAction.Default)
 
 /** Il segno del campo collegato alla tastiera, per le prove. */
 internal const val LINKED_FIELD_TAG = "aria-linked-field"
@@ -444,7 +470,7 @@ internal const val LINKED_FIELD_TAG = "aria-linked-field"
  * sul contorno, cosi' la luce non esce mai dal campo (P7: nella fascia della barra della tastiera restano solo i colori
  * di `under`).
  */
-private fun Modifier.dictationHaloInside(halo: FluidComposerHalo, shape: Shape): Modifier = drawWithCache {
+internal fun Modifier.dictationHaloInside(halo: FluidComposerHalo, shape: Shape): Modifier = drawWithCache {
   val outline = shape.createOutline(size, layoutDirection, this)
   val clip = Path().apply { addOutline(outline) }
   val bounds = when (outline) {

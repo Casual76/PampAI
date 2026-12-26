@@ -7,6 +7,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.aiui.aria.FluidAriaMark
 import dev.antigravity.fluidengine.aiui.aria.FluidAriaMarkDefaults
@@ -53,17 +54,17 @@ internal fun AriaStatusMark(live: AssistantState?, modifier: Modifier = Modifier
 }
 
 /**
- * F12.pampai.8a · La Perla nell'intestazione del pop-up di Aria: **l'unica Perla animata della finestra**, piccola, con lo
+ * F12.pampai.8a · La Perla nel campo del pop-up di Aria (2.0.2: prima nell'intestazione): **l'unica Perla animata della finestra**, con lo
  * stato che viene dritto da quello dell'assistente ([live], `ariaState()`) e la voce dal microfono ([level], letta solo
  * nel disegno). Annuncia lo stato a TalkBack solo quando nessuna card lo dice gia' ([announce]).
  */
 @Composable
-internal fun AriaSessionMark(live: AssistantState, level: () -> Float, announce: Boolean, modifier: Modifier = Modifier) {
+internal fun AriaSessionMark(live: AssistantState, level: () -> Float, announce: Boolean, modifier: Modifier = Modifier, size: Dp = AriaSessionMarkSize) {
   val state = live.ariaState()
   Box(modifier.testTag(AriaPearlTags.Session).semantics { this[AriaPearlTags.State] = state }) {
     AriaPearl(
       state = state,
-      size = FluidAriaMarkDefaults.Small,
+      size = size,
       animated = true,
       announce = announce,
       tag = AriaPearlTags.SessionMark,
@@ -72,6 +73,9 @@ internal fun AriaSessionMark(live: AssistantState, level: () -> Float, announce:
     )
   }
 }
+
+/** La Perla del pop-up: con la capsula alta 56 dp la misura piccola dell'engine (24) sembrava un puntino. */
+internal val AriaSessionMarkSize: Dp = 32.dp
 
 /** I segni per le prove: dove sta la Perla e com'e' stata chiesta (misura, animata, annunciata). */
 internal object AriaPearlTags {

@@ -23,15 +23,18 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -43,7 +46,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -57,12 +63,15 @@ import dev.antigravity.fluidengine.ai.orchestrator.PendingConfirmation
 import dev.antigravity.fluidengine.aiui.chat.FluidPillAction
 import dev.antigravity.fluidengine.aiui.overlay.FluidConfirmationRow
 import dev.pampa.pampai.feature.assistant.chat.AriaAssistantStrings
+import coil.compose.AsyncImage
+import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
 import dev.antigravity.fluidengine.ui.fluid.FluidChip
 import dev.antigravity.fluidengine.ui.fluid.FluidMotion
 import dev.antigravity.fluidengine.ui.fluid.GlassBackdropState
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
 import dev.antigravity.fluidengine.ui.theme.FluidTone
 import dev.antigravity.fluidengine.ui.theme.fluidToneColor
+import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.core.assistant.db.Message
 import dev.pampa.pampai.core.assistant.db.MessageRole
 import dev.pampa.pampai.core.assistant.db.MessageStatus
@@ -91,6 +100,8 @@ internal class Exchange(
   val question: String,
   val assistant: Message? = null,
   val run: Run? = null,
+  /** 2.0.2 · La foto mandata con la domanda (lo schermo, un ritaglio): la sua miniatura sta accanto alle parole. */
+  val photo: String? = null,
 )
 
 /**
@@ -111,6 +122,7 @@ internal fun currentExchange(messages: List<Message>, runs: List<Run>, live: Ass
       question = user.text,
       assistant = assistant,
       run = assistant?.let { answer -> runs.firstOrNull { it.messageId == answer.id } },
+      photo = user.attachments.firstOrNull { it.kind == AttachmentKind.IMAGE }?.path,
     )
   }
   // Niente su disco: la domanda esiste solo dentro lo stato (la riga la scrive il runtime poco dopo).
@@ -207,18 +219,20 @@ internal fun SessionCard(
   /** F12.pampai.7a · Telefono bloccato: sotto la risposta niente cartolina ne' app, solo le pagine web. */
   locked: Boolean = false,
   remedies: SessionRemedies = SessionRemedies(),
+  /** 2.0.2 · Il posto che la domanda lascia in fondo alla sua riga: lì c'è «Apri», nell'angolo della scheda. */
+  endRoom: Dp = 0.dp,
 ) {
   val keys = remember { ExchangeKeys() }
-  val keyed = Exchange(keys.of(exchange), exchange.question, exchange.assistant, exchange.run)
+  val keyed = Exchange(keys.of(exchange), exchange.question, exchange.assistant, exchange.run, exchange.photo)
   val own = live?.forCard()
   // Sotto un errore i tasti stanno fermi in fondo e scorre tutto il resto, domanda compresa: in poco spazio contano loro.
   val remedy = remedyFor(keyed, own)
   Column(Modifier.fillMaxWidth().heightIn(max = maxHeight)) {
-    if (remedy == null) ExchangeQuestion(keyed.question, Modifier.padding(horizontal = 16.dp))
+    if (remedy == null) ExchangeQuestion(keyed, Modifier.padding(horizontal = CardInset), endRoom)
     // The parent reserves the header and composer first; only the answer scrolls.
     Box(Modifier.weight(1f, fill = false)) {
       key(keyed.key) {
-        ExchangeBody(keyed, own, pending, onResolve, onChip, onUndoPersonality, onOpenPersonality, settingActions, appPackage, locked, failed = remedy != null)
+        ExchangeBody(keyed, own, pending, onResolve, onChip, onUndoPersonality, onOpenPersonality, settingActions, appPackage, locked, failed = remedy != null, endRoom)
       }
     }
     if (remedy != null) SessionFailureActions(remedy, remedies)
@@ -226,9 +240,20 @@ internal fun SessionCard(
 }
 
 @Composable
-private fun ExchangeQuestion(question: String, modifier: Modifier = Modifier) {
-  Text(question, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
-    overflow = TextOverflow.Ellipsis, modifier = modifier.padding(vertical = 8.dp))
+private fun ExchangeQuestion(exchange: Exchange, modifier: Modifier = Modifier, endRoom: Dp = 0.dp) {
+  Row(modifier.fillMaxWidth().padding(top = 4.dp, end = endRoom).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+    exchange.photo?.let { path ->
+      AsyncImage(
+        model = java.io.File(path),
+        contentDescription = "Foto allegata",
+        contentScale = ContentScale.Crop,
+        modifier = Modifier.padding(end = 10.dp).size(width = 30.dp, height = 38.dp).clip(ContinuousCornerShape(8.dp))
+          .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+      )
+    }
+    Text(exchange.question, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
+      overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(vertical = 6.dp))
+  }
 }
 
 /**
@@ -269,8 +294,7 @@ private class StatusMemo {
  * conversazione nuova senza messaggio su disco, spariva tutto). I blocchi dello streaming li
  * ricorda [ResponseBody]: non si rianalizzano a ogni ricomposizione.
  *
- * Il fondo ha ventidue dp di aria: la barra copre gli ultimi the composer della
- * card, e senza quel margine l'ultima riga finirebbe sotto il vetro.
+ * Il fondo ha venti dp d'aria: con meno l'ultima riga toccherebbe la curva della scheda.
  */
 @Composable
 private fun ExchangeBody(
@@ -286,6 +310,7 @@ private fun ExchangeBody(
   locked: Boolean,
   /** Sotto ci sono i rimedi di un errore: la domanda sta qui dentro e scorre col testo. */
   failed: Boolean,
+  endRoom: Dp,
 ) {
   val scheme = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
@@ -324,10 +349,10 @@ private fun ExchangeBody(
       .then(if (LocalFluidMotionPolicy.current.reducedMotion) Modifier else Modifier.animateContentSize(FluidMotion.snappy()))
       .scrollSign(scroll, outset = (-5).dp)
       .verticalScroll(scroll)
-      .padding(horizontal = 16.dp)
-      .padding(bottom = if (failed) 6.dp else 22.dp),
+      .padding(horizontal = CardInset)
+      .padding(bottom = if (failed) 6.dp else 20.dp),
   ) {
-    if (failed) ExchangeQuestion(exchange.question)
+    if (failed) ExchangeQuestion(exchange, endRoom = endRoom)
     ExchangeHeader(header, appPackage)
     if (pending != null && live is AssistantState.AwaitingConfirmation) FluidConfirmationRow(pending, onConfirm = { onResolve(pending.id, it) }, strings = AriaAssistantStrings, modifier = Modifier.padding(top = 8.dp))
     // `live = false`: la crescita la anima gia' la colonna qui sopra; una seconda molla dentro la
@@ -473,13 +498,8 @@ private fun FollowAnswer(scroll: ScrollState, following: Boolean) {
   }
 }
 
-/** Il seme del morph: una capsula bassa e stretta sul bordo inferiore della card. */
-private val SeedHeight = 8.dp
-private const val SeedLeft = 0.28f
-private const val SeedRight = 0.72f
-
-/** Quanto va trascinata in alto la maniglia perche' la sessione diventi l'app. */
-private val ExpandDragThreshold = 96.dp
+/** Il margine del testo dentro la scheda: fuori dalla curva dei suoi angoli. */
+private val CardInset = 18.dp
 
 /** Ogni quanto si torna in fondo, e quanti pixel di gioco prima di dire "l'utente e' risalito". */
 private const val FollowIntervalMillis = 120L
@@ -508,7 +528,7 @@ private fun remedyFor(exchange: Exchange, live: AssistantState?): Remedy? {
 @Composable
 private fun SessionFailureActions(remedy: Remedy, remedies: SessionRemedies) {
   FlowRow(
-    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp).testTag(SESSION_REMEDIES_TAG),
+    modifier = Modifier.fillMaxWidth().padding(horizontal = CardInset).padding(bottom = 12.dp).testTag(SESSION_REMEDIES_TAG),
     horizontalArrangement = Arrangement.spacedBy(8.dp),
     verticalArrangement = Arrangement.spacedBy(4.dp),
   ) {

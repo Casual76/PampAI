@@ -1,10 +1,12 @@
 package dev.pampa.pampai.feature.assistant.session
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -28,25 +30,47 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
+import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
 import dev.antigravity.fluidengine.ui.fluid.FluidCapsuleShape
+import dev.antigravity.fluidengine.ui.fluid.FluidMotion
+import dev.antigravity.fluidengine.ui.fluid.FluidSystemContrast
+import dev.antigravity.fluidengine.ui.fluid.GlassBackdropState
+import dev.antigravity.fluidengine.ui.fluid.GlassDefaults
+import dev.antigravity.fluidengine.ui.fluid.GlassRole
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidSystemContrast
+import dev.antigravity.fluidengine.ui.fluid.currentFluidReduceTransparency
 import dev.antigravity.fluidengine.ui.fluid.fluidPressable
+import dev.antigravity.fluidengine.ui.fluid.glassSurface
 import dev.pampa.pampai.core.assistant.bridge.ConnectedApp
 import dev.pampa.pampai.core.assistant.screen.ScreenContextStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
@@ -166,55 +190,91 @@ internal object SessionSuggestionTags {
   fun bubble(id: String) = "aria-suggestion:$id"
 }
 
+/** Quanto è alta una bolla col testo di adesso, e lo spazio fra due: il pop-up conta quante ce ne stanno. */
+internal val SuggestionGap: Dp = 8.dp
+
+@Composable
+internal fun suggestionHeight(): Dp = with(LocalDensity.current) {
+  val style = MaterialTheme.typography.bodyLarge
+  maxOf(48.dp, (if (style.lineHeight.isSp) style.lineHeight.toDp() else 24.dp) + 22.dp)
+}
+
 /**
- * Le bolle sopra il campo: una fila che scorre, ognuna un pulsante alto almeno 48 dp con l'icona dell'app e la frase.
- * Un tocco chiede subito ([onAsk]). Il testo grande (200 %) allarga le bolle, la fila scorre.
+ * Le bolle sopra il campo, come in «Scrivi a Siri»: una colonna a sinistra di capsule di vetro, ognuna larga quanto la sua
+ * frase, con l'icona vera dell'app. Un tocco chiede subito ([onAsk]).
+ *
+ * Nascono dal campo una dopo l'altra, dalla più vicina; [shown] (0–1) è quanto ci sono: 1 quando sono invitate, 0 quando si
+ * comincia a scrivere. Se in altezza ne sta una sola ([stacked] falso) stanno in fila, e la fila scorre.
  */
 @Composable
 internal fun SessionSuggestionsRow(
   suggestions: List<SessionSuggestion>,
   onAsk: (String) -> Unit,
   modifier: Modifier = Modifier,
+  backdrop: GlassBackdropState? = null,
+  stacked: Boolean = true,
+  shown: () -> Float = { 1f },
 ) {
-  Row(
-    modifier = modifier.testTag(SessionSuggestionTags.Row).horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    suggestions.forEach { suggestion ->
+  val bubbles: @Composable () -> Unit = {
+    suggestions.forEachIndexed { index, suggestion ->
       // C-5: ogni bolla tiene il proprio stato dell'icona legato all'id.
-      key(suggestion.id) { SuggestionBubble(suggestion, onAsk) }
+      key(suggestion.id) {
+        SuggestionBubble(suggestion, onAsk, backdrop, order = if (stacked) suggestions.lastIndex - index else index, shown = shown)
+      }
     }
+  }
+  if (stacked) {
+    Column(modifier.testTag(SessionSuggestionTags.Row), verticalArrangement = Arrangement.spacedBy(SuggestionGap)) { bubbles() }
+  } else {
+    Row(modifier.testTag(SessionSuggestionTags.Row).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(SuggestionGap)) { bubbles() }
   }
 }
 
 @Composable
-private fun SuggestionBubble(suggestion: SessionSuggestion, onAsk: (String) -> Unit) {
-  val scheme = MaterialTheme.colorScheme
+private fun SuggestionBubble(suggestion: SessionSuggestion, onAsk: (String) -> Unit, backdrop: GlassBackdropState?, order: Int, shown: () -> Float) {
+  val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+  val reducedMotion = LocalFluidMotionPolicy.current.reducedMotion
+  val born = remember { Animatable(if (reducedMotion) 1f else 0f) }
+  LaunchedEffect(born) {
+    if (born.value == 1f) return@LaunchedEffect
+    delay(BirthDelayMillis + order * BirthStepMillis)
+    born.animateTo(1f, FluidMotion.fluid())
+  }
   Row(
     modifier = Modifier
       .testTag(SessionSuggestionTags.bubble(suggestion.id))
-      .heightIn(min = 48.dp)
-      .background(scheme.surfaceContainerHighest.copy(alpha = 0.82f), FluidCapsuleShape)
-      .border(1.dp, scheme.outlineVariant.copy(alpha = 0.5f), FluidCapsuleShape)
+      .graphicsLayer {
+        val here = shown()
+        val amount = born.value * here
+        alpha = amount.coerceIn(0f, 1f)
+        scaleX = 0.72f + 0.28f * amount
+        scaleY = scaleX
+        translationY = (1f - born.value) * 34.dp.toPx() + (1f - here) * 12.dp.toPx()
+        transformOrigin = BirthPlace
+        // L'ombra del vetro esce dalla bolla: un livello a parte la taglierebbe finché la bolla si muove.
+        compositingStrategy = CompositingStrategy.ModulateAlpha
+      }
+      .heightIn(min = suggestionHeight())
+      .then(if (backdrop != null) Modifier.glassSurface(backdrop, tint = GlassDefaults.floatingTint(), shape = FluidCapsuleShape, role = GlassRole.Floating) else Modifier)
+      .background(sessionVeil(dark, LocalFluidSystemContrast.current >= FluidSystemContrast.High || currentFluidReduceTransparency(), BubbleVeil), FluidCapsuleShape)
       // Il nome per TalkBack e' la frase della bolla (il testo qui sotto): l'icona e' decorativa.
       .fluidPressable(onClick = { onAsk(suggestion.prompt) }, role = Role.Button)
-      .padding(start = 10.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
+      .padding(start = 9.dp, end = 18.dp, top = 6.dp, bottom = 6.dp),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    horizontalArrangement = Arrangement.spacedBy(11.dp),
   ) {
     SuggestionIcon(suggestion)
     Text(
       suggestion.label,
-      style = MaterialTheme.typography.labelLarge,
-      color = scheme.onSurface,
+      style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+      color = MaterialTheme.colorScheme.onSurface,
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
     )
   }
 }
 
-/** L'icona vera dell'app ([SessionSuggestion.packageName]), letta fuori dal filo principale; il simbolo finché non c'è. */
+/** L'icona vera dell'app ([SessionSuggestion.packageName]), letta fuori dal filo principale; finché non c'è, il suo simbolo. */
 @Composable
 private fun SuggestionIcon(suggestion: SessionSuggestion) {
   val context = LocalContext.current
@@ -228,10 +288,30 @@ private fun SuggestionIcon(suggestion: SessionSuggestion) {
   }
   val bitmap = icon
   if (bitmap != null) {
-    Image(bitmap, contentDescription = null, modifier = Modifier.size(22.dp))
+    Image(bitmap, contentDescription = null, modifier = Modifier.size(BubbleIcon))
   } else {
-    Icon(suggestion.fallbackIcon, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+    // Come un'icona vera: un quadrato morbido coi colori di Aria, e il simbolo bianco.
+    Box(
+      Modifier.size(BubbleIcon).background(Brush.linearGradient(listOf(Color(0xFF9B7BFF), Color(0xFF5A3BEA))), ContinuousCornerShape(9.dp)),
+      contentAlignment = Alignment.Center,
+    ) { Icon(suggestion.fallbackIcon, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White) }
   }
 }
 
+/**
+ * Il velo sopra il vetro di una bolla o della scheda: tiene il testo leggibile su qualunque pagina senza spegnere il vetro.
+ * Pieno con [opaque] («Riduci trasparenza», contrasto alto).
+ */
+internal fun sessionVeil(dark: Boolean, opaque: Boolean, strength: Float): Color =
+  (if (dark) Color(0xFF26242F) else Color.White).copy(alpha = if (opaque) 1f else strength)
+
+internal const val BubbleVeil = 0.46f
+internal const val CardVeil = 0.66f
+
+private val BubbleIcon: Dp = 30.dp
+private const val BirthDelayMillis = 90L
+private const val BirthStepMillis = 65L
+
+/** Le bolle crescono dal loro angolo in basso a sinistra, verso il campo. */
+private val BirthPlace = TransformOrigin(0.08f, 1f)
 private const val IconPx = 96
