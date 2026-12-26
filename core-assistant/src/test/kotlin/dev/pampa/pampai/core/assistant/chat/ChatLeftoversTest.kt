@@ -77,6 +77,23 @@ class ChatLeftoversTest {
     assertNull("niente da dire", repo.cleanupNotice.value)
   }
 
+  /** Una scansione aperta e la registrazione di una domanda non sono avanzi: li toglie chi li usa. */
+  @Test
+  fun filesInUseStay() {
+    val open = file(context.cacheDir, "fluid-scan/aperta/pagina-1.jpg")
+    val left = file(context.cacheDir, "fluid-scan/lasciata/pagina-1.jpg")
+    listOf(left, left.parentFile!!).forEach { assertTrue(it.setLastModified(System.currentTimeMillis() - 2 * 60 * 60_000L)) }
+    val voice = file(context.cacheDir, "ai/ask-1.wav").also(ChatPhotoFiles::keep)
+    val oldVoice = file(context.cacheDir, "ai/ask-0.wav")
+    assertTrue(ChatLeftovers(context).clearAll())
+    assertTrue("la scansione aperta", open.exists())
+    assertFalse("quella lasciata due ore fa", left.exists())
+    assertTrue("la domanda che si trascrive", voice.exists())
+    assertFalse(oldVoice.exists())
+    ChatPhotoFiles.finish(voice)
+    assertFalse(voice.exists())
+  }
+
   @Test
   fun stuckFileIsSaidAndRetried() = runBlocking {
     seen()

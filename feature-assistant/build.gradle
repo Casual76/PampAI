@@ -8,6 +8,8 @@ plugins {
   alias(libs.plugins.hilt)
 }
 
+apply from: "${rootDir}/engine/versions.gradle"
+
 android {
   namespace "dev.pampa.pampai.feature.assistant"
   compileSdk 36
@@ -76,6 +78,8 @@ dependencies {
   // F12.pampai.7a · La cartolina della mappa sotto una risposta (FluidMapPostcard, MapLibre + OpenFreeMap). Solo qui:
   // :core-assistant resta senza Compose e senza mappa (li' c'e' solo il `PlacePin` puro).
   implementation project(":engine-map")
+  // Solo per spegnere il registro degli indirizzi (`installLiveCaches`): la libreria e la sua versione le porta engine-map.
+  compileOnly "org.maplibre.gl:android-sdk-opengl:${engine.maplibre}"
 
   implementation platform(libs.compose.bom)
   implementation libs.bundles.compose

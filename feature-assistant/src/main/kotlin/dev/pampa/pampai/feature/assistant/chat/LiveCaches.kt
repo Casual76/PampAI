@@ -11,6 +11,8 @@ import dev.pampa.pampai.core.assistant.chat.ChatLeftovers
  */
 fun installLiveCaches(context: Context) {
   val app = context.applicationContext
+  // MapLibre scrive nel registro di Android gli indirizzi delle tessere, cioe' la zona guardata. E' un campo: non avvia la mappa.
+  org.maplibre.android.http.HttpLogger.logEnabled = false
   ChatLeftovers.live = object : ChatLeftovers.LiveCaches {
     override fun clearMaps() = FluidMapSnapshots.clearMemory()
 

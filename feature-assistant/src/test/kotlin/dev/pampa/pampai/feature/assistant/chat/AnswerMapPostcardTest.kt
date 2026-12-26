@@ -67,6 +67,7 @@ class AnswerMapPostcardTest {
     fun drawn() = folder.listFiles { f -> f.name.endsWith(".img") }.orEmpty().size
     dev.antigravity.fluidengine.map.FluidMapSnapshots.clearMemory()
     installLiveCaches(app)
+    assertFalse("gli indirizzi delle mappe nel registro", Class.forName("org.maplibre.android.http.HttpLogger").getField("logEnabled").getBoolean(null))
     try {
       host { AnswerMapPostcard(AnswerSourcesFixture.place) }
       rule.waitUntil(10_000) { drawn() > 0 }

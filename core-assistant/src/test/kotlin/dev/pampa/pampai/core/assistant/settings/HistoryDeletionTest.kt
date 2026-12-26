@@ -141,11 +141,14 @@ class HistoryDeletionTest {
     val ctx = w.ctx(second, w.answer(second))
     assertFalse(w.impose(ctx, "cancella_cronologia").refused())
     val born = withPhoto()
+    // Si ferma alla seconda riga tolta, qualunque sia: la prima e' gia' andata e deve tornare.
+    val total = w.conversations.allIds().size
     w.db.openHelper.writableDatabase.execSQL(
-      "CREATE TRIGGER stop_delete BEFORE DELETE ON conversations WHEN OLD.id = $second BEGIN SELECT RAISE(ABORT, 'prova'); END",
+      "CREATE TRIGGER stop_delete BEFORE DELETE ON conversations WHEN (SELECT COUNT(*) FROM conversations) < $total BEGIN SELECT RAISE(ABORT, 'alla seconda'); END",
     )
     val step = ctx.drainAfterTurn().single()
-    assertTrue(runCatching { step() }.isFailure)
+    val error = runCatching { step() }.exceptionOrNull()
+    assertTrue("$error", generateSequence(error) { it.cause }.any { "alla seconda" in it.message.orEmpty() })
     checkPhoto(first)
     assertNotNull(w.conversations.conversation(second))
     checkPhoto(born)

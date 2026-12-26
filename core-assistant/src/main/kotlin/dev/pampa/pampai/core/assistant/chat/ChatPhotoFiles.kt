@@ -2,7 +2,7 @@ package dev.pampa.pampai.core.assistant.chat
 
 import java.io.File
 
-/** La fotocamera e l'editor tengono i propri file fino alla consegna. A processo finito tornano tutti pulibili. */
+/** La fotocamera, l'editor e la domanda a voce tengono i propri file fino alla consegna. A processo finito tornano tutti pulibili. */
 object ChatPhotoFiles {
   private val active = mutableSetOf<File>()
 

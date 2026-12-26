@@ -47,8 +47,15 @@ class ChatLeftovers internal constructor(private val context: Context, private v
   /** «Elimina tutto»: i luoghi, la cache tranne [KEEP] e gli allegati [others] delle chat cancellate. */
   fun clearAll(others: List<File> = emptyList()): Boolean {
     val live = clearLive { it.clearMaps() } and clearLive { it.clearImages() }
-    val left = placesLeft() + context.cacheDir.listFiles().orEmpty().filter { it.name !in KEEP }.flatMap(::remove) + others.flatMap(::remove)
+    val left = placesLeft() + context.cacheDir.listFiles().orEmpty().filter { it.name !in KEEP }.flatMap(::remove) + oldScans().flatMap(::remove) +
+      others.flatMap(::remove)
     return report(live, left)
+  }
+
+  /** Una scansione aperta la toglie lo scanner quando si chiude; restano da togliere quelle lasciate da un processo finito. */
+  private fun oldScans(): List<File> {
+    val before = System.currentTimeMillis() - 60 * 60_000L
+    return File(context.cacheDir, SCANS).listFiles().orEmpty().filter { scan -> scan.walk().all { it.lastModified() < before } }
   }
 
   /** All'avvio (su IO): i file che l'altra volta non si erano tolti. Vero se non ne resta nessuno. */
@@ -106,6 +113,9 @@ class ChatLeftovers internal constructor(private val context: Context, private v
     /** `FluidMapSnapshots` dell'engine: scritta a mano, questo modulo non vede `engine-map`. */
     internal const val MAPS = "fluid-map"
 
+    /** `ScanFiles` dell'engine: una cartella per ogni scansione. */
+    internal const val SCANS = "fluid-scan"
+
     /** `FileSource` di MapLibre 13, coi file di servizio di SQLite. */
     internal val MAP_ARCHIVE = listOf("mbgl-offline.db", "mbgl-offline.db-wal", "mbgl-offline.db-shm", "mbgl-offline.db-journal")
 
@@ -113,7 +123,7 @@ class ChatLeftovers internal constructor(private val context: Context, private v
      * Quello che in `cacheDir` resta: `image_cache` e' l'archivio aperto di Coil (lo svuota [LiveCaches.clearImages]) e
      * `engine_updates` l'APK di un aggiornamento che forse si sta scaricando, senza niente della persona.
      */
-    internal val KEEP = setOf("image_cache", "engine_updates", ChatShareFiles.FOLDER, ChatShareFiles.INDEX)
+    internal val KEEP = setOf("image_cache", "engine_updates", ChatShareFiles.FOLDER, ChatShareFiles.INDEX, SCANS)
 
     private val lock = Any()
 

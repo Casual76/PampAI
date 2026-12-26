@@ -13,6 +13,7 @@ import dev.antigravity.fluidengine.ai.provider.ProviderFactory
 import dev.antigravity.fluidengine.ai.speech.AndroidPcmSource
 import dev.antigravity.fluidengine.ai.speech.SpeechCapture
 import dev.antigravity.fluidengine.ai.speech.Transcriber
+import dev.pampa.pampai.core.assistant.chat.ChatPhotoFiles
 import dev.pampa.pampai.core.assistant.runtime.FreeOnlyGuard
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
 import dev.pampa.pampai.core.assistant.settings.SttMode
@@ -180,7 +181,8 @@ class DualSttEngine @Inject constructor(
     }
     systemJob = feeder
     val dir = File(context.cacheDir, "ai").apply { mkdirs() }
-    val file = File(dir, "ask-${System.currentTimeMillis()}.wav")
+    // «Elimina tutto» svuota la cache: questa registrazione e' di una domanda ancora aperta.
+    val file = File(dir, "ask-${System.currentTimeMillis()}.wav").also(ChatPhotoFiles::keep)
     val startedAt = System.currentTimeMillis()
     var heard = false
     var voicedMillis = 0L
@@ -260,7 +262,7 @@ class DualSttEngine @Inject constructor(
       feeder?.let { job -> withTimeoutOrNull(1_500) { job.join() }; job.cancelAndJoin() }
       if (systemJob === feeder) systemJob = null
       runCatching { pipe?.get(0)?.close() }
-      runCatching { file.delete() }
+      runCatching { ChatPhotoFiles.finish(file) }
     }
     result
   }

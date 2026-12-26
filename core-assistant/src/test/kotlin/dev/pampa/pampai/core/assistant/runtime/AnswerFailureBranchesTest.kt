@@ -260,7 +260,13 @@ class AnswerFailureBranchesTest {
    * 2.0.2 · Il modello scrive due parole, chiama uno strumento e poi non risponde. Le due parole a schermo non ci sono gia'
    * piu': non devono restare nella chat salvata accanto all'errore, ne' tornare al modello come una risposta.
    */
-  @Test fun `testo ritirato - non resta accanto all'errore`() = runBlocking {
+  @Test fun `testo ritirato - non resta accanto all'errore`() {
+    // Il salvataggio ogni 300 ms a volte arriva in tempo a svuotare la riga da solo: vale il giro in cui le parole c'erano ancora.
+    assertTrue("le parole non erano mai rimaste su disco fino all'errore", (1..6).any { withdrawnText() })
+  }
+
+  /** Vero se le parole erano ancora in Room quando la risposta e' stata segnata come fallita. */
+  private fun withdrawnText(): Boolean = runBlocking {
     val calls = java.util.concurrent.atomic.AtomicInteger()
     World(Service(200) {
       flow {
@@ -273,6 +279,9 @@ class AnswerFailureBranchesTest {
         } else emit(STOP)
       }
     }.also { service = it }).use { w ->
+      val sql = w.db.openHelper.writableDatabase
+      sql.execSQL("CREATE TABLE prima_dell_errore(text TEXT)")
+      sql.execSQL("CREATE TRIGGER segna BEFORE UPDATE OF status ON messages WHEN NEW.status = 'FAILED' BEGIN INSERT INTO prima_dell_errore VALUES(OLD.text); END")
       val cid = w.conversation()
       val result = withTimeout(60_000) { w.engine().execute(w.request(cid), 1) }
       assertTrue("le parole si erano viste", w.states.any { it is AssistantState.Answering && "Controllo" in it.partial })
@@ -283,6 +292,7 @@ class AnswerFailureBranchesTest {
       assertEquals(dev.antigravity.fluidengine.ai.orchestrator.SwitchReason.EMPTY_ANSWER, w.savedRun(cid, saved.id).failure?.reason)
       assertEquals("", saved.text)
       assertNull((w.states.last() as AssistantState.Failed).partial)
+      sql.query("SELECT text FROM prima_dell_errore").use { it.moveToFirst() && "Controllo" in it.getString(0).orEmpty() }
     }
   }
 
