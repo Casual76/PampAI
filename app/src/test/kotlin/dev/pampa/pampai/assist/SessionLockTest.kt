@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.PowerManager
 import android.service.voice.VoiceInteractionSession
 import androidx.test.core.app.ApplicationProvider
 import dagger.Lazy
@@ -197,6 +198,43 @@ class SessionLockTest {
     watchFor(500)
     session.onDestroy()
     assertFalse(closes { })
+  }
+
+  /** Il telefono va a dormire (tasto premuto, schermo ancora acceso che sfuma), con o senza PIN. */
+  private fun sleeps(withPin: Boolean): Boolean {
+    shadowOf(app.getSystemService(KeyguardManager::class.java)).setIsDeviceSecure(withPin)
+    return closes { shadowOf(app.getSystemService(PowerManager::class.java)).turnScreenOn(false) }
+  }
+
+  /** Aria se ne va appena il telefono va a dormire: prima che lo schermo sia spento, del blocco e di qualunque avviso. */
+  @Test fun goingToSleepClosesBeforeAnyNotice() {
+    val session = newSession()
+    show(session, locked = false)
+    session.onHandleScreenshot(page())
+    assertTrue(sleeps(withPin = true))
+    assertNull(app.screen().current.screenshot)
+  }
+
+  /** Senza PIN spegnere lo schermo non nasconde niente: Aria resta dov'era, come prima. */
+  @Test fun goingToSleepWithoutAPinStays() {
+    show(newSession(), locked = false)
+    assertFalse(sleeps(withPin = false))
+  }
+
+  /** Dal blocco si puo' spegnere e riaccendere senza perderla. */
+  @Test fun goingToSleepFromTheLockscreenStays() {
+    show(newSession(), locked = true)
+    assertFalse(sleeps(withPin = true))
+  }
+
+  /** Riaperta dopo una chiusura, si guarda ancora. */
+  @Test fun reopenedItStillWatchesTheSleep() {
+    val session = newSession()
+    show(session, locked = false)
+    session.onHide()
+    watchFor(3_000)
+    show(session, locked = false)
+    assertTrue(sleeps(withPin = true))
   }
 
   private fun lockedByTheScreen(): Boolean {

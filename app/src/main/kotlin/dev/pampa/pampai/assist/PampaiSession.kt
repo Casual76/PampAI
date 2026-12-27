@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.PowerManager
 import android.service.voice.VoiceInteractionSession
 import android.view.View
 import android.view.WindowManager
@@ -136,13 +137,37 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
   /** Passa davanti a tutto quello che il filo principale ha in coda, disegno compreso. */
   private val urgent = Handler.createAsync(Looper.getMainLooper())
 
+  private val closeNow = Runnable { if (showing != 0L && !openedLocked) closeForLock() }
+
+  private fun closeUrgently() {
+    urgent.removeCallbacks(closeNow)
+    urgent.postAtFrontOfQueue(closeNow)
+  }
+
   private fun closeWhenLocked(looks: Int) {
     if (showing == 0L || openedLocked) return
     when {
-      keyguardShown() -> urgent.postAtFrontOfQueue { if (showing != 0L && !openedLocked) closeForLock() }
+      keyguardShown() -> closeUrgently()
       looks > 1 -> lockWatchHandler.postDelayed({ closeWhenLocked(looks - 1) }, LockLookEvery)
     }
   }
+
+  /**
+   * L'anticipo. Android sa che il telefono va a dormire da quando si preme il tasto: prima sfuma lo schermo, poi lo spegne, poi mostra
+   * il blocco, e solo allora avvisa. Chiudersi subito vuol dire non esserci gia' piu' quando arriva il buio, anche se il filo
+   * principale ci mette dei secondi. Non c'e' un annuncio per quel momento, quindi lo si guarda, e solo col pop-up aperto. Vale per
+   * chi ha un PIN o un'impronta: senza, spegnere lo schermo non nasconde niente e Aria resta dov'era.
+   */
+  private val watchSleep = object : Runnable {
+    override fun run() {
+      if (showing == 0L) return
+      if (!openedLocked && goingToSleep()) closeUrgently()
+      lockWatchHandler.postDelayed(this, SleepLookEvery)
+    }
+  }
+
+  private fun goingToSleep() = context.getSystemService(PowerManager::class.java)?.isInteractive == false &&
+    context.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
 
   private fun keyguardShown() = context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
 
@@ -154,6 +179,8 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
     // Aperto agli altri: lo sblocco lo annuncia SystemUI, che non e' il sistema, e a un ricevitore chiuso non arriva (visto dal
     // vivo). Sono annunci protetti: nessun'altra app li puo' mandare.
     ContextCompat.registerReceiver(context, screenEvents, events, null, lockWatchHandler, ContextCompat.RECEIVER_EXPORTED)
+    lockWatchHandler.removeCallbacks(watchSleep)
+    lockWatchHandler.post(watchSleep)
   }
 
   override fun onCreate() {
@@ -500,5 +527,8 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
     /** Quanto si riguarda se il blocco e' comparso dopo che lo schermo si e' spento o riacceso: 50 volte ogni 40 ms, due secondi. */
     const val LockLooks = 50
     const val LockLookEvery = 40L
+
+    /** Ogni quanto si guarda se il telefono va a dormire, col pop-up aperto: lo schermo ci mette quasi mezzo secondo a sfumare. */
+    const val SleepLookEvery = 100L
   }
 }
