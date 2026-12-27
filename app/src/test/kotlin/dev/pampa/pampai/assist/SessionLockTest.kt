@@ -203,16 +203,35 @@ class SessionLockTest {
   /** Il telefono va a dormire (tasto premuto, schermo ancora acceso che sfuma), con o senza PIN. */
   private fun sleeps(withPin: Boolean): Boolean {
     shadowOf(app.getSystemService(KeyguardManager::class.java)).setIsDeviceSecure(withPin)
-    return closes { shadowOf(app.getSystemService(PowerManager::class.java)).turnScreenOn(false) }
+    return closes { shadowOf(app.getSystemService(PowerManager::class.java)).setIsInteractive(false) }
   }
 
   /** Aria se ne va appena il telefono va a dormire: prima che lo schermo sia spento, del blocco e di qualunque avviso. */
   @Test fun goingToSleepClosesBeforeAnyNotice() {
     val session = newSession()
     show(session, locked = false)
+    assertTrue(sleeps(withPin = true))
+    // Non e' ancora il blocco: e' una chiusura come le altre, e la conversazione non si butta.
+    assertFalse(app.screen().current.lockscreen)
+  }
+
+  /** Il blocco che arriva mentre se ne sta gia' andando svuota lo stesso, e non chiede di chiudere un'altra volta. */
+  @Test fun theLockThatComesWhileLeavingStillForgetsThePage() {
+    val session = newSession()
+    show(session, locked = false)
     session.onHandleScreenshot(page())
     assertTrue(sleeps(withPin = true))
+    assertFalse(lockCloses(session))
+    assertTrue(app.screen().current.lockscreen)
     assertNull(app.screen().current.screenshot)
+  }
+
+  /** Sbloccata a pop-up aperto, da li' si guarda anche il sonno. */
+  @Test fun unlockedWhileOpenItWatchesTheSleep() {
+    show(newSession(), locked = true)
+    keyguard(false)
+    assertFalse(screenEvent(Intent.ACTION_USER_PRESENT))
+    assertTrue(sleeps(withPin = true))
   }
 
   /** Senza PIN spegnere lo schermo non nasconde niente: Aria resta dov'era, come prima. */
