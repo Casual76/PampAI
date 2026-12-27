@@ -14,24 +14,35 @@
       "ref": "main"
     },
     "stable": {
-      "version": "2.0.1",
-      "releaseDate": "2026-12-26",
-      "changelog": "PampAI 2.0.1: conferme e ricordi più sicuri.\n\n- **Il sì a voce vale solo se è un sì.** Prima, quando Aria chiedeva «Confermo?», bastava una frase con dentro «si» o «ok». Ora vale solo un sì chiaro. Le chiamate restano a voce; le azioni nelle altre app, le cancellazioni totali e «Dimentica» si confermano toccando lo schermo.\n- **«Dimentica» mostra che cosa sparisce.** Aria elenca i ricordi e toglie solo quelli. Prima «dimentica Roma» poteva togliere anche «romanzo».\n- **«Dimentica tutto» non tocca i ricordi nuovi**, nemmeno se lo fermi a metà.\n- **I promemoria** con le notifiche spente non spariscono più dalla pagina, e Aria te lo dice.\n- **Personalità e «Cosa ho cambiato»** non ripartono da zero se un file per un attimo non si apre.\n- **File al sicuro:** se ricominci con un archivio nuovo, quelli del vecchio restano.",
-      "releaseTag": "stable-pampai-v2.0.1",
-      "apkAsset": "pampai-2.0.1.apk",
-      "sizeBytes": 43598575,
-      "sha256": "a91f26720b87fdaccb112073ca9d8894195c06bcb78147e57b3a491293f926dd"
+      "version": "2.0.2",
+      "versionCode": 14,
+      "releaseDate": "2026-12-27",
+      "changelog": "PampAI 2.0.2: il pop-up di Aria, tutto nuovo.\n\n- **Il pop-up non copre più la pagina.** Niente riquadro: restano il campo acceso dai colori di Aria, i suggerimenti e la risposta, sopra quello che stavi guardando. Con la Fluid Keyboard i colori continuano sotto i tasti.\n- **Telefono bloccato.** Se il telefono si blocca con Aria aperta, Aria si chiude e la schermata di prima sparisce subito.\n- **La foto dello schermo entra nel campo.** Quando alleghi lo schermo lo vedi rimpicciolire e posarsi accanto alla domanda. La togli con la X.\n- **Tocca la pallina di Aria** per cambiare modello, aprire la chat in PampAI o chiudere. Il pop-up si chiude anche toccando la pagina o trascinando giù il campo.\n- **Col telefono girato** il campo per scrivere non sparisce più dietro la tastiera.\n- **Le bozze non si perdono** se arriva una notifica o apri Aria da un'altra parte: prima te lo chiede.\n- **«Ferma» ferma solo la risposta che vedi**, anche se era partita dalla chat.\n- **«Annulla» ed «Elimina tutto»** valgono solo per quello che avevi davanti. «Elimina tutto» porta via anche le mappe guardate.\n- **Eventi e sveglie:** prima di creare un evento Aria ti mostra anche calendario, avviso e note, e prima di posticipare una sveglia ti chiede di quanti minuti.\n- **Ricerca delle chat:** col telefono girato e il testo molto grande non chiude più l'app.",
+      "releaseTag": "stable-pampai-v2.0.2",
+      "apkAsset": "pampai-2.0.2.apk",
+      "sizeBytes": 43719380,
+      "sha256": "65cb8958e5a9fa1d5e3206aa9665e4798e67cd5efc318d02a0ec7b9bdb40c9bf"
     },
     "beta": {
-      "version": "2.0.1",
-      "releaseDate": "2026-12-26",
-      "changelog": "PampAI 2.0.1: conferme e ricordi più sicuri.\n\n- **Il sì a voce vale solo se è un sì.** Prima, quando Aria chiedeva «Confermo?», bastava una frase con dentro «si» o «ok». Ora vale solo un sì chiaro. Le chiamate restano a voce; le azioni nelle altre app, le cancellazioni totali e «Dimentica» si confermano toccando lo schermo.\n- **«Dimentica» mostra che cosa sparisce.** Aria elenca i ricordi e toglie solo quelli. Prima «dimentica Roma» poteva togliere anche «romanzo».\n- **«Dimentica tutto» non tocca i ricordi nuovi**, nemmeno se lo fermi a metà.\n- **I promemoria** con le notifiche spente non spariscono più dalla pagina, e Aria te lo dice.\n- **Personalità e «Cosa ho cambiato»** non ripartono da zero se un file per un attimo non si apre.\n- **File al sicuro:** se ricominci con un archivio nuovo, quelli del vecchio restano.",
-      "releaseTag": "stable-pampai-v2.0.1",
-      "apkAsset": "pampai-2.0.1.apk",
-      "sizeBytes": 43598575,
-      "sha256": "a91f26720b87fdaccb112073ca9d8894195c06bcb78147e57b3a491293f926dd"
+      "version": "2.0.2",
+      "versionCode": 14,
+      "releaseDate": "2026-12-27",
+      "changelog": "PampAI 2.0.2: il pop-up di Aria, tutto nuovo.\n\n- **Il pop-up non copre più la pagina.** Niente riquadro: restano il campo acceso dai colori di Aria, i suggerimenti e la risposta, sopra quello che stavi guardando. Con la Fluid Keyboard i colori continuano sotto i tasti.\n- **Telefono bloccato.** Se il telefono si blocca con Aria aperta, Aria si chiude e la schermata di prima sparisce subito.\n- **La foto dello schermo entra nel campo.** Quando alleghi lo schermo lo vedi rimpicciolire e posarsi accanto alla domanda. La togli con la X.\n- **Tocca la pallina di Aria** per cambiare modello, aprire la chat in PampAI o chiudere. Il pop-up si chiude anche toccando la pagina o trascinando giù il campo.\n- **Col telefono girato** il campo per scrivere non sparisce più dietro la tastiera.\n- **Le bozze non si perdono** se arriva una notifica o apri Aria da un'altra parte: prima te lo chiede.\n- **«Ferma» ferma solo la risposta che vedi**, anche se era partita dalla chat.\n- **«Annulla» ed «Elimina tutto»** valgono solo per quello che avevi davanti. «Elimina tutto» porta via anche le mappe guardate.\n- **Eventi e sveglie:** prima di creare un evento Aria ti mostra anche calendario, avviso e note, e prima di posticipare una sveglia ti chiede di quanti minuti.\n- **Ricerca delle chat:** col telefono girato e il testo molto grande non chiude più l'app.",
+      "releaseTag": "stable-pampai-v2.0.2",
+      "apkAsset": "pampai-2.0.2.apk",
+      "sizeBytes": 43719380,
+      "sha256": "65cb8958e5a9fa1d5e3206aa9665e4798e67cd5efc318d02a0ec7b9bdb40c9bf"
     },
     "history": [
+      {
+        "version": "2.0.1",
+        "releaseDate": "2026-12-26",
+        "changelog": "PampAI 2.0.1: conferme e ricordi più sicuri.\n\n- **Il sì a voce vale solo se è un sì.** Prima, quando Aria chiedeva «Confermo?», bastava una frase con dentro «si» o «ok». Ora vale solo un sì chiaro. Le chiamate restano a voce; le azioni nelle altre app, le cancellazioni totali e «Dimentica» si confermano toccando lo schermo.\n- **«Dimentica» mostra che cosa sparisce.** Aria elenca i ricordi e toglie solo quelli. Prima «dimentica Roma» poteva togliere anche «romanzo».\n- **«Dimentica tutto» non tocca i ricordi nuovi**, nemmeno se lo fermi a metà.\n- **I promemoria** con le notifiche spente non spariscono più dalla pagina, e Aria te lo dice.\n- **Personalità e «Cosa ho cambiato»** non ripartono da zero se un file per un attimo non si apre.\n- **File al sicuro:** se ricominci con un archivio nuovo, quelli del vecchio restano.",
+        "releaseTag": "stable-pampai-v2.0.1",
+        "apkAsset": "pampai-2.0.1.apk",
+        "sizeBytes": 43598575,
+        "sha256": "a91f26720b87fdaccb112073ca9d8894195c06bcb78147e57b3a491293f926dd"
+      },
       {
         "version": "2.0.0",
         "releaseDate": "2026-12-25",
