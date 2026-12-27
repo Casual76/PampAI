@@ -26,6 +26,7 @@ import dev.pampa.pampai.core.assistant.startup.DataStartup
 import io.mockk.every
 import io.mockk.mockk
 import java.time.Duration
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -63,6 +64,12 @@ class SessionLockApp : Application(), GeneratedComponent, SessionEntryPoint {
 @Config(sdk = [35], application = SessionLockApp::class)
 class SessionLockTest {
   private val app: SessionLockApp = ApplicationProvider.getApplicationContext()
+  private val sessions = mutableListOf<PampaiSession>()
+
+  private fun newSession() = PampaiSession(app).also { sessions += it }
+
+  /** Come fa il sistema quando ha finito: ferma anche il filo che guarda il blocco. */
+  @After fun endSessions() = sessions.forEach { it.onDestroy() }
 
   private fun keyguard(locked: Boolean) = shadowOf(app.getSystemService(KeyguardManager::class.java)).setKeyguardLocked(locked)
 
@@ -92,7 +99,7 @@ class SessionLockTest {
   private fun page() = Bitmap.createBitmap(40, 80, Bitmap.Config.ARGB_8888)
 
   @Test fun openedUnlockedClosesAndForgetsThePage() {
-    val session = PampaiSession(app)
+    val session = newSession()
     show(session, locked = false)
     session.onHandleScreenshot(page())
     assertNotNull(app.screen().current.screenshot)
@@ -102,7 +109,7 @@ class SessionLockTest {
 
   /** Dal blocco Aria si usa: l'avviso del sistema, che puo' arrivare subito dopo l'apertura, non la chiude. */
   @Test fun openedFromTheLockscreenStays() {
-    val session = PampaiSession(app)
+    val session = newSession()
     show(session, locked = true)
     assertFalse(lockCloses(session))
     assertTrue(app.screen().current.lockscreen)
@@ -110,7 +117,7 @@ class SessionLockTest {
 
   /** Aperta da bloccato, sbloccata, riaperta sopra una pagina: adesso e' una sessione da sbloccato. */
   @Test fun reopenedAfterUnlockingClosesToo() {
-    val session = PampaiSession(app)
+    val session = newSession()
     show(session, locked = true)
     show(session, locked = false)
     assertTrue(lockCloses(session))
@@ -118,7 +125,7 @@ class SessionLockTest {
 
   /** Aperta da bloccato, sbloccata senza chiuderla: chi scrive crede di essere sbloccato, e il blocco dopo la chiude. */
   @Test fun unlockedWhileOpenClosesOnTheNextLock() {
-    val session = PampaiSession(app)
+    val session = newSession()
     show(session, locked = true)
     keyguard(false)
     assertFalse(screenEvent(Intent.ACTION_USER_PRESENT))
@@ -127,7 +134,7 @@ class SessionLockTest {
 
   /** Lo sblocco lo annuncia SystemUI, che non e' il sistema: a un ricevitore chiuso agli altri non arriverebbe mai. */
   @Test fun theUnlockNoticeIsAllowedIn() {
-    show(PampaiSession(app), locked = true)
+    show(newSession(), locked = true)
     val mine = shadowOf(app).registeredReceivers.single { it.intentFilter.hasAction(Intent.ACTION_USER_PRESENT) }
     assertTrue(mine.flags and Context.RECEIVER_EXPORTED != 0)
   }
@@ -135,7 +142,7 @@ class SessionLockTest {
   /** Un telefono che non manda l'avviso del blocco: la chiude lo schermo, quando si spegne o si riaccende bloccato. */
   @Test fun withoutTheSystemNoticeTheScreenCloses() {
     for (event in listOf(Intent.ACTION_SCREEN_OFF, Intent.ACTION_SCREEN_ON)) {
-      val session = PampaiSession(app)
+      val session = newSession()
       show(session, locked = false)
       assertFalse("da sbloccato lo schermo non la chiude: $event", screenEvent(event))
       session.onHandleScreenshot(page())
@@ -148,7 +155,7 @@ class SessionLockTest {
 
   /** Lo schermo si spegne un attimo prima che il blocco ci sia: Aria lo vede da sola, senza aspettare l'avviso del sistema. */
   @Test fun theLockThatComesJustAfterTheScreenGoesOffCloses() {
-    val session = PampaiSession(app)
+    val session = newSession()
     show(session, locked = false)
     session.onHandleScreenshot(page())
     app.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF))
@@ -162,7 +169,7 @@ class SessionLockTest {
 
   /** Si riguarda per poco: un telefono spento e non bloccato non tiene sveglio un filo. */
   @Test fun aScreenOffWithoutALockIsNotWatchedForever() {
-    show(PampaiSession(app), locked = false)
+    show(newSession(), locked = false)
     assertFalse(screenEvent(Intent.ACTION_SCREEN_OFF))
     keyguard(true)
     assertFalse(closes { })
@@ -170,7 +177,7 @@ class SessionLockTest {
 
   /** La chiusura passa davanti a quello che il filo principale ha in coda: li' c'e' il disegno del pop-up, che puo' essere lento. */
   @Test fun closingGoesBeforeWhateverIsQueued() {
-    val session = PampaiSession(app)
+    val session = newSession()
     show(session, locked = false)
     session.onHandleScreenshot(page())
     shadowOf(Looper.getMainLooper()).idle()
@@ -181,13 +188,24 @@ class SessionLockTest {
     assertEquals(listOf(false), seen)
   }
 
+  /** Una chiusura gia' in coda quando la sessione finisce non fa piu' niente: le rifarebbe una finestra. */
+  @Test fun aSessionThatEndedDoesNotCloseAnyMore() {
+    val session = newSession()
+    show(session, locked = false)
+    keyguard(true)
+    app.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF))
+    watchFor(500)
+    session.onDestroy()
+    assertFalse(closes { })
+  }
+
   private fun lockedByTheScreen(): Boolean {
     keyguard(true)
     return screenEvent(Intent.ACTION_SCREEN_OFF)
   }
 
   @Test fun openedFromTheLockscreenSurvivesTheScreen() {
-    val session = PampaiSession(app)
+    val session = newSession()
     show(session, locked = true)
     assertFalse(screenEvent(Intent.ACTION_SCREEN_ON))
     assertFalse(screenEvent(Intent.ACTION_SCREEN_OFF))
@@ -195,7 +213,7 @@ class SessionLockTest {
 
   /** Chiusa, non reagisce piu' a niente. */
   @Test fun hiddenDoesNothing() {
-    val session = PampaiSession(app)
+    val session = newSession()
     show(session, locked = false)
     session.onHide()
     assertFalse(lockCloses(session))
@@ -204,7 +222,7 @@ class SessionLockTest {
 
   /** La pagina che arriva quando il pop-up e' gia' chiuso non si tiene. Senza blocchi in mezzo: li' la scarterebbe gia' lo store. */
   @Test fun whatArrivesAfterClosingIsNotKept() {
-    val session = PampaiSession(app)
+    val session = newSession()
     show(session, locked = false)
     session.onHide()
     session.onHandleScreenshot(page())
@@ -212,6 +230,6 @@ class SessionLockTest {
   }
 
   @Test fun neverShownDoesNothing() {
-    assertFalse(lockCloses(PampaiSession(app)))
+    assertFalse(lockCloses(newSession()))
   }
 }

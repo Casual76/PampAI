@@ -126,6 +126,9 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
   }
   private var watchingScreen = false
 
+  /** [closeForLock] ha gia' nascosto la finestra, e il giro per il sistema non e' ancora tornato in [onHide]. */
+  private var hiddenForLock = false
+
   /** Il filo che si accorge del blocco: parte alla prima apparizione e finisce con la sessione. */
   private val lockWatch = HandlerThread("aria-blocco")
   private val lockWatchHandler by lazy { lockWatch.start(); Handler(lockWatch.looper) }
@@ -280,6 +283,8 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
     val source = args?.getString(PampaiInteractionService.EXTRA_SOURCE) ?: PampaiInteractionService.SOURCE_ASSIST
     val keyguard = context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
     openedLocked = keyguard
+    // A schermo gia' da qui: chi guarda il blocco sta su un altro filo, e un avviso arrivato adesso non va scartato.
+    showing = WaitingStamp
     watchScreen(true)
     screen.beginShow(
       hasAssist = showFlags and SHOW_WITH_ASSIST != 0,
@@ -287,12 +292,16 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
       source = source,
       lockscreen = keyguard,
     )
+    // Riaperta mentre si stava chiudendo per il blocco: per Android la finestra non e' mai sparita, quindi non la rimostra lui.
+    if (hiddenForLock) {
+      hiddenForLock = false
+      window?.show()
+    }
     val voice = source != PampaiInteractionService.SOURCE_TEXT
     val ready = controller
     if (ready == null) {
       // L'avvio dei dati non e' finito, o e' fallito: la finestra dice «un attimo…» o il perche'.
       // L'apparizione parte appena il controller c'e'; un avvio fallito si riprova qui.
-      showing = WaitingStamp
       pendingShow = PendingShow(voice, keyguard)
       if (::host.isInitialized) host.resume()
       if (startupFailure.value != null) scope.launch { prepare() }
@@ -350,6 +359,7 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
   private fun closeForLock() {
     // La finestra per prima: `hide()` fa un giro per il sistema e torna in coda sul filo principale, e intanto resterebbe li'.
     window?.hide()
+    hiddenForLock = true
     screen.setLockscreen(true)
     // Un'apparizione che aspettava i dati non riparte da sbloccata mentre la finestra si sta chiudendo.
     pendingShow = null
@@ -365,6 +375,7 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
     if (!redirecting) controller?.onHide()
     redirecting = false
     showing = 0L
+    hiddenForLock = false
     watchScreen(false)
     pendingShow = null
     screen.clear()
@@ -383,6 +394,9 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
   }
 
   override fun onDestroy() {
+    // Una chiusura ancora in coda troverebbe la sessione gia' smontata, e le rifarebbe una finestra.
+    showing = 0L
+    urgent.removeCallbacksAndMessages(null)
     watchScreen(false)
     lockWatch.quitSafely()
     // R10: chiude sempre lo snapshot D4 della conversazione di sessione alla distruzione dell'overlay.
