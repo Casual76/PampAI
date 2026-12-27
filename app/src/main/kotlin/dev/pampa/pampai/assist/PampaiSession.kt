@@ -11,6 +11,9 @@ import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
 import android.service.voice.VoiceInteractionSession
 import android.view.View
 import android.view.WindowManager
@@ -99,14 +102,16 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
   @Volatile private var startInText: Boolean? = null
 
   /** Lo stamp dell'apparizione a schermo, zero da nascosta: chi aspetta qualcosa controlla che sia ancora quella. */
-  private var showing = 0L
+  @Volatile private var showing = 0L
 
   /** L'ultima apparizione e' nata sopra il blocco schermo, e da allora il telefono non e' mai stato sbloccato. */
-  private var openedLocked = false
+  @Volatile private var openedLocked = false
 
   /**
    * Quello che fa lo schermo mentre Aria e' aperta. L'avviso del blocco ([onLockscreenShown]) da solo non basta: non dice se dopo
-   * un'apertura dal blocco il telefono e' stato sbloccato, e non e' detto che ogni telefono lo mandi.
+   * un'apertura dal blocco il telefono e' stato sbloccato, non e' detto che ogni telefono lo mandi, e aspetta il suo turno sul filo
+   * principale. Su una macchina lenta, occupata a disegnare il pop-up, il turno arrivava dopo 3 secondi: riacceso subito lo schermo,
+   * la pagina di prima si rivedeva sopra il blocco. Per questo qui si ascolta su un filo a parte ([lockWatch]).
    */
   private val screenEvents = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -114,12 +119,27 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
       when (intent.action) {
         // Sbloccato: da qui e' una sessione come le altre, e il prossimo blocco la chiude.
         Intent.ACTION_USER_PRESENT -> openedLocked = false
-        // Bloccato con Aria ancora li': l'avviso non e' arrivato.
-        Intent.ACTION_SCREEN_OFF, Intent.ACTION_SCREEN_ON -> if (!openedLocked && keyguardShown()) closeForLock()
+        // Lo schermo si spegne un attimo prima che il blocco ci sia: si riguarda per un poco, finche' c'e'.
+        Intent.ACTION_SCREEN_OFF, Intent.ACTION_SCREEN_ON -> closeWhenLocked(LockLooks)
       }
     }
   }
   private var watchingScreen = false
+
+  /** Il filo che si accorge del blocco: parte alla prima apparizione e finisce con la sessione. */
+  private val lockWatch = HandlerThread("aria-blocco")
+  private val lockWatchHandler by lazy { lockWatch.start(); Handler(lockWatch.looper) }
+
+  /** Passa davanti a tutto quello che il filo principale ha in coda, disegno compreso. */
+  private val urgent = Handler.createAsync(Looper.getMainLooper())
+
+  private fun closeWhenLocked(looks: Int) {
+    if (showing == 0L || openedLocked) return
+    when {
+      keyguardShown() -> urgent.postAtFrontOfQueue { if (showing != 0L && !openedLocked) closeForLock() }
+      looks > 1 -> lockWatchHandler.postDelayed({ closeWhenLocked(looks - 1) }, LockLookEvery)
+    }
+  }
 
   private fun keyguardShown() = context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
 
@@ -130,7 +150,7 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
     val events = IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_USER_PRESENT) }
     // Aperto agli altri: lo sblocco lo annuncia SystemUI, che non e' il sistema, e a un ricevitore chiuso non arriva (visto dal
     // vivo). Sono annunci protetti: nessun'altra app li puo' mandare.
-    ContextCompat.registerReceiver(context, screenEvents, events, ContextCompat.RECEIVER_EXPORTED)
+    ContextCompat.registerReceiver(context, screenEvents, events, null, lockWatchHandler, ContextCompat.RECEIVER_EXPORTED)
   }
 
   override fun onCreate() {
@@ -328,6 +348,8 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
   }
 
   private fun closeForLock() {
+    // La finestra per prima: `hide()` fa un giro per il sistema e torna in coda sul filo principale, e intanto resterebbe li'.
+    window?.hide()
     screen.setLockscreen(true)
     // Un'apparizione che aspettava i dati non riparte da sbloccata mentre la finestra si sta chiudendo.
     pendingShow = null
@@ -362,6 +384,7 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
 
   override fun onDestroy() {
     watchScreen(false)
+    lockWatch.quitSafely()
     // R10: chiude sempre lo snapshot D4 della conversazione di sessione alla distruzione dell'overlay.
     val currentController = controller
     if (currentController != null) {
@@ -459,5 +482,9 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
 
     /** Lo stamp di un'apparizione che aspetta l'avvio dei dati: non zero (a schermo), non uno del controller. */
     const val WaitingStamp = -1L
+
+    /** Quanto si riguarda se il blocco e' comparso dopo che lo schermo si e' spento o riacceso: 50 volte ogni 40 ms, due secondi. */
+    const val LockLooks = 50
+    const val LockLookEvery = 40L
   }
 }

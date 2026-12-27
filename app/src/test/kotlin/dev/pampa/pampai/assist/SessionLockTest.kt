@@ -5,6 +5,8 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.service.voice.VoiceInteractionSession
 import androidx.test.core.app.ApplicationProvider
@@ -23,6 +25,8 @@ import dev.pampa.pampai.core.assistant.settings.SettingChangeExecutor
 import dev.pampa.pampai.core.assistant.startup.DataStartup
 import io.mockk.every
 import io.mockk.mockk
+import java.time.Duration
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -67,9 +71,13 @@ class SessionLockTest {
     session.onShow(null, VoiceInteractionSession.SHOW_WITH_ASSIST or VoiceInteractionSession.SHOW_WITH_SCREENSHOT)
   }
 
+  /** I fili che guardano il blocco vanno avanti di [millis]; quello principale resta fermo. */
+  private fun watchFor(millis: Long) = Thread.getAllStackTraces().keys.filterIsInstance<HandlerThread>().filter { it.name == "aria-blocco" }
+    .forEach { thread -> thread.looper?.let { shadowOf(it).idleFor(Duration.ofMillis(millis)) } }
+
   /** Vero se [event] fa chiedere alla sessione di chiudersi: qui il sistema non l'ha creata, e `hide()` si ferma dicendolo. */
   private fun closes(event: () -> Unit): Boolean {
-    val stop = runCatching { event(); shadowOf(Looper.getMainLooper()).idle() }.exceptionOrNull() ?: return false
+    val stop = runCatching { event(); watchFor(3_000); shadowOf(Looper.getMainLooper()).idle() }.exceptionOrNull() ?: return false
     assertTrue("$stop", generateSequence(stop) { it.cause }.any { it is IllegalStateException && it.message.orEmpty().contains("onCreate") })
     return true
   }
@@ -136,6 +144,46 @@ class SessionLockTest {
       assertNull(app.screen().current.screenshot)
       session.onHide()
     }
+  }
+
+  /** Lo schermo si spegne un attimo prima che il blocco ci sia: Aria lo vede da sola, senza aspettare l'avviso del sistema. */
+  @Test fun theLockThatComesJustAfterTheScreenGoesOffCloses() {
+    val session = PampaiSession(app)
+    show(session, locked = false)
+    session.onHandleScreenshot(page())
+    app.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF))
+    watchFor(500)
+    shadowOf(Looper.getMainLooper()).idle()
+    assertNotNull(app.screen().current.screenshot)
+    keyguard(true)
+    assertTrue(closes { })
+    assertNull(app.screen().current.screenshot)
+  }
+
+  /** Si riguarda per poco: un telefono spento e non bloccato non tiene sveglio un filo. */
+  @Test fun aScreenOffWithoutALockIsNotWatchedForever() {
+    show(PampaiSession(app), locked = false)
+    assertFalse(screenEvent(Intent.ACTION_SCREEN_OFF))
+    keyguard(true)
+    assertFalse(closes { })
+  }
+
+  /** La chiusura passa davanti a quello che il filo principale ha in coda: li' c'e' il disegno del pop-up, che puo' essere lento. */
+  @Test fun closingGoesBeforeWhateverIsQueued() {
+    val session = PampaiSession(app)
+    show(session, locked = false)
+    session.onHandleScreenshot(page())
+    shadowOf(Looper.getMainLooper()).idle()
+    val seen = mutableListOf<Boolean>()
+    Handler(Looper.getMainLooper()).post { seen += app.screen().current.screenshot != null }
+    assertTrue(lockedByTheScreen())
+    shadowOf(Looper.getMainLooper()).idle()
+    assertEquals(listOf(false), seen)
+  }
+
+  private fun lockedByTheScreen(): Boolean {
+    keyguard(true)
+    return screenEvent(Intent.ACTION_SCREEN_OFF)
   }
 
   @Test fun openedFromTheLockscreenSurvivesTheScreen() {
